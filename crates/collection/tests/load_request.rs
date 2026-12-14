@@ -1,0 +1,190 @@
+use std::fs;
+use std::path::PathBuf;
+
+use collection::{
+    Auth, AuthField, Body, BodyField, LoadError, MultipartKind, MultipartValue, ParamKind,
+    Placement, RequestFile, load_request,
+};
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(name)
+}
+
+fn request(name: &str) -> RequestFile {
+    load_request(&fixture(&format!("requests/{name}"))).unwrap()
+}
+
+fn body(name: &str) -> BodyField {
+    request(name).http.unwrap().body.unwrap()
+}
+
+fn auth(name: &str) -> AuthField {
+    request(name).http.unwrap().auth.unwrap()
+}
+
+#[test]
+fn loads_request_details() {
+    let file = request("json-body.yml");
+    assert_eq!(
+        file.info.as_ref().unwrap().name.as_deref(),
+        Some("Create User")
+    );
+    assert_eq!(file.info.unwrap().seq, Some(2));
+
+    let http = file.http.unwrap();
+    assert_eq!(http.method.as_deref(), Some("POST"));
+    assert_eq!(
+        http.url.as_deref(),
+        Some("https://api.example.com/users/:id")
+    );
+    assert_eq!(http.params.len(), 2);
+    assert_eq!(http.params[0].name, "limit");
+    assert_eq!(http.params[0].value, "10");
+    assert_eq!(http.params[0].kind, ParamKind::Query);
+    assert_eq!(http.params[1].kind, ParamKind::Path);
+    assert_eq!(http.headers.len(), 2);
+    assert_eq!(http.headers[0].name, "Content-Type");
+    assert_eq!(http.headers[0].disabled, None);
+    assert_eq!(http.headers[1].disabled, Some(true));
+}
+
+#[test]
+fn loads_each_body_type() {
+    match body("json-body.yml") {
+        BodyField::Known(Body::Json { data }) => assert_eq!(data, r#"{ "name": "John Doe" }"#),
+        other => panic!("{other:?}"),
+    }
+    match body("text-body.yml") {
+        BodyField::Known(Body::Text { data }) => assert_eq!(data, "hello world"),
+        other => panic!("{other:?}"),
+    }
+    match body("xml-body.yml") {
+        BodyField::Known(Body::Xml { data }) => assert_eq!(data, "<note><to>Tove</to></note>"),
+        other => panic!("{other:?}"),
+    }
+    match body("form-urlencoded-body.yml") {
+        BodyField::Known(Body::FormUrlencoded { data }) => {
+            assert_eq!(data.len(), 2);
+            assert_eq!(
+                (data[0].name.as_str(), data[0].value.as_str()),
+                ("user", "john")
+            );
+            assert_eq!(data[1].disabled, Some(true));
+        }
+        other => panic!("{other:?}"),
+    }
+    match body("multipart-form-body.yml") {
+        BodyField::Known(Body::MultipartForm { data }) => {
+            assert_eq!(data.len(), 3);
+            assert_eq!(data[0].kind, MultipartKind::Text);
+            assert_eq!(data[0].value, MultipartValue::One("My avatar".into()));
+            assert_eq!(data[1].kind, MultipartKind::File);
+            assert_eq!(data[1].content_type.as_deref(), Some("image/png"));
+            assert_eq!(
+                data[2].value,
+                MultipartValue::Many(vec!["files/a.txt".into(), "files/b.txt".into()])
+            );
+            assert_eq!(data[2].disabled, Some(false));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn loads_each_auth_type() {
+    match auth("text-body.yml") {
+        AuthField::Known(Auth::Basic { username, password }) => {
+            assert_eq!(username.as_deref(), Some("admin"));
+            assert_eq!(password.as_deref(), Some("secret"));
+        }
+        other => panic!("{other:?}"),
+    }
+    match auth("json-body.yml") {
+        AuthField::Known(Auth::Bearer { token }) => assert_eq!(token.as_deref(), Some("abc123")),
+        other => panic!("{other:?}"),
+    }
+    match auth("xml-body.yml") {
+        AuthField::Known(Auth::Apikey {
+            key,
+            value,
+            placement,
+        }) => {
+            assert_eq!(key.as_deref(), Some("x-api-key"));
+            assert_eq!(value.as_deref(), Some("abc123"));
+            assert_eq!(placement, Some(Placement::Header));
+        }
+        other => panic!("{other:?}"),
+    }
+    match auth("form-urlencoded-body.yml") {
+        AuthField::Known(Auth::Apikey { placement, .. }) => {
+            assert_eq!(placement, Some(Placement::Query))
+        }
+        other => panic!("{other:?}"),
+    }
+    match auth("multipart-form-body.yml") {
+        AuthField::Keyword(word) => assert_eq!(word, "inherit"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn unknown_auth_does_not_fail() {
+    match auth("oauth2-auth.yml") {
+        AuthField::Unsupported(value) => assert_eq!(value["type"], "oauth2"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn unknown_body_does_not_fail() {
+    match body("sparql-body.yml") {
+        BodyField::Unsupported(value) => assert_eq!(value["type"], "sparql"),
+        other => panic!("{other:?}"),
+    }
+    match body("body-variants.yml") {
+        BodyField::Unsupported(value) => assert_eq!(value[0]["title"], "Small"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn request_without_http_loads() {
+    let file = request("info-only.yml");
+    assert!(file.http.is_none());
+    assert_eq!(file.info.unwrap().name.as_deref(), Some("Empty"));
+}
+
+#[test]
+fn round_trip_keeps_unknown_fields() {
+    let dir = fixture("requests");
+    let mut count = 0;
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        let original: serde_json::Value = serde_saphyr::from_str(&text).unwrap();
+        let yaml = serde_saphyr::to_string(&load_request(&path).unwrap()).unwrap();
+        let saved: serde_json::Value = serde_saphyr::from_str(&yaml).unwrap();
+        assert_eq!(original, saved, "{}\n{yaml}", path.display());
+        count += 1;
+    }
+    assert_eq!(count, 9);
+}
+
+#[test]
+fn bad_yaml_gives_parse_error() {
+    let path = fixture("broken.yml");
+    match load_request(&path) {
+        Err(LoadError::Parse { path: p, .. }) => assert_eq!(p, path),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn missing_file_gives_io_error() {
+    let path = fixture("missing.yml");
+    let err = load_request(&path).unwrap_err();
+    assert!(matches!(err, LoadError::Io { .. }));
+    assert!(err.to_string().contains("missing.yml"));
+}

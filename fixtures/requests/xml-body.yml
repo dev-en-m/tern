@@ -1,0 +1,15 @@
+info:
+  name: Send XML
+  type: http
+  seq: 4
+http:
+  method: POST
+  url: https://api.example.com/xml
+  body:
+    type: xml
+    data: <note><to>Tove</to></note>
+  auth:
+    type: apikey
+    key: x-api-key
+    value: abc123
+    placement: header

@@ -1,0 +1,14 @@
+info:
+  name: Send Text
+  type: http
+  seq: 3
+http:
+  method: PUT
+  url: https://api.example.com/notes/1
+  body:
+    type: text
+    data: hello world
+  auth:
+    type: basic
+    username: admin
+    password: secret
