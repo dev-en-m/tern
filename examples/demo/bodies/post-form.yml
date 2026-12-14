@@ -1,0 +1,15 @@
+info:
+  name: POST form URL-encoded
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: https://httpbin.org/post
+  body:
+    type: form-urlencoded
+    data:
+      - name: username
+        value: ada
+      - name: city
+        value: London

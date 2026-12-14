@@ -1,0 +1,11 @@
+info:
+  name: PUT text
+  type: http
+  seq: 2
+
+http:
+  method: PUT
+  url: https://httpbin.org/put
+  body:
+    type: text
+    data: Plain text body from Tern.

@@ -1,0 +1,13 @@
+info:
+  name: API key in header
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: https://httpbin.org/headers
+  auth:
+    type: apikey
+    key: X-Api-Key
+    value: demo-key
+    placement: header

@@ -1,0 +1,12 @@
+info:
+  name: Basic auth
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: https://httpbin.org/basic-auth/demo/secret
+  auth:
+    type: basic
+    username: demo
+    password: secret
