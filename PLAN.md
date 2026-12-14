@@ -345,6 +345,10 @@ Rules for `load_collection`:
 
 - One bad file must not stop the load. Put the error into a list (`Collection.errors`) and show it in the interface.
 - Ignore hidden files and folders (names that start with `.`).
+- Skip the `environments/` folder. It holds environment files, not requests.
+- Skip each name in `extensions.bruno.ignore` of `opencollection.yml` (for example `node_modules`).
+- Skip `folder.yml` and `opencollection.yml` when you look for requests. A real repository can have an `opencollection.yml` in a sub-folder.
+- If two items have the same `seq`, sort them by name. Real collections have equal `seq` values.
 
 ### 4.2 `collection` crate: file names for new items
 

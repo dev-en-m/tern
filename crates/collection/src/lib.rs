@@ -170,9 +170,49 @@ pub enum LoadError {
     },
     #[error("cannot parse {path}: {message}")]
     Parse { path: PathBuf, message: String },
+    #[error("{path} is not a collection: opencollection.yml is missing")]
+    NotCollection { path: PathBuf },
+    #[error("This is a .bru collection. It is not supported.")]
+    BruCollection { path: PathBuf },
 }
 
-pub fn load_request(path: &Path) -> Result<RequestFile, LoadError> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InfoFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<RequestInfo>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug)]
+pub struct Collection {
+    pub root: PathBuf,
+    pub root_file: InfoFile,
+    pub items: Vec<Item>,
+    pub errors: Vec<LoadError>,
+}
+
+impl Collection {
+    pub fn name(&self) -> String {
+        name_of(self.root_file.info.as_ref(), &self.root)
+    }
+}
+
+#[derive(Debug)]
+pub struct Item {
+    pub path: PathBuf,
+    pub name: String,
+    pub seq: Option<u32>,
+    pub kind: ItemKind,
+}
+
+#[derive(Debug)]
+pub enum ItemKind {
+    Folder(Vec<Item>),
+    Request(Box<RequestFile>),
+}
+
+fn load_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, LoadError> {
     let text = fs::read_to_string(path).map_err(|source| LoadError::Io {
         path: path.to_path_buf(),
         source,
@@ -181,4 +221,101 @@ pub fn load_request(path: &Path) -> Result<RequestFile, LoadError> {
         path: path.to_path_buf(),
         message: e.to_string(),
     })
+}
+
+pub fn load_request(path: &Path) -> Result<RequestFile, LoadError> {
+    load_yaml(path)
+}
+
+pub fn load_collection(root: &Path) -> Result<Collection, LoadError> {
+    let path = root.to_path_buf();
+    if root.join("bruno.json").exists() {
+        return Err(LoadError::BruCollection { path });
+    }
+    let root_yml = root.join("opencollection.yml");
+    if !root_yml.exists() {
+        return Err(LoadError::NotCollection { path });
+    }
+    let root_file: InfoFile = load_yaml(&root_yml)?;
+    let mut skip = vec![String::from("environments")];
+    if let Some(Value::Array(ignore)) = root_file
+        .other
+        .get("extensions")
+        .and_then(|e| e.pointer("/bruno/ignore"))
+    {
+        skip.extend(ignore.iter().filter_map(|v| v.as_str().map(String::from)));
+    }
+    let mut errors = Vec::new();
+    let items = load_dir(root, &skip, &mut errors);
+    Ok(Collection {
+        root: path,
+        root_file,
+        items,
+        errors,
+    })
+}
+
+fn name_of(info: Option<&RequestInfo>, path: &Path) -> String {
+    info.and_then(|i| i.name.clone()).unwrap_or_else(|| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Item> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(source) => {
+            errors.push(LoadError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+            return Vec::new();
+        }
+    };
+    let mut items = Vec::new();
+    for path in entries.flatten().map(|e| e.path()) {
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        if file_name.starts_with('.') || skip.iter().any(|s| *s == file_name) {
+            continue;
+        }
+        if path.is_dir() {
+            let folder_yml = path.join("folder.yml");
+            let info = if folder_yml.exists() {
+                load_yaml::<InfoFile>(&folder_yml)
+                    .map_err(|e| errors.push(e))
+                    .ok()
+                    .and_then(|f| f.info)
+            } else {
+                None
+            };
+            let children = load_dir(&path, skip, errors);
+            items.push(Item {
+                name: info
+                    .as_ref()
+                    .and_then(|i| i.name.clone())
+                    .unwrap_or_else(|| file_name.into_owned()),
+                seq: info.and_then(|i| i.seq),
+                path,
+                kind: ItemKind::Folder(children),
+            });
+        } else if path.extension().is_some_and(|e| e == "yml")
+            && file_name != "folder.yml"
+            && file_name != "opencollection.yml"
+        {
+            match load_request(&path) {
+                Ok(file) => items.push(Item {
+                    name: name_of(file.info.as_ref(), &path),
+                    seq: file.info.as_ref().and_then(|i| i.seq),
+                    path,
+                    kind: ItemKind::Request(Box::new(file)),
+                }),
+                Err(e) => errors.push(e),
+            }
+        }
+    }
+    items.sort_by(|a, b| (a.seq.is_none(), a.seq, &a.name).cmp(&(b.seq.is_none(), b.seq, &b.name)));
+    items
 }

@@ -1,0 +1,7 @@
+info:
+  name: health
+  type: http
+
+http:
+  method: GET
+  url: https://api.example.com/health
