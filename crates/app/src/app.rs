@@ -25,12 +25,26 @@ pub struct App {
     edit: Option<RequestFile>,
     tab: editor::Tab,
     pending: Option<PathBuf>,
+    naming: Option<Naming>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Clicked {
     pub open: bool,
     pub save_response: bool,
+    pub new_collection: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewKind {
+    Collection,
+    Folder,
+    Request,
+}
+
+pub struct Naming {
+    kind: NewKind,
+    name: String,
 }
 
 impl App {
@@ -162,13 +176,119 @@ impl App {
         }
     }
 
+    fn create(&mut self, kind: NewKind, name: &str) {
+        let Some(root) = self.collection.as_ref().map(|c| c.root.clone()) else {
+            return;
+        };
+        let folder = self
+            .selected
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map_or_else(|| root.clone(), Path::to_path_buf);
+        let result = match kind {
+            NewKind::Folder => collection::create_folder(&folder, name),
+            _ => collection::create_request(&folder, name),
+        };
+        match result {
+            Ok(path) => {
+                let previous = self.selected.clone();
+                self.open(&root);
+                if kind == NewKind::Request {
+                    self.select(path);
+                } else if let Some(previous) = previous {
+                    self.select(previous);
+                }
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub fn create_collection_in(&mut self, parent: &Path, name: &str) {
+        match collection::create_collection(parent, name) {
+            Ok(root) => self.open(&root),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
+        let naming = self.naming.as_mut()?;
+        let title = match naming.kind {
+            NewKind::Collection => "Name of the new collection",
+            NewKind::Folder => "Name of the new folder",
+            NewKind::Request => "Name of the new request",
+        };
+        let (create, cancel) = egui::Modal::new(egui::Id::unique("naming"))
+            .show(ctx, |ui| {
+                ui.label(title);
+                ui.add(egui::TextEdit::singleline(&mut naming.name).hint_text("Name"))
+                    .accessible_name("Name");
+                ui.horizontal(|ui| {
+                    let ready = !naming.name.trim().is_empty();
+                    let create = ui.add_enabled(ready, egui::Button::new("Create")).clicked();
+                    (create, ui.button("Cancel").clicked())
+                })
+                .inner
+            })
+            .inner;
+        if cancel {
+            self.naming = None;
+        }
+        if !create {
+            return None;
+        }
+        let Naming { kind, name } = self.naming.take()?;
+        let name = name.trim().to_string();
+        match kind {
+            NewKind::Collection => return Some(name),
+            kind => self.create(kind, &name),
+        }
+        None
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
         self.poll();
         let mut clicked = Clicked::default();
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            clicked.open = ui.button("Open collection").clicked();
-        });
         let dirty = self.dirty();
+        let save_key = ui.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::S,
+            ))
+        });
+        let send_key = ui.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Enter,
+            ))
+        });
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                clicked.open = ui.button("Open collection").clicked();
+                let mut new = None;
+                if ui.button("New collection").clicked() {
+                    new = Some(NewKind::Collection);
+                }
+                let can_add = self.collection.is_some() && !dirty;
+                for (kind, label) in [
+                    (NewKind::Folder, "New folder"),
+                    (NewKind::Request, "New request"),
+                ] {
+                    if ui
+                        .add_enabled(can_add, egui::Button::new(label))
+                        .on_disabled_hover_text("Open a collection and save your changes first.")
+                        .clicked()
+                    {
+                        new = Some(kind);
+                    }
+                }
+                if let Some(kind) = new {
+                    self.naming = Some(Naming {
+                        kind,
+                        name: String::new(),
+                    });
+                }
+            });
+        });
         let mut tree_click = None;
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
             None => {
@@ -226,8 +346,14 @@ impl App {
             let (send_clicked, save_clicked) = ui
                 .horizontal(|ui| {
                     editor::request_line(ui, &mut http);
-                    let send = ui.add_enabled(!busy, egui::Button::new("Send")).clicked();
-                    let save = ui.add_enabled(dirty, egui::Button::new("Save")).clicked();
+                    let send = ui
+                        .add_enabled(!busy, egui::Button::new("Send"))
+                        .on_hover_text("Command+Enter")
+                        .clicked();
+                    let save = ui
+                        .add_enabled(dirty, egui::Button::new("Save"))
+                        .on_hover_text("Command+S")
+                        .clicked();
                     if busy {
                         ui.spinner();
                     }
@@ -241,15 +367,18 @@ impl App {
             if http != original {
                 edit.http = Some(http.clone());
             }
-            if save_clicked {
+            if save_clicked || (save_key && dirty) {
                 self.save();
             }
-            if send_clicked && let Some(collection) = &self.collection {
+            if (send_clicked || (send_key && !busy))
+                && let Some(collection) = &self.collection
+            {
                 let root = collection.root.clone();
                 self.start_send(http, root, ui.ctx().clone());
             }
         });
         self.unsaved_dialog(ui.ctx());
+        clicked.new_collection = self.naming_dialog(ui.ctx());
         clicked
     }
 }
@@ -268,6 +397,11 @@ impl eframe::App for App {
             && let Some(dir) = rfd::FileDialog::new().pick_folder()
         {
             self.open(&dir);
+        }
+        if let Some(name) = &clicked.new_collection
+            && let Some(parent) = rfd::FileDialog::new().pick_folder()
+        {
+            self.create_collection_in(&parent, name);
         }
         if clicked.save_response
             && let Some(path) = rfd::FileDialog::new()
@@ -292,13 +426,17 @@ mod tests {
             .join(name)
     }
 
+    fn record(clicked: &mut Clicked, now: Clicked) {
+        clicked.open |= now.open;
+        clicked.save_response |= now.save_response;
+        if now.new_collection.is_some() {
+            clicked.new_collection = now.new_collection;
+        }
+    }
+
     fn harness(app: App) -> Harness<'static, (App, Clicked)> {
         Harness::new_ui_state(
-            |ui, (app, clicked): &mut (App, Clicked)| {
-                let now = app.show(ui);
-                clicked.open |= now.open;
-                clicked.save_response |= now.save_response;
-            },
+            |ui, (app, clicked): &mut (App, Clicked)| record(clicked, app.show(ui)),
             (app, Clicked::default()),
         )
     }
@@ -493,11 +631,7 @@ mod tests {
         let (_sender, receiver) = mpsc::channel();
         app.in_flight = Some(receiver);
         let mut harness = Harness::new_ui_state(
-            |ui, (app, clicked): &mut (App, Clicked)| {
-                let now = app.show(ui);
-                clicked.open |= now.open;
-                clicked.save_response |= now.save_response;
-            },
+            |ui, (app, clicked): &mut (App, Clicked)| record(clicked, app.show(ui)),
             (app, Clicked::default()),
         );
         harness.step();
@@ -650,5 +784,141 @@ mod tests {
         app.selected = Some(path.clone());
         assert!(app.save());
         assert_eq!(file_url(&path).as_deref(), Some("http://ping"));
+    }
+
+    fn name_and_create(harness: &mut Harness<'static, (App, Clicked)>, button: &str, name: &str) {
+        harness.get_by_label(button).click();
+        harness.run();
+        harness.get_by_label("Name").focus();
+        harness.run();
+        harness.get_by_label("Name").type_text(name);
+        harness.run();
+        harness.get_by_label("Create").click();
+        harness.run();
+    }
+
+    #[test]
+    fn new_request_is_created_and_selected() {
+        let (dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        name_and_create(&mut harness, "New request", "Get Users");
+        let path = dir.path().join("get-users.yml");
+        assert!(path.exists());
+        assert_eq!(harness.state().0.selected.as_ref(), Some(&path));
+        harness.get_by_label("Get Users");
+        assert!(harness.query_by_label("Name of the new request").is_none());
+    }
+
+    #[test]
+    fn new_folder_keeps_selection() {
+        let (dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        name_and_create(&mut harness, "New folder", "Admin");
+        assert!(dir.path().join("admin/folder.yml").exists());
+        harness.get_by_label("Admin");
+        assert_eq!(
+            harness.state().0.selected.as_ref(),
+            Some(&dir.path().join("ping.yml"))
+        );
+    }
+
+    #[test]
+    fn new_folder_without_selection_goes_to_root() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        let mut harness = harness(opened(dir.path()));
+        name_and_create(&mut harness, "New folder", "Docs");
+        assert!(dir.path().join("docs/folder.yml").exists());
+        assert!(harness.state().0.selected.is_none());
+    }
+
+    #[test]
+    fn new_collection_name_is_reported() {
+        let mut harness = harness(App::default());
+        name_and_create(&mut harness, "New collection", "  Shop API ");
+        assert_eq!(
+            harness.state().1.new_collection.as_deref(),
+            Some("Shop API")
+        );
+    }
+
+    #[test]
+    fn create_collection_in_opens_it_or_shows_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::default();
+        app.create_collection_in(dir.path(), "Shop API");
+        assert_eq!(app.collection.as_ref().unwrap().name(), "Shop API");
+        app.create_collection_in(&dir.path().join("missing"), "X");
+        assert!(app.error.as_deref().unwrap().starts_with("cannot write"));
+    }
+
+    #[test]
+    fn naming_dialog_cancel_and_empty_name() {
+        let (_dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        harness.get_by_label("New request").click();
+        harness.run();
+        assert!(
+            harness
+                .get_by_label("Create")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.state().0.naming.is_none());
+    }
+
+    #[test]
+    fn new_items_need_a_clean_collection() {
+        let harness = harness(App::default());
+        assert!(
+            harness
+                .get_by_label("New request")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let (_dir, app) = with_request("http://ping");
+        let mut harness = self::harness(app);
+        type_url(&mut harness, "/x");
+        assert!(
+            harness
+                .get_by_label("New folder")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn create_error_is_shown() {
+        let (dir, mut app) = with_request("http://ping");
+        app.selected = Some(dir.path().join("gone/ping.yml"));
+        app.create(NewKind::Request, "X");
+        assert!(app.error.as_deref().unwrap().starts_with("cannot write"));
+        app.collection = None;
+        app.error = None;
+        app.create(NewKind::Folder, "X");
+        assert!(app.error.is_none());
+    }
+
+    #[test]
+    fn command_s_saves_and_command_enter_sends() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/k");
+            then.status(200);
+        });
+        let (dir, app) = with_request(&server.base_url());
+        let mut harness = harness(app);
+        type_url(&mut harness, "/k");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        harness.run();
+        assert_eq!(
+            file_url(&dir.path().join("ping.yml")),
+            Some(format!("{}/k", server.base_url()))
+        );
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        wait_for_response(&mut harness);
+        mock.assert();
     }
 }
