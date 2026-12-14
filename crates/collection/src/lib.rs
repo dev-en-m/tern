@@ -367,3 +367,89 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
     items.sort_by(|a, b| (a.seq.is_none(), a.seq, &a.name).cmp(&(b.seq.is_none(), b.seq, &b.name)));
     items
 }
+
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    match out.trim_end_matches('-') {
+        "" => "untitled".to_string(),
+        slug => slug.to_string(),
+    }
+}
+
+fn free_path(dir: &Path, base: &str, extension: &str) -> PathBuf {
+    (1..)
+        .map(|n| match n {
+            1 => dir.join(format!("{base}{extension}")),
+            n => dir.join(format!("{base}-{n}{extension}")),
+        })
+        .find(|path| !path.exists())
+        .unwrap_or_default()
+}
+
+fn next_seq(dir: &Path) -> u32 {
+    load_dir(dir, &[String::from("environments")], &mut Vec::new())
+        .iter()
+        .filter_map(|item| item.seq)
+        .max()
+        .map_or(1, |seq| seq + 1)
+}
+
+fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> SaveError + '_ {
+    move |source| SaveError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn write_new(path: &Path, value: &Value) -> Result<(), SaveError> {
+    serde_saphyr::to_string(value)
+        .map_err(std::io::Error::other)
+        .and_then(|text| fs::write(path, text))
+        .map_err(io_error(path))
+}
+
+pub fn create_collection(parent: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let root = free_path(parent, &slug(name), "");
+    fs::create_dir(&root).map_err(io_error(&root))?;
+    write_new(
+        &root.join("opencollection.yml"),
+        &serde_json::json!({
+            "opencollection": "1.0.0",
+            "info": { "name": name },
+            "bundled": false,
+            "extensions": { "bruno": { "ignore": ["node_modules", ".git"] } }
+        }),
+    )?;
+    Ok(root)
+}
+
+pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let seq = next_seq(parent);
+    let folder = free_path(parent, &slug(name), "");
+    fs::create_dir(&folder).map_err(io_error(&folder))?;
+    write_new(
+        &folder.join("folder.yml"),
+        &serde_json::json!({ "info": { "name": name, "type": "folder", "seq": seq } }),
+    )?;
+    Ok(folder)
+}
+
+pub fn create_request(folder: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let seq = next_seq(folder);
+    let path = free_path(folder, &slug(name), ".yml");
+    write_new(
+        &path,
+        &serde_json::json!({
+            "info": { "name": name, "type": "http", "seq": seq },
+            "http": { "method": "GET", "url": "" }
+        }),
+    )?;
+    Ok(path)
+}
