@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -7,7 +8,8 @@ use collection::{Collection, HttpDetails, load_collection};
 use eframe::egui;
 use engine::{EngineError, Response};
 
-use crate::{response, tree};
+use crate::response::{self, ResponseView};
+use crate::tree;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -19,7 +21,13 @@ pub struct App {
     selected: Option<PathBuf>,
     error: Option<String>,
     in_flight: Option<Receiver<SendResult>>,
-    response: Option<SendResult>,
+    response: Option<ResponseView>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Clicked {
+    pub open: bool,
+    pub save_response: bool,
 }
 
 impl App {
@@ -56,15 +64,36 @@ impl App {
                 Err(EngineError::Request("The request stopped.".into()))
             }
         };
-        self.response = Some(result);
+        self.response = Some(ResponseView::new(result));
         self.in_flight = None;
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+    pub fn save_response(&mut self, path: &Path) {
+        if let Some(ResponseView {
+            result: Ok(response),
+            ..
+        }) = &self.response
+            && let Err(e) = fs::write(path, &response.body)
+        {
+            self.error = Some(format!("Could not save {}: {e}", path.display()));
+        }
+    }
+
+    fn suggested_file_name(&self) -> &'static str {
+        match &self.response {
+            Some(ResponseView {
+                result: Ok(response),
+                ..
+            }) => response::file_name(response),
+            _ => "response.txt",
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
         self.poll();
-        let mut open_clicked = false;
+        let mut clicked = Clicked::default();
         egui::Panel::top("toolbar").show(ui, |ui| {
-            open_clicked = ui.button("Open collection").clicked();
+            clicked.open = ui.button("Open collection").clicked();
         });
         let before = self.selected.clone();
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
@@ -121,28 +150,34 @@ impl App {
                 self.start_send(http, root, ui.ctx().clone());
             }
             ui.separator();
-            if let Some(result) = &self.response {
-                response::show(ui, result);
+            if let Some(view) = &mut self.response {
+                clicked.save_response = response::show(ui, view);
             }
         });
-        open_clicked
+        clicked
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.show(ui)
+        let clicked = self.show(ui);
+        if clicked.open
             && let Some(dir) = rfd::FileDialog::new().pick_folder()
         {
             self.open(&dir);
+        }
+        if clicked.save_response
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name(self.suggested_file_name())
+                .save_file()
+        {
+            self.save_response(&path);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -154,10 +189,14 @@ mod tests {
             .join(name)
     }
 
-    fn harness(app: App) -> Harness<'static, (App, bool)> {
+    fn harness(app: App) -> Harness<'static, (App, Clicked)> {
         Harness::new_ui_state(
-            |ui, (app, open_clicked): &mut (App, bool)| *open_clicked |= app.show(ui),
-            (app, false),
+            |ui, (app, clicked): &mut (App, Clicked)| {
+                let now = app.show(ui);
+                clicked.open |= now.open;
+                clicked.save_response |= now.save_response;
+            },
+            (app, Clicked::default()),
         )
     }
 
@@ -180,7 +219,7 @@ mod tests {
         (dir, app)
     }
 
-    fn wait_for_response(harness: &mut Harness<'static, (App, bool)>) {
+    fn wait_for_response(harness: &mut Harness<'static, (App, Clicked)>) {
         for _ in 0..200 {
             harness.step();
             if harness.state().0.response.is_some() {
@@ -205,7 +244,7 @@ mod tests {
         let mut harness = harness(App::default());
         harness.get_by_label("Open collection").click();
         harness.run();
-        assert!(harness.state().1);
+        assert!(harness.state().1.open);
     }
 
     #[test]
@@ -295,6 +334,36 @@ mod tests {
     }
 
     #[test]
+    fn save_response_writes_body_and_reports_errors() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200).body("{\"ok\":true}");
+        });
+        let (dir, app) = with_request(&server.base_url());
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label("Save response").click();
+        harness.run();
+        assert!(harness.state().1.save_response);
+        let app = &mut harness.state_mut().0;
+        assert_eq!(app.suggested_file_name(), "response.json");
+        let target = dir.path().join("out.json");
+        app.save_response(&target);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "{\"ok\":true}");
+        app.save_response(&dir.path().join("missing/out.json"));
+        assert!(app.error.as_deref().unwrap().starts_with("Could not save"));
+    }
+
+    #[test]
+    fn nothing_to_save_without_a_response() {
+        let mut app = App::default();
+        assert_eq!(app.suggested_file_name(), "response.txt");
+        app.save_response(Path::new("/nonexistent/x"));
+        assert!(app.error.is_none());
+    }
+
+    #[test]
     fn send_error_is_shown() {
         let (_dir, app) = with_request("http://127.0.0.1:1");
         let mut harness = harness(app);
@@ -309,8 +378,12 @@ mod tests {
         let (_sender, receiver) = mpsc::channel();
         app.in_flight = Some(receiver);
         let mut harness = Harness::new_ui_state(
-            |ui, (app, open_clicked): &mut (App, bool)| *open_clicked |= app.show(ui),
-            (app, false),
+            |ui, (app, clicked): &mut (App, Clicked)| {
+                let now = app.show(ui);
+                clicked.open |= now.open;
+                clicked.save_response |= now.save_response;
+            },
+            (app, Clicked::default()),
         );
         harness.step();
         assert!(harness.get_by_label("Send").accesskit_node().is_disabled());
@@ -330,7 +403,7 @@ mod tests {
     fn new_selection_clears_response() {
         let mut app = opened(&fixture("sample"));
         app.selected = Some(fixture("sample").join("root.yml"));
-        app.response = Some(Err(EngineError::Timeout));
+        app.response = Some(ResponseView::new(Err(EngineError::Timeout)));
         let mut harness = harness(app);
         harness.get_by_label("The request timed out.");
         harness.get_by_label("health").click();

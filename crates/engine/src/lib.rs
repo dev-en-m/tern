@@ -20,6 +20,46 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub content_type: Option<String>,
+    pub cookies: Vec<CookieRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieRow {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    pub expires: String,
+    pub secure: bool,
+    pub http_only: bool,
+}
+
+fn cookies(headers: &[(String, String)]) -> Vec<CookieRow> {
+    headers
+        .iter()
+        .filter(|(name, _)| name == "set-cookie")
+        .filter_map(|(_, value)| cookie::Cookie::parse(value.as_str()).ok())
+        .map(|c| CookieRow {
+            name: c.name().to_string(),
+            value: c.value().to_string(),
+            domain: c.domain().unwrap_or_default().to_string(),
+            path: c.path().unwrap_or_default().to_string(),
+            expires: c.expires_datetime().map_or_else(
+                || "Session".to_string(),
+                |d| {
+                    format!(
+                        "{} {:02}:{:02}:{:02} UTC",
+                        d.date(),
+                        d.hour(),
+                        d.minute(),
+                        d.second()
+                    )
+                },
+            ),
+            secure: c.secure().unwrap_or(false),
+            http_only: c.http_only().unwrap_or(false),
+        })
+        .collect()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -233,6 +273,7 @@ pub fn send(
             .iter()
             .find(|(k, _)| k == "content-type")
             .map(|(_, v)| v.clone()),
+        cookies: cookies(&headers),
         headers,
         body,
     })

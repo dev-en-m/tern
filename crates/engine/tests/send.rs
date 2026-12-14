@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use collection::HttpDetails;
-use engine::{EngineError, Response, send};
+use engine::{CookieRow, EngineError, Response, send};
 use httpmock::prelude::*;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -255,4 +255,42 @@ fn bad_header_name_is_a_request_error() {
         send_yaml("url: http://127.0.0.1:1\nheaders:\n  - name: \"bad name\"\n    value: x\n")
             .unwrap_err();
     assert!(matches!(err, EngineError::Request(_)), "{err:?}");
+}
+
+#[test]
+fn reads_set_cookie_headers() {
+    let server = MockServer::start();
+    server.mock(|_, then| {
+        then.status(200)
+            .header(
+                "set-cookie",
+                "session=abc; Domain=example.com; Path=/app; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Secure; HttpOnly",
+            )
+            .header("set-cookie", "theme=dark")
+            .header("set-cookie", "=");
+    });
+    let response = send_yaml(&format!("url: {}\n", server.base_url())).unwrap();
+    assert_eq!(
+        response.cookies,
+        [
+            CookieRow {
+                name: "session".into(),
+                value: "abc".into(),
+                domain: "example.com".into(),
+                path: "/app".into(),
+                expires: "2026-10-21 07:28:00 UTC".into(),
+                secure: true,
+                http_only: true,
+            },
+            CookieRow {
+                name: "theme".into(),
+                value: "dark".into(),
+                domain: String::new(),
+                path: String::new(),
+                expires: "Session".into(),
+                secure: false,
+                http_only: false,
+            },
+        ]
+    );
 }
