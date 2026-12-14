@@ -13,6 +13,7 @@ A macOS desktop HTTP client for OpenCollection YAML collections (Bruno 3.1 and l
 
 - Run: `cargo run -p app`
 - Check (same as CI): `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`
+- Coverage: `cargo llvm-cov --summary-only` (keep 100%)
 
 ## Rules
 

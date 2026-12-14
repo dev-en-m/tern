@@ -1,0 +1,17 @@
+info:
+  name: Body Variants
+  type: http
+  seq: 9
+http:
+  method: POST
+  url: https://api.example.com/users
+  body:
+    - title: Small
+      selected: true
+      body:
+        type: json
+        data: '{ "name": "A" }'
+    - title: Big
+      body:
+        type: json
+        data: '{ "name": "B", "age": 30 }'

@@ -1,0 +1,10 @@
+info:
+  name: Sparql Query
+  type: http
+  seq: 8
+http:
+  method: POST
+  url: https://query.example.com/sparql
+  body:
+    type: sparql
+    data: SELECT * WHERE { ?s ?p ?o }
