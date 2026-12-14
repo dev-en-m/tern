@@ -1,9 +1,15 @@
 use std::error::Error as _;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use collection::{Auth, AuthField, HttpDetails, ParamKind, Placement};
+use collection::{
+    Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind, MultipartValue,
+    ParamKind, Placement,
+};
 use reqwest::Url;
+use reqwest::blocking::multipart::{Form, Part};
 use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::header::CONTENT_TYPE;
 
 #[derive(Debug, Clone)]
 pub struct Response {
@@ -30,6 +36,67 @@ pub enum EngineError {
     Timeout,
     #[error("The request failed: {0}")]
     Request(String),
+    #[error("The JSON body is not valid: {0}")]
+    InvalidJson(String),
+    #[error("The file was not found: {0}")]
+    FileNotFound(PathBuf),
+}
+
+enum Payload {
+    Empty,
+    Raw(String, &'static str),
+    Form(Vec<(String, String)>),
+    Multipart(Form),
+}
+
+fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> {
+    let Some(BodyField::Known(body)) = &http.body else {
+        return Ok(Payload::Empty);
+    };
+    Ok(match body {
+        Body::Json { data } if data.trim().is_empty() => Payload::Empty,
+        Body::Json { data } => {
+            serde_json::from_str::<serde_json::Value>(data)
+                .map_err(|e| EngineError::InvalidJson(e.to_string()))?;
+            Payload::Raw(data.clone(), "application/json")
+        }
+        Body::Text { data } => Payload::Raw(data.clone(), "text/plain"),
+        Body::Xml { data } => Payload::Raw(data.clone(), "application/xml"),
+        Body::FormUrlencoded { data } => Payload::Form(
+            data.iter()
+                .filter(|e| enabled(e.disabled))
+                .map(|e| (e.name.clone(), e.value.clone()))
+                .collect(),
+        ),
+        Body::MultipartForm { data } => Payload::Multipart(multipart(data, base_dir)?),
+    })
+}
+
+fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, EngineError> {
+    let mut form = Form::new();
+    for entry in entries.iter().filter(|e| enabled(e.disabled)) {
+        let values = match &entry.value {
+            MultipartValue::One(value) => std::slice::from_ref(value),
+            MultipartValue::Many(values) => values.as_slice(),
+        };
+        for value in values {
+            form = match entry.kind {
+                MultipartKind::Text => form.text(entry.name.clone(), value.clone()),
+                MultipartKind::File => {
+                    let path = base_dir.join(value);
+                    let mut part =
+                        Part::file(&path).map_err(|_| EngineError::FileNotFound(path.clone()))?;
+                    if let Some(content_type) = &entry.content_type {
+                        part = part
+                            .mime_str(content_type)
+                            .map_err(|e| EngineError::Request(describe(&e)))?;
+                    }
+                    form.part(entry.name.clone(), part)
+                }
+            };
+        }
+    }
+    Ok(form)
 }
 
 fn describe(error: &reqwest::Error) -> String {
@@ -102,17 +169,35 @@ fn build_url(http: &HttpDetails) -> Result<Url, EngineError> {
     Ok(url)
 }
 
-pub fn send(http: &HttpDetails, timeout: Duration) -> Result<Response, EngineError> {
+pub fn send(
+    http: &HttpDetails,
+    base_dir: &Path,
+    timeout: Duration,
+) -> Result<Response, EngineError> {
     let url = build_url(http)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
         .map_err(|_| EngineError::BadMethod(method_text.clone()))?;
+    let payload = payload(http, base_dir)?;
+    let has_content_type = http
+        .headers
+        .iter()
+        .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
 
     let result = Client::builder()
         .timeout(timeout)
         .build()
         .and_then(|client| {
             let request = with_headers_and_auth(client.request(method, url), http);
+            let request = match payload {
+                Payload::Empty => request,
+                Payload::Raw(data, _) if has_content_type => request.body(data),
+                Payload::Raw(data, content_type) => {
+                    request.header(CONTENT_TYPE, content_type).body(data)
+                }
+                Payload::Form(pairs) => request.form(&pairs),
+                Payload::Multipart(form) => request.multipart(form),
+            };
             let start = Instant::now();
             let response = request.send()?;
             let status = response.status();

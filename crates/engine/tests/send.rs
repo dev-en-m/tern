@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::Duration;
 
 use collection::HttpDetails;
@@ -11,7 +12,7 @@ fn details(yaml: &str) -> HttpDetails {
 }
 
 fn send_yaml(yaml: &str) -> Result<Response, EngineError> {
-    send(&details(yaml), TIMEOUT)
+    send(&details(yaml), Path::new("."), TIMEOUT)
 }
 
 #[test]
@@ -244,7 +245,7 @@ fn timeout_is_a_clear_error() {
         then.status(200).delay(Duration::from_millis(500));
     });
     let request = details(&format!("url: {}\n", server.base_url()));
-    let err = send(&request, Duration::from_millis(100)).unwrap_err();
+    let err = send(&request, Path::new("."), Duration::from_millis(100)).unwrap_err();
     assert!(matches!(err, EngineError::Timeout), "{err:?}");
 }
 

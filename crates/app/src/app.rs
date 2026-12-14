@@ -35,10 +35,10 @@ impl App {
         }
     }
 
-    fn start_send(&mut self, http: HttpDetails, ctx: egui::Context) {
+    fn start_send(&mut self, http: HttpDetails, base_dir: PathBuf, ctx: egui::Context) {
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
-            let _ = sender.send(engine::send(&http, TIMEOUT));
+            let _ = sender.send(engine::send(&http, &base_dir, TIMEOUT));
             ctx.request_repaint();
         });
         self.in_flight = Some(receiver);
@@ -116,8 +116,9 @@ impl App {
                     clicked
                 })
                 .inner;
-            if send_clicked {
-                self.start_send(http, ui.ctx().clone());
+            if send_clicked && let Some(collection) = &self.collection {
+                let root = collection.root.clone();
+                self.start_send(http, root, ui.ctx().clone());
             }
             ui.separator();
             if let Some(result) = &self.response {
