@@ -84,7 +84,7 @@ info:
   name: My Collection
 ```
 
-> Check: create a collection in Bruno, then open its `opencollection.yml`. Make sure that your new-collection file has the same fields. Do this on day 3.
+> Check: create a collection in Bruno, then open its `opencollection.yml`. Make sure that your new-collection file has the same fields. Do this in target 3.
 
 ### 2.3 Folder file (`folder.yml`)
 
@@ -230,10 +230,10 @@ While the request runs, show a spinner and disable the "Send" button.
 | Crate | Purpose | Notes |
 |---|---|---|
 | `eframe`, `egui` | Window and interface | Use the newest version. |
-| `egui_extras` | Tables and syntax colors | Enable the `syntect` feature for JSON colors. |
+| `egui_extras` | Tables and syntax colors | The built-in highlighter colors JSON. Do not enable `syntect`: it adds a large dependency for no gain here. |
 | `serde` | Rust structs from and to data | Use `derive`. |
 | `serde-saphyr` | YAML read and write | **Do not use `serde_yaml`.** Its author archived it in March 2024. `serde_yml` is also unmaintained. |
-| `serde_json` | Format the JSON response | `to_string_pretty`. |
+| `serde_json` | Format the JSON response | `to_string_pretty`. Enable `preserve_order` so that formatted JSON keeps the key order of the server. |
 | `reqwest` | HTTP client | Features: `blocking`, `multipart`, `rustls-tls`. |
 | `cookie` | Read `Set-Cookie` headers | For the cookies tab. |
 | `rfd` | Native macOS file dialogs | Open folder, choose a file for multipart, save response. |
@@ -345,6 +345,10 @@ Rules for `load_collection`:
 
 - One bad file must not stop the load. Put the error into a list (`Collection.errors`) and show it in the interface.
 - Ignore hidden files and folders (names that start with `.`).
+- Skip the `environments/` folder. It holds environment files, not requests.
+- Skip each name in `extensions.bruno.ignore` of `opencollection.yml` (for example `node_modules`).
+- Skip `folder.yml` and `opencollection.yml` when you look for requests. A real repository can have an `opencollection.yml` in a sub-folder.
+- If two items have the same `seq`, sort them by name. Real collections have equal `seq` values.
 
 ### 4.2 `collection` crate: file names for new items
 
@@ -455,11 +459,11 @@ Behavior:
 
 ---
 
-## 5. Schedule (10 working days)
+## 5. Schedule
 
-Each day has one target that you can show. Do each target on its own `feature/*` branch (section 7.1). Merge it into `develop` at the end of the day.
+Each row has one target that you can show. Do each target on its own `feature/*` branch (section 7.1). Merge it into `develop` when the target is done.
 
-| Day | Target | Learn first (The Rust Programming Language book) |
+| No | Target | Learn first (The Rust Programming Language book) |
 |---|---|---|
 | 1 | Install Rust. Run `git init`. Create `main` and `develop` (section 7.1). Create the workspace and three crates. Open an empty egui window. | Chapters 1 to 3, 7 (packages, crates, modules) |
 | 2 | `collection`: structs and `load_request`. Tests with 3 sample request files. Round-trip test and `Unsupported` tests (risks R2 and R7). | Chapters 5, 6 (structs, enums, `match`), 9 (errors) |
@@ -535,7 +539,7 @@ Branches:
 
 Feature branches for the schedule:
 
-| Day | Branch |
+| No | Branch |
 |---|---|
 | 1 | `feature/workspace-setup` |
 | 2 | `feature/collection-model` |
@@ -550,7 +554,7 @@ Feature branches for the schedule:
 
 Rules:
 
-- Set up on day 1: `git init -b main`, make the first commit, then `git switch -c develop`.
+- Set up in target 1: `git init -b main`, make the first commit, then `git switch -c develop`.
 - Start each feature branch from the newest `develop`.
 - Open a pull request into `develop` for each feature branch. Merge it only when CI is green.
 - Use `git merge --no-ff`, so that each feature stays visible as one group in the history.
@@ -600,12 +604,12 @@ Tools for the media: macOS screenshot (`Command + Shift + 5`) and Kap or a simil
 | Number | Risk | What to do |
 |---|---|---|
 | R1 | The OpenCollection specification changes. | Write the specification version that you tested in the README. Keep unknown fields (section 4.4). |
-| R2 | A `#[serde(tag = "type")]` enum fails on an unknown `type` value. | `BodyField` and `AuthField` have an `Unsupported(serde_json::Value)` variant (section 4.1). The save writes the original value back. Test it on day 2. |
-| R3 | `serde-saphyr` output looks different from Bruno's output (quotes, order). | Accept it for version 1.0. Write it in the README. Bruno must still open the file: test this on day 7. |
+| R2 | A `#[serde(tag = "type")]` enum fails on an unknown `type` value. | `BodyField` and `AuthField` have an `Unsupported(serde_json::Value)` variant (section 4.1). The save writes the original value back. Test it in target 2. |
+| R3 | `serde-saphyr` output looks different from Bruno's output (quotes, order). | Accept it for version 1.0. Write it in the README. Bruno must still open the file: test this in target 7. |
 | R4 | Rust ownership errors take a lot of time with egui state. | Keep one `App` struct. Clone the request when you send it to the thread. Do not share references between threads. |
 | R5 | `{{variables}}` in real collections. | Detect `{{` and show "Variables are not supported in version 1.0". |
-| R6 | 10 days is short for a new Rust developer. | Use the cut list (section 5.1). A smaller, finished, tested application is better for a portfolio than a large, broken one. |
-| R7 | serde has known bugs when `#[serde(flatten)]` and `#[serde(untagged)]` are used together. Number and string values can change type, and error messages are less clear. | Write `round_trip_keeps_unknown_fields` on day 2, before other code depends on the model. If it fails, remove `flatten`: load the file as `serde_json::Value`, take out the known keys, and keep the rest in `other`. |
+| R6 | The schedule is large for a new Rust developer. | Use the cut list (section 5.1). A smaller, finished, tested application is better for a portfolio than a large, broken one. |
+| R7 | serde has known bugs when `#[serde(flatten)]` and `#[serde(untagged)]` are used together. Number and string values can change type, and error messages are less clear. | Write `round_trip_keeps_unknown_fields` in target 2, before other code depends on the model. If it fails, remove `flatten`: load the file as `serde_json::Value`, take out the known keys, and keep the rest in `other`. |
 
 ---
 

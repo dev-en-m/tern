@@ -1,0 +1,455 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type Other = BTreeMap<String, Value>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<RequestInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpDetails>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u32>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HttpDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<Param>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<BodyField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthField>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParamKind {
+    Query,
+    Path,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Param {
+    pub name: String,
+    pub value: String,
+    #[serde(rename = "type")]
+    pub kind: ParamKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyValue {
+    pub name: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BodyField {
+    Known(Body),
+    Unsupported(Value),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Body {
+    Json { data: String },
+    Text { data: String },
+    Xml { data: String },
+    FormUrlencoded { data: Vec<KeyValue> },
+    MultipartForm { data: Vec<MultipartEntry> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MultipartKind {
+    Text,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MultipartValue {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MultipartEntry {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: MultipartKind,
+    pub value: MultipartValue,
+    #[serde(
+        rename = "contentType",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AuthField {
+    Keyword(String),
+    Known(Auth),
+    Unsupported(Value),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Auth {
+    Basic {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
+    Bearer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
+    Apikey {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<Placement>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    Header,
+    Query,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("cannot read {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("cannot parse {path}: {message}")]
+    Parse { path: PathBuf, message: String },
+    #[error("{path} is not a collection: opencollection.yml is missing")]
+    NotCollection { path: PathBuf },
+    #[error("This is a .bru collection. It is not supported.")]
+    BruCollection { path: PathBuf },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InfoFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<RequestInfo>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug)]
+pub struct Collection {
+    pub root: PathBuf,
+    pub root_file: InfoFile,
+    pub items: Vec<Item>,
+    pub errors: Vec<LoadError>,
+}
+
+impl Collection {
+    pub fn name(&self) -> String {
+        name_of(self.root_file.info.as_ref(), &self.root)
+    }
+
+    pub fn find(&self, path: &Path) -> Option<&RequestFile> {
+        fn walk<'a>(items: &'a [Item], path: &Path) -> Option<&'a RequestFile> {
+            items.iter().find_map(|item| match &item.kind {
+                ItemKind::Request(file) if item.path == path => Some(file.as_ref()),
+                ItemKind::Request(_) => None,
+                ItemKind::Folder(children) => walk(children, path),
+            })
+        }
+        walk(&self.items, path)
+    }
+
+    pub fn find_mut(&mut self, path: &Path) -> Option<&mut RequestFile> {
+        fn walk<'a>(items: &'a mut [Item], path: &Path) -> Option<&'a mut RequestFile> {
+            items.iter_mut().find_map(|item| match &mut item.kind {
+                ItemKind::Request(file) if item.path == path => Some(file.as_mut()),
+                ItemKind::Request(_) => None,
+                ItemKind::Folder(children) => walk(children, path),
+            })
+        }
+        walk(&mut self.items, path)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    #[error("cannot write {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.tmp"));
+    serde_saphyr::to_string(file)
+        .map_err(std::io::Error::other)
+        .and_then(|text| fs::write(&temp, text))
+        .and_then(|()| {
+            fs::rename(&temp, path).inspect_err(|_| {
+                let _ = fs::remove_file(&temp);
+            })
+        })
+        .map_err(|source| SaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+#[derive(Debug)]
+pub struct Item {
+    pub path: PathBuf,
+    pub name: String,
+    pub seq: Option<u32>,
+    pub kind: ItemKind,
+}
+
+#[derive(Debug)]
+pub enum ItemKind {
+    Folder(Vec<Item>),
+    Request(Box<RequestFile>),
+}
+
+fn load_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, LoadError> {
+    let text = fs::read_to_string(path).map_err(|source| LoadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_saphyr::from_str(&text).map_err(|e| LoadError::Parse {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })
+}
+
+pub fn load_request(path: &Path) -> Result<RequestFile, LoadError> {
+    load_yaml(path)
+}
+
+pub fn load_collection(root: &Path) -> Result<Collection, LoadError> {
+    let path = root.to_path_buf();
+    if root.join("bruno.json").exists() {
+        return Err(LoadError::BruCollection { path });
+    }
+    let root_yml = root.join("opencollection.yml");
+    if !root_yml.exists() {
+        return Err(LoadError::NotCollection { path });
+    }
+    let root_file: InfoFile = load_yaml(&root_yml)?;
+    let mut skip = vec![String::from("environments")];
+    if let Some(Value::Array(ignore)) = root_file
+        .other
+        .get("extensions")
+        .and_then(|e| e.pointer("/bruno/ignore"))
+    {
+        skip.extend(ignore.iter().filter_map(|v| v.as_str().map(String::from)));
+    }
+    let mut errors = Vec::new();
+    let items = load_dir(root, &skip, &mut errors);
+    Ok(Collection {
+        root: path,
+        root_file,
+        items,
+        errors,
+    })
+}
+
+fn name_of(info: Option<&RequestInfo>, path: &Path) -> String {
+    info.and_then(|i| i.name.clone()).unwrap_or_else(|| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Item> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(source) => {
+            errors.push(LoadError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+            return Vec::new();
+        }
+    };
+    let mut items = Vec::new();
+    for path in entries.flatten().map(|e| e.path()) {
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        if file_name.starts_with('.') || skip.iter().any(|s| *s == file_name) {
+            continue;
+        }
+        if path.is_dir() {
+            let folder_yml = path.join("folder.yml");
+            let info = if folder_yml.exists() {
+                load_yaml::<InfoFile>(&folder_yml)
+                    .map_err(|e| errors.push(e))
+                    .ok()
+                    .and_then(|f| f.info)
+            } else {
+                None
+            };
+            let children = load_dir(&path, skip, errors);
+            items.push(Item {
+                name: info
+                    .as_ref()
+                    .and_then(|i| i.name.clone())
+                    .unwrap_or_else(|| file_name.into_owned()),
+                seq: info.and_then(|i| i.seq),
+                path,
+                kind: ItemKind::Folder(children),
+            });
+        } else if path.extension().is_some_and(|e| e == "yml")
+            && file_name != "folder.yml"
+            && file_name != "opencollection.yml"
+        {
+            match load_request(&path) {
+                Ok(file) => items.push(Item {
+                    name: name_of(file.info.as_ref(), &path),
+                    seq: file.info.as_ref().and_then(|i| i.seq),
+                    path,
+                    kind: ItemKind::Request(Box::new(file)),
+                }),
+                Err(e) => errors.push(e),
+            }
+        }
+    }
+    items.sort_by(|a, b| (a.seq.is_none(), a.seq, &a.name).cmp(&(b.seq.is_none(), b.seq, &b.name)));
+    items
+}
+
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    match out.trim_end_matches('-') {
+        "" => "untitled".to_string(),
+        slug => slug.to_string(),
+    }
+}
+
+fn free_path(dir: &Path, base: &str, extension: &str) -> PathBuf {
+    (1..)
+        .map(|n| match n {
+            1 => dir.join(format!("{base}{extension}")),
+            n => dir.join(format!("{base}-{n}{extension}")),
+        })
+        .find(|path| !path.exists())
+        .unwrap_or_default()
+}
+
+fn next_seq(dir: &Path) -> u32 {
+    load_dir(dir, &[String::from("environments")], &mut Vec::new())
+        .iter()
+        .filter_map(|item| item.seq)
+        .max()
+        .map_or(1, |seq| seq + 1)
+}
+
+fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> SaveError + '_ {
+    move |source| SaveError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn write_new(path: &Path, value: &Value) -> Result<(), SaveError> {
+    serde_saphyr::to_string(value)
+        .map_err(std::io::Error::other)
+        .and_then(|text| fs::write(path, text))
+        .map_err(io_error(path))
+}
+
+pub fn create_collection(parent: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let root = free_path(parent, &slug(name), "");
+    fs::create_dir(&root).map_err(io_error(&root))?;
+    write_new(
+        &root.join("opencollection.yml"),
+        &serde_json::json!({
+            "opencollection": "1.0.0",
+            "info": { "name": name },
+            "bundled": false,
+            "extensions": { "bruno": { "ignore": ["node_modules", ".git"] } }
+        }),
+    )?;
+    Ok(root)
+}
+
+pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let seq = next_seq(parent);
+    let folder = free_path(parent, &slug(name), "");
+    fs::create_dir(&folder).map_err(io_error(&folder))?;
+    write_new(
+        &folder.join("folder.yml"),
+        &serde_json::json!({ "info": { "name": name, "type": "folder", "seq": seq } }),
+    )?;
+    Ok(folder)
+}
+
+pub fn create_request(folder: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let seq = next_seq(folder);
+    let path = free_path(folder, &slug(name), ".yml");
+    write_new(
+        &path,
+        &serde_json::json!({
+            "info": { "name": name, "type": "http", "seq": seq },
+            "http": { "method": "GET", "url": "" }
+        }),
+    )?;
+    Ok(path)
+}

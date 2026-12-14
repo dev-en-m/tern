@@ -1,0 +1,24 @@
+info:
+  name: Upload Avatar
+  type: http
+  seq: 6
+http:
+  method: POST
+  url: https://api.example.com/avatar
+  body:
+    type: multipart-form
+    data:
+      - name: title
+        type: text
+        value: My avatar
+      - name: image
+        type: file
+        value: files/avatar.png
+        contentType: image/png
+      - name: extra
+        type: file
+        value:
+          - files/a.txt
+          - files/b.txt
+        disabled: false
+  auth: inherit

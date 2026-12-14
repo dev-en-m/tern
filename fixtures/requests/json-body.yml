@@ -1,0 +1,45 @@
+info:
+  name: Create User
+  type: http
+  seq: 2
+  tags:
+    - smoke
+  description: Creates one user.
+http:
+  method: POST
+  url: https://api.example.com/users/:id
+  params:
+    - name: limit
+      value: "10"
+      type: query
+    - name: id
+      value: "7"
+      type: path
+      description: The user id.
+  headers:
+    - name: Content-Type
+      value: application/json
+    - name: X-Debug
+      value: "1"
+      disabled: true
+  body:
+    type: json
+    data: |-
+      { "name": "John Doe" }
+  auth:
+    type: bearer
+    token: abc123
+runtime:
+  scripts:
+    - type: before-request
+      code: console.log("hi")
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "201"
+settings:
+  timeout: 0
+  followRedirects: true
+  encodeUrl: inherit
+docs: |-
+  # Create a user

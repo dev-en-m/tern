@@ -1,0 +1,13 @@
+[package]
+name = "collection"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "3.1.0"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"

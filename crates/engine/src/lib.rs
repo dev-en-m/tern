@@ -1,0 +1,301 @@
+use std::error::Error as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use collection::{
+    Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind, MultipartValue,
+    ParamKind, Placement,
+};
+use reqwest::Url;
+use reqwest::blocking::multipart::{Form, Part};
+use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::header::CONTENT_TYPE;
+
+#[derive(Debug, Clone)]
+pub struct Response {
+    pub status: u16,
+    pub status_text: String,
+    pub duration: Duration,
+    pub size_bytes: usize,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub content_type: Option<String>,
+    pub cookies: Vec<CookieRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieRow {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    pub expires: String,
+    pub secure: bool,
+    pub http_only: bool,
+}
+
+fn cookies(headers: &[(String, String)]) -> Vec<CookieRow> {
+    headers
+        .iter()
+        .filter(|(name, _)| name == "set-cookie")
+        .filter_map(|(_, value)| cookie::Cookie::parse(value.as_str()).ok())
+        .map(|c| CookieRow {
+            name: c.name().to_string(),
+            value: c.value().to_string(),
+            domain: c.domain().unwrap_or_default().to_string(),
+            path: c.path().unwrap_or_default().to_string(),
+            expires: c.expires_datetime().map_or_else(
+                || "Session".to_string(),
+                |d| {
+                    format!(
+                        "{} {:02}:{:02}:{:02} UTC",
+                        d.date(),
+                        d.hour(),
+                        d.minute(),
+                        d.second()
+                    )
+                },
+            ),
+            secure: c.secure().unwrap_or(false),
+            http_only: c.http_only().unwrap_or(false),
+        })
+        .collect()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("The URL is empty.")]
+    EmptyUrl,
+    #[error("The URL is not valid: {0}")]
+    BadUrl(String),
+    #[error("The method is not valid: {0}")]
+    BadMethod(String),
+    #[error("Could not connect: {0}")]
+    Connect(String),
+    #[error("The request timed out.")]
+    Timeout,
+    #[error("The request failed: {0}")]
+    Request(String),
+    #[error("The JSON body is not valid: {0}")]
+    InvalidJson(String),
+    #[error("The file was not found: {0}")]
+    FileNotFound(PathBuf),
+}
+
+enum Payload {
+    Empty,
+    Raw(String, &'static str),
+    Form(Vec<(String, String)>),
+    Multipart(Form),
+}
+
+fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> {
+    let Some(BodyField::Known(body)) = &http.body else {
+        return Ok(Payload::Empty);
+    };
+    Ok(match body {
+        Body::Json { data } if data.trim().is_empty() => Payload::Empty,
+        Body::Json { data } => {
+            serde_json::from_str::<serde_json::Value>(data)
+                .map_err(|e| EngineError::InvalidJson(e.to_string()))?;
+            Payload::Raw(data.clone(), "application/json")
+        }
+        Body::Text { data } => Payload::Raw(data.clone(), "text/plain"),
+        Body::Xml { data } => Payload::Raw(data.clone(), "application/xml"),
+        Body::FormUrlencoded { data } => Payload::Form(
+            data.iter()
+                .filter(|e| enabled(e.disabled))
+                .map(|e| (e.name.clone(), e.value.clone()))
+                .collect(),
+        ),
+        Body::MultipartForm { data } => Payload::Multipart(multipart(data, base_dir)?),
+    })
+}
+
+fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, EngineError> {
+    let mut form = Form::new();
+    for entry in entries.iter().filter(|e| enabled(e.disabled)) {
+        let values = match &entry.value {
+            MultipartValue::One(value) => std::slice::from_ref(value),
+            MultipartValue::Many(values) => values.as_slice(),
+        };
+        for value in values {
+            form = match entry.kind {
+                MultipartKind::Text => form.text(entry.name.clone(), value.clone()),
+                MultipartKind::File => {
+                    let path = base_dir.join(value);
+                    let mut part =
+                        Part::file(&path).map_err(|_| EngineError::FileNotFound(path.clone()))?;
+                    if let Some(content_type) = &entry.content_type {
+                        part = part
+                            .mime_str(content_type)
+                            .map_err(|e| EngineError::Request(describe(&e)))?;
+                    }
+                    form.part(entry.name.clone(), part)
+                }
+            };
+        }
+    }
+    Ok(form)
+}
+
+fn describe(error: &reqwest::Error) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(e) = source {
+        parts.push(e.to_string());
+        source = e.source();
+    }
+    parts.join(": ")
+}
+
+fn enabled(disabled: Option<bool>) -> bool {
+    disabled != Some(true)
+}
+
+fn build_url(http: &HttpDetails) -> Result<Url, EngineError> {
+    let raw = http.url.as_deref().unwrap_or_default().trim();
+    if raw.is_empty() {
+        return Err(EngineError::EmptyUrl);
+    }
+    let raw = if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("http://{raw}")
+    };
+    let mut url = Url::parse(&raw).map_err(|e| EngineError::BadUrl(format!("{raw} ({e})")))?;
+
+    let path: Vec<String> = url
+        .path()
+        .split('/')
+        .map(|segment| {
+            segment
+                .strip_prefix(':')
+                .and_then(|name| {
+                    http.params.iter().find(|p| {
+                        p.kind == ParamKind::Path && p.name == name && enabled(p.disabled)
+                    })
+                })
+                .map_or_else(|| segment.to_string(), |p| p.value.clone())
+        })
+        .collect();
+    url.set_path(&path.join("/"));
+
+    let query: Vec<_> = http
+        .params
+        .iter()
+        .filter(|p| p.kind == ParamKind::Query)
+        .collect();
+    if !query.is_empty() {
+        url.set_query(None);
+        let mut pairs = url.query_pairs_mut();
+        for p in query.into_iter().filter(|p| enabled(p.disabled)) {
+            pairs.append_pair(&p.name, &p.value);
+        }
+    }
+
+    if let Some(AuthField::Known(Auth::Apikey {
+        key: Some(key),
+        value,
+        placement: Some(Placement::Query),
+    })) = &http.auth
+    {
+        url.query_pairs_mut()
+            .append_pair(key, value.as_deref().unwrap_or_default());
+    }
+    if url.query() == Some("") {
+        url.set_query(None);
+    }
+    Ok(url)
+}
+
+pub fn send(
+    http: &HttpDetails,
+    base_dir: &Path,
+    timeout: Duration,
+) -> Result<Response, EngineError> {
+    let url = build_url(http)?;
+    let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
+    let method = reqwest::Method::from_bytes(method_text.as_bytes())
+        .map_err(|_| EngineError::BadMethod(method_text.clone()))?;
+    let payload = payload(http, base_dir)?;
+    let has_content_type = http
+        .headers
+        .iter()
+        .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
+
+    let result = Client::builder()
+        .timeout(timeout)
+        .build()
+        .and_then(|client| {
+            let request = with_headers_and_auth(client.request(method, url), http);
+            let request = match payload {
+                Payload::Empty => request,
+                Payload::Raw(data, _) if has_content_type => request.body(data),
+                Payload::Raw(data, content_type) => {
+                    request.header(CONTENT_TYPE, content_type).body(data)
+                }
+                Payload::Form(pairs) => request.form(&pairs),
+                Payload::Multipart(form) => request.multipart(form),
+            };
+            let start = Instant::now();
+            let response = request.send()?;
+            let status = response.status();
+            let headers: Vec<(String, String)> = response
+                .headers()
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_string(),
+                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                    )
+                })
+                .collect();
+            let body = response.bytes()?.to_vec();
+            Ok((status, headers, body, start.elapsed()))
+        });
+    let (status, headers, body, duration) = result.map_err(|e| {
+        if e.is_timeout() {
+            EngineError::Timeout
+        } else if e.is_connect() {
+            EngineError::Connect(describe(&e))
+        } else {
+            EngineError::Request(describe(&e))
+        }
+    })?;
+
+    Ok(Response {
+        status: status.as_u16(),
+        status_text: status.canonical_reason().unwrap_or_default().to_string(),
+        duration,
+        size_bytes: body.len(),
+        content_type: headers
+            .iter()
+            .find(|(k, _)| k == "content-type")
+            .map(|(_, v)| v.clone()),
+        cookies: cookies(&headers),
+        headers,
+        body,
+    })
+}
+
+fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> RequestBuilder {
+    for header in http.headers.iter().filter(|h| enabled(h.disabled)) {
+        request = request.header(&header.name, &header.value);
+    }
+    if let Some(AuthField::Known(auth)) = &http.auth {
+        request = match auth {
+            Auth::Basic { username, password } => {
+                request.basic_auth(username.as_deref().unwrap_or_default(), password.as_deref())
+            }
+            Auth::Bearer { token } => request.bearer_auth(token.as_deref().unwrap_or_default()),
+            Auth::Apikey {
+                key: Some(key),
+                value,
+                placement: None | Some(Placement::Header),
+            } => request.header(key, value.as_deref().unwrap_or_default()),
+            Auth::Apikey { .. } => request,
+        };
+    }
+    request
+}

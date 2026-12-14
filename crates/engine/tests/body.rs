@@ -1,0 +1,206 @@
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use collection::HttpDetails;
+use engine::{EngineError, Response, send};
+use httpmock::prelude::*;
+
+fn send_in(dir: &Path, server: &MockServer, body: &str) -> Result<Response, EngineError> {
+    send_with_headers(dir, server, "", body)
+}
+
+fn send_with_headers(
+    dir: &Path,
+    server: &MockServer,
+    headers: &str,
+    body: &str,
+) -> Result<Response, EngineError> {
+    let yaml = format!(
+        "method: POST\nurl: {}/in\n{headers}body:\n{body}",
+        server.base_url()
+    );
+    let http: HttpDetails = serde_saphyr::from_str(&yaml).unwrap();
+    send(&http, dir, Duration::from_secs(5))
+}
+
+fn here() -> &'static Path {
+    Path::new(".")
+}
+
+#[test]
+fn json_body() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "application/json")
+            .body(r#"{ "name": "John" }"#);
+        then.status(201);
+    });
+    send_in(
+        here(),
+        &server,
+        "  type: json\n  data: '{ \"name\": \"John\" }'\n",
+    )
+    .unwrap();
+    mock.assert();
+}
+
+#[test]
+fn user_content_type_wins() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "application/vnd.api+json")
+            .header_count("content-type", ".*", 1);
+        then.status(200);
+    });
+    send_with_headers(
+        here(),
+        &server,
+        "headers:\n  - name: content-type\n    value: application/vnd.api+json\n",
+        "  type: json\n  data: '{}'\n",
+    )
+    .unwrap();
+    mock.assert();
+}
+
+#[test]
+fn disabled_user_content_type_is_ignored() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "text/plain");
+        then.status(200);
+    });
+    send_with_headers(
+        here(),
+        &server,
+        "headers:\n  - name: Content-Type\n    value: text/csv\n    disabled: true\n",
+        "  type: text\n  data: a\n",
+    )
+    .unwrap();
+    mock.assert();
+}
+
+#[test]
+fn invalid_json_is_not_sent() {
+    let server = MockServer::start();
+    let mock = server.mock(|_, then| {
+        then.status(200);
+    });
+    let err = send_in(here(), &server, "  type: json\n  data: '{ name: '\n").unwrap_err();
+    assert!(matches!(err, EngineError::InvalidJson(_)), "{err:?}");
+    assert!(err.to_string().starts_with("The JSON body is not valid"));
+    mock.assert_calls(0);
+}
+
+#[test]
+fn empty_json_body_sends_no_body() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header_missing("content-type").body("");
+        then.status(200);
+    });
+    send_in(here(), &server, "  type: json\n  data: \"  \"\n").unwrap();
+    mock.assert();
+}
+
+#[test]
+fn text_and_xml_bodies() {
+    let server = MockServer::start();
+    let text = server.mock(|when, then| {
+        when.header("content-type", "text/plain").body("hello");
+        then.status(200);
+    });
+    let xml = server.mock(|when, then| {
+        when.header("content-type", "application/xml").body("<a/>");
+        then.status(200);
+    });
+    send_in(here(), &server, "  type: text\n  data: hello\n").unwrap();
+    send_in(here(), &server, "  type: xml\n  data: <a/>\n").unwrap();
+    text.assert();
+    xml.assert();
+}
+
+#[test]
+fn form_urlencoded_body() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "application/x-www-form-urlencoded")
+            .body("user=john&city=New+York");
+        then.status(200);
+    });
+    send_in(
+        here(),
+        &server,
+        "  type: form-urlencoded\n  data:\n    - name: user\n      value: john\n    - name: city\n      value: New York\n    - name: secret\n      value: x\n      disabled: true\n",
+    )
+    .unwrap();
+    mock.assert();
+}
+
+#[test]
+fn multipart_text_and_files() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("files")).unwrap();
+    fs::write(dir.path().join("files/a.txt"), "AAA").unwrap();
+    fs::write(dir.path().join("files/b.txt"), "BBB").unwrap();
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header_includes("content-type", "multipart/form-data; boundary=")
+            .body_includes("name=\"title\"\r\n\r\nMy avatar")
+            .body_includes("name=\"doc\"; filename=\"a.txt\"\r\nContent-Type: text/csv\r\n\r\nAAA")
+            .body_includes("filename=\"b.txt\"")
+            .body_includes("BBB")
+            .body_includes("name=\"plain\"; filename=\"a.txt\"\r\nContent-Type: text/plain")
+            .body_excludes("skipped");
+        then.status(200);
+    });
+    send_in(
+        dir.path(),
+        &server,
+        "  type: multipart-form\n  data:\n    - name: title\n      type: text\n      value: My avatar\n    - name: doc\n      type: file\n      value:\n        - files/a.txt\n        - files/b.txt\n      contentType: text/csv\n    - name: plain\n      type: file\n      value: files/a.txt\n    - name: skipped\n      type: text\n      value: x\n      disabled: true\n",
+    )
+    .unwrap();
+    mock.assert();
+}
+
+#[test]
+fn missing_multipart_file_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start();
+    let err = send_in(
+        dir.path(),
+        &server,
+        "  type: multipart-form\n  data:\n    - name: doc\n      type: file\n      value: nope.txt\n",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, EngineError::FileNotFound(path) if *path == dir.path().join("nope.txt")),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("nope.txt"));
+}
+
+#[test]
+fn bad_multipart_content_type_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "A").unwrap();
+    let server = MockServer::start();
+    let err = send_in(
+        dir.path(),
+        &server,
+        "  type: multipart-form\n  data:\n    - name: doc\n      type: file\n      value: a.txt\n      contentType: not-a-mime\n",
+    )
+    .unwrap_err();
+    assert!(matches!(err, EngineError::Request(_)), "{err:?}");
+}
+
+#[test]
+fn unsupported_body_sends_no_body() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header_missing("content-type").body("");
+        then.status(200);
+    });
+    send_in(here(), &server, "  type: sparql\n  data: SELECT\n").unwrap();
+    mock.assert();
+}

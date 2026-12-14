@@ -1,0 +1,8 @@
+info:
+  name: stats
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: https://api.example.com/admin/stats

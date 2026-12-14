@@ -1,0 +1,103 @@
+# Tern
+
+[![CI](https://github.com/dev-en-m/tern/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/dev-en-m/tern/actions/workflows/ci.yml)
+
+A small macOS desktop HTTP client for [OpenCollection](https://github.com/opencollection-dev/opencollection) YAML collections, the default file format of [Bruno](https://www.usebruno.com/) 3.1 and later. Written in Rust with [egui](https://github.com/emilk/egui).
+
+## Features
+
+- Open a collection folder. Folders and requests show as a tree, in `seq` order.
+- Create collections, folders, and requests. File names are slugs of the name (`Create User` → `create-user.yml`).
+- Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
+- Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
+- Authentication: Basic, Bearer, and API key (in a header or in the query string).
+- Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
+- Unsaved changes show a dot (•). Changing the request asks: save, discard, or cancel.
+- Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
+- Saves are atomic, and fields that Tern does not know stay in the file.
+- Requests run on a background thread, so the window does not freeze.
+
+## Not supported in v1.0
+
+Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
+
+- Environments and `{{variables}}`. Tern sends `{{name}}` as plain text and shows a warning.
+- `auth: inherit`, and folder-level and collection-level authentication.
+- OAuth 1, OAuth 2, Digest, NTLM, AWS Signature 4, and WSSE.
+- Scripts, assertions, actions, and tests.
+- GraphQL, gRPC, and WebSocket requests.
+- Body variants (a list of bodies), and the `file` and `sparql` body types.
+- `.bru` collections.
+- Windows and Linux.
+
+## Security
+
+> [!WARNING]
+> Tern keeps passwords and tokens as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
+
+## Build
+
+You need [Rust](https://rustup.rs/) (stable) on macOS.
+
+```sh
+cargo run -p app --release
+```
+
+To try it, open the folder `fixtures/collections/sample`.
+
+## Architecture
+
+```
+ Disk (.yml files)
+      │  load_collection(path)
+      ▼
+ collection::Collection  (tree of folders and requests)
+      │  select a request, edit it
+      ▼
+ app state (selected request, edit copy)
+      │  Send
+      ▼
+ engine::send(request) on a background thread
+      │  result through a channel
+      ▼
+ engine::Response (status, time, size, headers, cookies, body)
+      │
+      ▼
+ Response panel
+```
+
+| Crate | Purpose |
+|---|---|
+| `crates/collection` | Data model. Reads, writes, and creates the `.yml` files. Unknown fields go into `other` maps and are written back. |
+| `crates/engine` | Builds and sends one request with the blocking `reqwest` client. No async runtime. |
+| `crates/app` | The `egui` desktop application. Tested with `egui_kittest`. |
+
+## Compatibility
+
+- OpenCollection specification version `1.0.0`.
+- Tested with collections in the format of Bruno 3.1 and later, including a public collection from GitHub (21 requests, loaded and saved back with no change).
+
+## Known limits
+
+- YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
+- In the URL, the query string is replaced by the query parameters when the request has any.
+
+## Contributing
+
+The project uses git flow. `develop` is the merge branch.
+
+1. Start a `feature/<name>` branch from `develop`.
+2. Write [Conventional Commits](https://www.conventionalcommits.org/), for example `feat(engine): add bearer auth`.
+3. Run the checks before you open a pull request:
+
+   ```sh
+   cargo fmt --all -- --check
+   cargo clippy --all-targets -- -D warnings
+   cargo test --all
+   ```
+
+4. Open a pull request into `develop`.
+
+## License
+
+[MIT](LICENSE)

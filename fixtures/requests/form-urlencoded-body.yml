@@ -1,0 +1,21 @@
+info:
+  name: Login Form
+  type: http
+  seq: 5
+http:
+  method: POST
+  url: https://api.example.com/login
+  body:
+    type: form-urlencoded
+    data:
+      - name: user
+        value: john
+      - name: remember
+        value: "true"
+        disabled: true
+        description: Keep the session.
+  auth:
+    type: apikey
+    key: api_key
+    value: abc123
+    placement: query
