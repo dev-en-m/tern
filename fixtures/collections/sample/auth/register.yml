@@ -1,0 +1,8 @@
+info:
+  name: register
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{auth}}/register"
