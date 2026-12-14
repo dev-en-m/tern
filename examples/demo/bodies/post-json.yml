@@ -1,0 +1,15 @@
+info:
+  name: POST JSON
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: https://httpbin.org/post
+  body:
+    type: json
+    data: |-
+      {
+        "name": "Ada Lovelace",
+        "roles": ["admin", "author"]
+      }

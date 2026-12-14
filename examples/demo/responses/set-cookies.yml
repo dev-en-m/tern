@@ -1,0 +1,12 @@
+info:
+  name: Set cookies
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: https://httpbin.org/response-headers
+  params:
+    - name: Set-Cookie
+      value: theme=dark; Path=/; HttpOnly
+      type: query

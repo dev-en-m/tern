@@ -43,7 +43,9 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 cargo run -p app --release
 ```
 
-To try it, open the folder `fixtures/collections/sample`.
+To try it, click **Open collection** and select the folder `examples/demo`. It has 15 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
+
+The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
 ## Architecture
 
