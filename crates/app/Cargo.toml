@@ -1,13 +1,13 @@
 [package]
 name = "app"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 
 [dependencies]
-collection = { version = "1.0.0", path = "../collection" }
+collection = { version = "1.0.1", path = "../collection" }
 eframe = "0.38.0"
 egui_extras = { version = "0.38.0", default-features = false }
-engine = { version = "1.0.0", path = "../engine" }
+engine = { version = "1.0.1", path = "../engine" }
 rfd = "0.18.0"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
