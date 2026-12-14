@@ -223,6 +223,7 @@ dependencies = [
  "engine",
  "httpmock",
  "rfd",
+ "serde-saphyr",
  "serde_json",
  "tempfile",
 ]

@@ -4,12 +4,12 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use collection::{Collection, HttpDetails, load_collection};
+use collection::{Collection, HttpDetails, RequestFile, load_collection};
 use eframe::egui;
 use engine::{EngineError, Response};
 
 use crate::response::{self, ResponseView};
-use crate::tree;
+use crate::{editor, tree};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -22,6 +22,9 @@ pub struct App {
     error: Option<String>,
     in_flight: Option<Receiver<SendResult>>,
     response: Option<ResponseView>,
+    edit: Option<RequestFile>,
+    tab: editor::Tab,
+    pending: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -36,6 +39,8 @@ impl App {
             Ok(collection) => {
                 self.collection = Some(collection);
                 self.selected = None;
+                self.edit = None;
+                self.pending = None;
                 self.response = None;
                 self.error = None;
             }
@@ -89,13 +94,82 @@ impl App {
         }
     }
 
+    pub fn select(&mut self, path: PathBuf) {
+        self.edit = self
+            .collection
+            .as_ref()
+            .and_then(|c| c.find(&path))
+            .cloned();
+        self.selected = Some(path);
+        self.response = None;
+        self.pending = None;
+    }
+
+    pub fn dirty(&self) -> bool {
+        match (&self.selected, &self.edit, &self.collection) {
+            (Some(path), Some(edit), Some(collection)) => collection.find(path) != Some(edit),
+            _ => false,
+        }
+    }
+
+    pub fn save(&mut self) -> bool {
+        let (Some(path), Some(edit), Some(collection)) =
+            (&self.selected, &self.edit, &mut self.collection)
+        else {
+            return false;
+        };
+        match collection::save_request(path, edit) {
+            Ok(()) => {
+                if let Some(file) = collection.find_mut(path) {
+                    *file = edit.clone();
+                }
+                self.error = None;
+                true
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
+        }
+    }
+
+    fn unsaved_dialog(&mut self, ctx: &egui::Context) {
+        let Some(next) = self.pending.clone() else {
+            return;
+        };
+        let choice = egui::Modal::new(egui::Id::unique("unsaved"))
+            .show(ctx, |ui| {
+                ui.label("This request has unsaved changes.");
+                ui.horizontal(|ui| {
+                    if ui.button("Save changes").clicked() {
+                        Some(UnsavedChoice::Save)
+                    } else if ui.button("Discard").clicked() {
+                        Some(UnsavedChoice::Discard)
+                    } else if ui.button("Cancel").clicked() {
+                        Some(UnsavedChoice::Cancel)
+                    } else {
+                        None
+                    }
+                })
+                .inner
+            })
+            .inner;
+        match choice {
+            Some(UnsavedChoice::Save) if self.save() => self.select(next),
+            Some(UnsavedChoice::Discard) => self.select(next),
+            Some(_) => self.pending = None,
+            None => {}
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
         self.poll();
         let mut clicked = Clicked::default();
         egui::Panel::top("toolbar").show(ui, |ui| {
             clicked.open = ui.button("Open collection").clicked();
         });
-        let before = self.selected.clone();
+        let dirty = self.dirty();
+        let mut tree_click = None;
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
             None => {
                 ui.weak("No collection open");
@@ -103,7 +177,7 @@ impl App {
             Some(collection) => {
                 ui.heading(collection.name());
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    tree::show(ui, &collection.items, &mut self.selected);
+                    tree_click = tree::show(ui, &collection.items, self.selected.as_deref(), dirty);
                     if !collection.errors.is_empty() {
                         ui.separator();
                         ui.colored_label(
@@ -117,45 +191,74 @@ impl App {
                 });
             }
         });
-        if self.selected != before {
-            self.response = None;
+        if let Some(path) = tree_click
+            && self.selected.as_ref() != Some(&path)
+        {
+            if dirty {
+                self.pending = Some(path);
+            } else {
+                self.select(path);
+            }
         }
-        let http = self
-            .selected
-            .as_ref()
-            .and_then(|path| self.collection.as_ref()?.find(path))
-            .map(|file| file.http.clone().unwrap_or_default());
+        if self.edit.is_some() && (self.response.is_some() || self.in_flight.is_some()) {
+            egui::Panel::bottom("response")
+                .resizable(true)
+                .default_size(320.0)
+                .show(ui, |ui| {
+                    if let Some(view) = &mut self.response {
+                        clicked.save_response = response::show(ui, view);
+                    } else {
+                        ui.spinner();
+                    }
+                });
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            let Some(http) = http else {
+            let Some(edit) = &mut self.edit else {
                 ui.weak("Select a request");
                 return;
             };
+            let original = edit.http.clone().unwrap_or_default();
+            let mut http = original.clone();
             let busy = self.in_flight.is_some();
-            let send_clicked = ui
+            let (send_clicked, save_clicked) = ui
                 .horizontal(|ui| {
-                    ui.monospace(http.method.as_deref().unwrap_or("GET"));
-                    ui.monospace(http.url.as_deref().unwrap_or_default());
-                    let clicked = ui.add_enabled(!busy, egui::Button::new("Send")).clicked();
+                    editor::request_line(ui, &mut http);
+                    let send = ui.add_enabled(!busy, egui::Button::new("Send")).clicked();
+                    let save = ui.add_enabled(dirty, egui::Button::new("Save")).clicked();
                     if busy {
                         ui.spinner();
                     }
-                    clicked
+                    (send, save)
                 })
                 .inner;
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                editor::show(ui, &mut http, &mut self.tab);
+            });
+            if http != original {
+                edit.http = Some(http.clone());
+            }
+            if save_clicked {
+                self.save();
+            }
             if send_clicked && let Some(collection) = &self.collection {
                 let root = collection.root.clone();
                 self.start_send(http, root, ui.ctx().clone());
             }
-            ui.separator();
-            if let Some(view) = &mut self.response {
-                clicked.save_response = response::show(ui, view);
-            }
         });
+        self.unsaved_dialog(ui.ctx());
         clicked
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum UnsavedChoice {
+    Save,
+    Discard,
+    Cancel,
 }
 
 impl eframe::App for App {
@@ -211,11 +314,16 @@ mod tests {
         fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
         fs::write(
             dir.path().join("ping.yml"),
-            format!("info:\n  name: ping\nhttp:\n  method: GET\n  url: {url}\n"),
+            format!("info:\n  name: ping\n  seq: 1\nhttp:\n  method: GET\n  url: {url}\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("pong.yml"),
+            "info:\n  name: pong\n  seq: 2\nhttp:\n  url: http://pong\n",
         )
         .unwrap();
         let mut app = opened(dir.path());
-        app.selected = Some(dir.path().join("ping.yml"));
+        app.select(dir.path().join("ping.yml"));
         (dir, app)
     }
 
@@ -287,7 +395,10 @@ mod tests {
         harness.run();
         let path = fixture("sample").join("users/get-user.yml");
         assert_eq!(harness.state().0.selected.as_ref(), Some(&path));
-        harness.get_by_label("https://api.example.com/users/1");
+        assert_eq!(
+            harness.get_by_label("URL").value().as_deref(),
+            Some("https://api.example.com/users/1")
+        );
         harness.get_by_label("Send");
     }
 
@@ -297,8 +408,12 @@ mod tests {
         fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
         fs::write(dir.path().join("empty.yml"), "info:\n  name: empty\n").unwrap();
         let mut app = opened(dir.path());
-        app.selected = Some(dir.path().join("empty.yml"));
-        harness(app).get_by_label("GET");
+        app.select(dir.path().join("empty.yml"));
+        let harness = harness(app);
+        assert_eq!(
+            harness.get_by_label("Method").value().as_deref(),
+            Some("GET")
+        );
     }
 
     #[test]
@@ -322,7 +437,7 @@ mod tests {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
             when.path("/ping");
-            then.status(200).body("pong");
+            then.status(200).body("hello");
         });
         let (_dir, app) = with_request(&format!("{}/ping", server.base_url()));
         let mut harness = harness(app);
@@ -330,7 +445,7 @@ mod tests {
         wait_for_response(&mut harness);
         mock.assert();
         harness.get_by_label_contains("200 OK · ");
-        harness.get_by_label("pong");
+        harness.get_by_label("hello");
     }
 
     #[test]
@@ -402,12 +517,138 @@ mod tests {
     #[test]
     fn new_selection_clears_response() {
         let mut app = opened(&fixture("sample"));
-        app.selected = Some(fixture("sample").join("root.yml"));
+        app.select(fixture("sample").join("root.yml"));
         app.response = Some(ResponseView::new(Err(EngineError::Timeout)));
         let mut harness = harness(app);
         harness.get_by_label("The request timed out.");
         harness.get_by_label("health").click();
         harness.run();
         assert!(harness.state().0.response.is_none());
+    }
+
+    fn type_url(harness: &mut Harness<'static, (App, Clicked)>, text: &str) {
+        harness.get_by_label("URL").focus();
+        harness.run();
+        harness.get_by_label("URL").type_text(text);
+        harness.run();
+    }
+
+    fn file_url(path: &Path) -> Option<String> {
+        collection::load_request(path).unwrap().http.unwrap().url
+    }
+
+    #[test]
+    fn edit_shows_dot_and_save_writes_file() {
+        let (dir, app) = with_request("http://ping");
+        let ping = dir.path().join("ping.yml");
+        let mut harness = harness(app);
+        assert!(harness.get_by_label("Save").accesskit_node().is_disabled());
+        type_url(&mut harness, "/v2");
+        assert!(harness.state().0.dirty());
+        harness.get_by_label("ping •");
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert!(!harness.state().0.dirty());
+        harness.get_by_label("ping");
+        assert_eq!(file_url(&ping).as_deref(), Some("http://ping/v2"));
+    }
+
+    #[test]
+    fn send_uses_unsaved_edits() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/edited");
+            then.status(200);
+        });
+        let (_dir, app) = with_request(&server.base_url());
+        let mut harness = harness(app);
+        type_url(&mut harness, "/edited");
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        mock.assert();
+    }
+
+    #[test]
+    fn unsaved_dialog_cancel_discard_and_save() {
+        let (dir, app) = with_request("http://ping");
+        let ping = dir.path().join("ping.yml");
+        let pong = dir.path().join("pong.yml");
+        let mut harness = harness(app);
+
+        type_url(&mut harness, "/a");
+        harness.get_by_label("pong").click();
+        harness.run();
+        harness.get_by_label("This request has unsaved changes.");
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert_eq!(harness.state().0.selected.as_ref(), Some(&ping));
+        assert!(harness.state().0.dirty());
+
+        harness.get_by_label("pong").click();
+        harness.run();
+        harness.get_by_label("Discard").click();
+        harness.run();
+        assert_eq!(harness.state().0.selected.as_ref(), Some(&pong));
+        assert_eq!(file_url(&ping).as_deref(), Some("http://ping"));
+
+        type_url(&mut harness, "/b");
+        harness.get_by_label("ping").click();
+        harness.run();
+        harness.get_by_label("Save changes").click();
+        harness.run();
+        assert_eq!(harness.state().0.selected.as_ref(), Some(&ping));
+        assert_eq!(file_url(&pong).as_deref(), Some("http://pong/b"));
+        assert!(
+            harness
+                .query_by_label("This request has unsaved changes.")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn clicking_the_selected_request_does_nothing() {
+        let (dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        type_url(&mut harness, "/a");
+        harness.get_by_label("ping •").click();
+        harness.run();
+        assert!(harness.state().0.pending.is_none());
+        assert_eq!(
+            harness.state().0.selected.as_ref(),
+            Some(&dir.path().join("ping.yml"))
+        );
+    }
+
+    #[test]
+    fn failed_save_shows_error_and_keeps_dialog_choice_safe() {
+        let (dir, mut app) = with_request("http://ping");
+        app.edit.as_mut().unwrap().http = None;
+        fs::remove_file(dir.path().join("ping.yml")).unwrap();
+        fs::create_dir(dir.path().join("ping.yml")).unwrap();
+        fs::write(dir.path().join("ping.yml/x"), "x").unwrap();
+        app.pending = Some(dir.path().join("pong.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Save changes").click();
+        harness.run();
+        let app = &harness.state().0;
+        assert!(app.error.as_deref().unwrap().starts_with("cannot write"));
+        assert_eq!(app.selected.as_ref(), Some(&dir.path().join("ping.yml")));
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn save_without_selection_does_nothing() {
+        let mut app = App::default();
+        assert!(!app.save());
+        assert!(!app.dirty());
+    }
+
+    #[test]
+    fn save_of_a_request_outside_the_tree_still_writes() {
+        let (dir, mut app) = with_request("http://ping");
+        let path = dir.path().join("new.yml");
+        app.selected = Some(path.clone());
+        assert!(app.save());
+        assert_eq!(file_url(&path).as_deref(), Some("http://ping"));
     }
 }
