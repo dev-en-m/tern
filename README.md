@@ -101,3 +101,5 @@ The project uses git flow. `develop` is the merge branch.
 ## License
 
 [MIT](LICENSE)
+
+The app icon is the bird emoji (1F426) from [OpenMoji](https://openmoji.org), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

@@ -20,6 +20,7 @@ This is a portfolio project. The plan is for a person who is new to Rust and has
 | Authentication | `basic`, `bearer`, `apikey` (in a header or in the query string). Request level only. |
 | Response | Status, time, size. Formatted JSON with colors. Headers tab. Cookies tab. Raw tab. "Save response" button. |
 | Platform | macOS only. |
+| App icon | The window and Dock show the bird icon (`crates/app/assets/icon.svg`, OpenMoji 1F426). |
 | Quality | Unit tests, integration tests with a mock server, continuous integration on GitHub Actions, README with screenshots and a GIF. |
 
 ### 1.2 Out of scope (version 1.0)
