@@ -4,24 +4,36 @@
 
 A small macOS desktop HTTP client for [OpenCollection](https://github.com/opencollection-dev/opencollection) YAML collections, the default file format of [Bruno](https://www.usebruno.com/) 3.1 and later. Written in Rust with [egui](https://github.com/emilk/egui).
 
-> **Status:** early development. The application opens an empty window. Features arrive in the order of the schedule in [PLAN.md](PLAN.md).
+## Features
 
-## Planned features (v1.0)
-
-- Open, edit, create, and save collections, folders, and requests. Files stay compatible with Bruno.
-- Method, URL, query and path parameters, and headers. You can disable each parameter and header.
-- Bodies: JSON, text, XML, form URL-encoded, and multipart (text and files).
-- Authentication: Basic, Bearer, and API key.
-- Response view: status, time, size, formatted JSON, headers, cookies, raw body, and save to file.
-- Unknown fields in a file stay in the file when Tern saves it.
+- Open a collection folder. Folders and requests show as a tree, in `seq` order.
+- Create collections, folders, and requests. File names are slugs of the name (`Create User` → `create-user.yml`).
+- Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
+- Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
+- Authentication: Basic, Bearer, and API key (in a header or in the query string).
+- Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
+- Unsaved changes show a dot (•). Changing the request asks: save, discard, or cancel.
+- Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
+- Saves are atomic, and fields that Tern does not know stay in the file.
+- Requests run on a background thread, so the window does not freeze.
 
 ## Not supported in v1.0
 
-Environments and `{{variables}}`, inherited authentication, OAuth, Digest, and other authentication types, scripts and tests, GraphQL, gRPC, WebSocket, `.bru` files, and Windows and Linux.
+Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
+
+- Environments and `{{variables}}`. Tern sends `{{name}}` as plain text and shows a warning.
+- `auth: inherit`, and folder-level and collection-level authentication.
+- OAuth 1, OAuth 2, Digest, NTLM, AWS Signature 4, and WSSE.
+- Scripts, assertions, actions, and tests.
+- GraphQL, gRPC, and WebSocket requests.
+- Body variants (a list of bodies), and the `file` and `sparql` body types.
+- `.bru` collections.
+- Windows and Linux.
 
 ## Security
 
-Tern keeps passwords and tokens as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
+> [!WARNING]
+> Tern keeps passwords and tokens as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
 
 ## Build
 
@@ -31,13 +43,44 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 cargo run -p app --release
 ```
 
-## Project layout
+To try it, open the folder `fixtures/collections/sample`.
+
+## Architecture
+
+```
+ Disk (.yml files)
+      │  load_collection(path)
+      ▼
+ collection::Collection  (tree of folders and requests)
+      │  select a request, edit it
+      ▼
+ app state (selected request, edit copy)
+      │  Send
+      ▼
+ engine::send(request) on a background thread
+      │  result through a channel
+      ▼
+ engine::Response (status, time, size, headers, cookies, body)
+      │
+      ▼
+ Response panel
+```
 
 | Crate | Purpose |
 |---|---|
-| `crates/collection` | Data model. Reads and writes the `.yml` files. |
-| `crates/engine` | Builds and sends one HTTP request. |
-| `crates/app` | The egui desktop application. |
+| `crates/collection` | Data model. Reads, writes, and creates the `.yml` files. Unknown fields go into `other` maps and are written back. |
+| `crates/engine` | Builds and sends one request with the blocking `reqwest` client. No async runtime. |
+| `crates/app` | The `egui` desktop application. Tested with `egui_kittest`. |
+
+## Compatibility
+
+- OpenCollection specification version `1.0.0`.
+- Tested with collections in the format of Bruno 3.1 and later, including a public collection from GitHub (21 requests, loaded and saved back with no change).
+
+## Known limits
+
+- YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
+- In the URL, the query string is replaced by the query parameters when the request has any.
 
 ## Contributing
 
