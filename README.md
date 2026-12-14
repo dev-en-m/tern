@@ -1,5 +1,7 @@
 # Tern
 
+[![CI](https://github.com/dev-en-m/tern/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/dev-en-m/tern/actions/workflows/ci.yml)
+
 A small macOS desktop HTTP client for [OpenCollection](https://github.com/opencollection-dev/opencollection) YAML collections, the default file format of [Bruno](https://www.usebruno.com/) 3.1 and later. Written in Rust with [egui](https://github.com/emilk/egui).
 
 > **Status:** early development. The application opens an empty window. Features arrive in the order of the schedule in [PLAN.md](PLAN.md).
