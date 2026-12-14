@@ -4,4 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+collection = { version = "0.1.0", path = "../collection" }
 eframe = "0.38.0"
+rfd = "0.18.0"
+
+[dev-dependencies]
+egui_kittest = "0.38.0"
