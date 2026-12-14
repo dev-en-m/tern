@@ -340,6 +340,12 @@ impl App {
                 ui.weak("Select a request");
                 return;
             };
+            if let Some(kind) = unsupported_kind(edit) {
+                ui.weak(format!(
+                    "{kind} requests are not supported in version 1.0. Tern shows them in the tree only."
+                ));
+                return;
+            }
             let original = edit.http.clone().unwrap_or_default();
             let mut http = original.clone();
             let busy = self.in_flight.is_some();
@@ -360,6 +366,12 @@ impl App {
                     (send, save)
                 })
                 .inner;
+            if uses_variables(&http) {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Variables are not supported in version 1.0. Tern sends {{name}} as plain text.",
+                );
+            }
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 editor::show(ui, &mut http, &mut self.tab);
@@ -380,6 +392,21 @@ impl App {
         self.unsaved_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
         clicked
+    }
+}
+
+fn uses_variables(http: &HttpDetails) -> bool {
+    serde_json::to_string(http).is_ok_and(|text| text.contains("{{"))
+}
+
+fn unsupported_kind(file: &RequestFile) -> Option<&str> {
+    let kind = file.info.as_ref()?.other.get("type")?.as_str()?;
+    match kind {
+        "http" => None,
+        "graphql" => Some("GraphQL"),
+        "grpc" => Some("gRPC"),
+        "websocket" => Some("WebSocket"),
+        other => Some(other),
     }
 }
 
@@ -920,5 +947,43 @@ mod tests {
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
         wait_for_response(&mut harness);
         mock.assert();
+    }
+
+    fn with_file(content: &str) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        fs::write(dir.path().join("r.yml"), content).unwrap();
+        let mut app = opened(dir.path());
+        app.select(dir.path().join("r.yml"));
+        (dir, app)
+    }
+
+    #[test]
+    fn variables_show_a_warning() {
+        let (_dir, app) = with_file("info:\n  name: r\nhttp:\n  url: \"{{host}}/users\"\n");
+        harness(app).get_by_label_contains("Variables are not supported in version 1.0.");
+        let (_dir, app) = with_file("info:\n  name: r\nhttp:\n  url: http://x\n");
+        assert!(
+            harness(app)
+                .query_by_label_contains("Variables are not supported")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn other_request_types_are_not_supported() {
+        for (kind, label) in [
+            ("graphql", "GraphQL"),
+            ("grpc", "gRPC"),
+            ("websocket", "WebSocket"),
+            ("soap", "soap"),
+        ] {
+            let (_dir, app) = with_file(&format!("info:\n  name: r\n  type: {kind}\n"));
+            let harness = harness(app);
+            harness.get_by_label(&format!(
+                "{label} requests are not supported in version 1.0. Tern shows them in the tree only."
+            ));
+            assert!(harness.query_by_label("Send").is_none());
+        }
     }
 }
