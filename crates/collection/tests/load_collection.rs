@@ -181,3 +181,12 @@ fn bad_root_file_gives_parse_error() {
         Err(LoadError::Parse { .. })
     ));
 }
+
+#[test]
+fn find_returns_request_by_path() {
+    let collection = sample();
+    let file = collection.find(&fixture("sample/auth/login.yml")).unwrap();
+    assert_eq!(file.info.as_ref().unwrap().name.as_deref(), Some("login"));
+    assert!(collection.find(&fixture("sample/auth")).is_none());
+    assert!(collection.find(&fixture("sample/missing.yml")).is_none());
+}

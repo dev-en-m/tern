@@ -1,15 +1,25 @@
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+use std::time::Duration;
 
-use collection::{Collection, load_collection};
+use collection::{Collection, HttpDetails, load_collection};
 use eframe::egui;
+use engine::{EngineError, Response};
 
-use crate::tree;
+use crate::{response, tree};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+type SendResult = Result<Response, EngineError>;
 
 #[derive(Default)]
 pub struct App {
     collection: Option<Collection>,
     selected: Option<PathBuf>,
     error: Option<String>,
+    in_flight: Option<Receiver<SendResult>>,
+    response: Option<SendResult>,
 }
 
 impl App {
@@ -18,17 +28,45 @@ impl App {
             Ok(collection) => {
                 self.collection = Some(collection);
                 self.selected = None;
+                self.response = None;
                 self.error = None;
             }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
 
+    fn start_send(&mut self, http: HttpDetails, ctx: egui::Context) {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(engine::send(&http, TIMEOUT));
+            ctx.request_repaint();
+        });
+        self.in_flight = Some(receiver);
+        self.response = None;
+    }
+
+    fn poll(&mut self) {
+        let Some(receiver) = &self.in_flight else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                Err(EngineError::Request("The request stopped.".into()))
+            }
+        };
+        self.response = Some(result);
+        self.in_flight = None;
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        self.poll();
         let mut open_clicked = false;
         egui::Panel::top("toolbar").show(ui, |ui| {
             open_clicked = ui.button("Open collection").clicked();
         });
+        let before = self.selected.clone();
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
             None => {
                 ui.weak("No collection open");
@@ -50,14 +88,41 @@ impl App {
                 });
             }
         });
+        if self.selected != before {
+            self.response = None;
+        }
+        let http = self
+            .selected
+            .as_ref()
+            .and_then(|path| self.collection.as_ref()?.find(path))
+            .map(|file| file.http.clone().unwrap_or_default());
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            match &self.selected {
-                Some(path) => ui.label(path.display().to_string()),
-                None => ui.weak("Select a request"),
+            let Some(http) = http else {
+                ui.weak("Select a request");
+                return;
             };
+            let busy = self.in_flight.is_some();
+            let send_clicked = ui
+                .horizontal(|ui| {
+                    ui.monospace(http.method.as_deref().unwrap_or("GET"));
+                    ui.monospace(http.url.as_deref().unwrap_or_default());
+                    let clicked = ui.add_enabled(!busy, egui::Button::new("Send")).clicked();
+                    if busy {
+                        ui.spinner();
+                    }
+                    clicked
+                })
+                .inner;
+            if send_clicked {
+                self.start_send(http, ui.ctx().clone());
+            }
+            ui.separator();
+            if let Some(result) = &self.response {
+                response::show(ui, result);
+            }
         });
         open_clicked
     }
@@ -75,9 +140,12 @@ impl eframe::App for App {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use httpmock::prelude::*;
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -92,10 +160,35 @@ mod tests {
         )
     }
 
-    fn opened(name: &str) -> App {
+    fn opened(dir: &Path) -> App {
         let mut app = App::default();
-        app.open(&fixture(name));
+        app.open(dir);
         app
+    }
+
+    fn with_request(url: &str) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        fs::write(
+            dir.path().join("ping.yml"),
+            format!("info:\n  name: ping\nhttp:\n  method: GET\n  url: {url}\n"),
+        )
+        .unwrap();
+        let mut app = opened(dir.path());
+        app.selected = Some(dir.path().join("ping.yml"));
+        (dir, app)
+    }
+
+    fn wait_for_response(harness: &mut Harness<'static, (App, bool)>) {
+        for _ in 0..200 {
+            harness.step();
+            if harness.state().0.response.is_some() {
+                harness.run();
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no response");
     }
 
     #[test]
@@ -116,7 +209,7 @@ mod tests {
 
     #[test]
     fn shows_collection_tree() {
-        let harness = harness(opened("sample"));
+        let harness = harness(opened(&fixture("sample")));
         for label in [
             "Sample API",
             "root",
@@ -136,40 +229,111 @@ mod tests {
 
     #[test]
     fn shows_load_errors() {
-        let harness = harness(opened("sample"));
+        let harness = harness(opened(&fixture("sample")));
         harness.get_by_label("2 files could not load");
     }
 
     #[test]
     fn clean_collection_shows_no_error_list() {
-        let harness = harness(opened("minimal"));
+        let harness = harness(opened(&fixture("minimal")));
         harness.get_by_label("ping");
         assert!(harness.query_by_label_contains("could not load").is_none());
     }
 
     #[test]
-    fn click_selects_request() {
-        let mut harness = harness(opened("sample"));
+    fn click_selects_request_and_shows_it() {
+        let mut harness = harness(opened(&fixture("sample")));
         harness.get_by_label("get-user").click();
         harness.run();
         let path = fixture("sample").join("users/get-user.yml");
         assert_eq!(harness.state().0.selected.as_ref(), Some(&path));
-        harness.get_by_label(&path.display().to_string());
+        harness.get_by_label("https://api.example.com/users/1");
+        harness.get_by_label("Send");
+    }
+
+    #[test]
+    fn request_without_http_shows_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        fs::write(dir.path().join("empty.yml"), "info:\n  name: empty\n").unwrap();
+        let mut app = opened(dir.path());
+        app.selected = Some(dir.path().join("empty.yml"));
+        harness(app).get_by_label("GET");
     }
 
     #[test]
     fn open_error_is_shown() {
-        let harness = harness(opened("bru"));
+        let harness = harness(opened(&fixture("bru")));
         harness.get_by_label("This is a .bru collection. It is not supported.");
     }
 
     #[test]
     fn open_replaces_collection_and_clears_error() {
-        let mut app = opened("bru");
+        let mut app = opened(&fixture("bru"));
         app.selected = Some(PathBuf::from("old.yml"));
         app.open(&fixture("sample"));
         assert!(app.error.is_none());
         assert!(app.selected.is_none());
         assert_eq!(app.collection.unwrap().name(), "Sample API");
+    }
+
+    #[test]
+    fn send_shows_response() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/ping");
+            then.status(200).body("pong");
+        });
+        let (_dir, app) = with_request(&format!("{}/ping", server.base_url()));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        mock.assert();
+        harness.get_by_label_contains("200 OK · ");
+        harness.get_by_label("pong");
+    }
+
+    #[test]
+    fn send_error_is_shown() {
+        let (_dir, app) = with_request("http://127.0.0.1:1");
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label_contains("Could not connect");
+    }
+
+    #[test]
+    fn send_is_disabled_while_in_flight() {
+        let (_dir, mut app) = with_request("http://127.0.0.1:1");
+        let (_sender, receiver) = mpsc::channel();
+        app.in_flight = Some(receiver);
+        let mut harness = Harness::new_ui_state(
+            |ui, (app, open_clicked): &mut (App, bool)| *open_clicked |= app.show(ui),
+            (app, false),
+        );
+        harness.step();
+        assert!(harness.get_by_label("Send").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn stopped_request_gives_error() {
+        let (_dir, mut app) = with_request("http://127.0.0.1:1");
+        let (_, receiver) = mpsc::channel();
+        app.in_flight = Some(receiver);
+        let harness = harness(app);
+        harness.get_by_label("The request failed: The request stopped.");
+        assert!(harness.state().0.in_flight.is_none());
+    }
+
+    #[test]
+    fn new_selection_clears_response() {
+        let mut app = opened(&fixture("sample"));
+        app.selected = Some(fixture("sample").join("root.yml"));
+        app.response = Some(Err(EngineError::Timeout));
+        let mut harness = harness(app);
+        harness.get_by_label("The request timed out.");
+        harness.get_by_label("health").click();
+        harness.run();
+        assert!(harness.state().0.response.is_none());
     }
 }

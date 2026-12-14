@@ -27,7 +27,7 @@ pub struct RequestInfo {
     pub other: Other,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HttpDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
@@ -195,6 +195,17 @@ pub struct Collection {
 impl Collection {
     pub fn name(&self) -> String {
         name_of(self.root_file.info.as_ref(), &self.root)
+    }
+
+    pub fn find(&self, path: &Path) -> Option<&RequestFile> {
+        fn walk<'a>(items: &'a [Item], path: &Path) -> Option<&'a RequestFile> {
+            items.iter().find_map(|item| match &item.kind {
+                ItemKind::Request(file) if item.path == path => Some(file.as_ref()),
+                ItemKind::Request(_) => None,
+                ItemKind::Folder(children) => walk(children, path),
+            })
+        }
+        walk(&self.items, path)
     }
 }
 
