@@ -1,3 +1,5 @@
+<img src="crates/app/assets/icon.svg" alt="Tern icon" width="96">
+
 # Tern
 
 [![CI](https://github.com/dev-en-m/tern/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/dev-en-m/tern/actions/workflows/ci.yml)
