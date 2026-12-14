@@ -230,10 +230,10 @@ While the request runs, show a spinner and disable the "Send" button.
 | Crate | Purpose | Notes |
 |---|---|---|
 | `eframe`, `egui` | Window and interface | Use the newest version. |
-| `egui_extras` | Tables and syntax colors | Enable the `syntect` feature for JSON colors. |
+| `egui_extras` | Tables and syntax colors | The built-in highlighter colors JSON. Do not enable `syntect`: it adds a large dependency for no gain here. |
 | `serde` | Rust structs from and to data | Use `derive`. |
 | `serde-saphyr` | YAML read and write | **Do not use `serde_yaml`.** Its author archived it in March 2024. `serde_yml` is also unmaintained. |
-| `serde_json` | Format the JSON response | `to_string_pretty`. |
+| `serde_json` | Format the JSON response | `to_string_pretty`. Enable `preserve_order` so that formatted JSON keeps the key order of the server. |
 | `reqwest` | HTTP client | Features: `blocking`, `multipart`, `rustls-tls`. |
 | `cookie` | Read `Set-Cookie` headers | For the cookies tab. |
 | `rfd` | Native macOS file dialogs | Open folder, choose a file for multipart, save response. |
