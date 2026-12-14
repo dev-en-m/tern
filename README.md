@@ -1,8 +1,12 @@
+<img src="crates/app/assets/icon.svg" alt="Tern icon" width="96">
+
 # Tern
 
 [![CI](https://github.com/dev-en-m/tern/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/dev-en-m/tern/actions/workflows/ci.yml)
 
 A small macOS desktop HTTP client for [OpenCollection](https://github.com/opencollection-dev/opencollection) YAML collections, the default file format of [Bruno](https://www.usebruno.com/) 3.1 and later. Written in Rust with [egui](https://github.com/emilk/egui).
+
+![Tern with the demo collection open: the request tree, the params editor, and a formatted JSON response](docs/screenshot.png)
 
 ## Features
 
@@ -43,7 +47,9 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 cargo run -p app --release
 ```
 
-To try it, open the folder `fixtures/collections/sample`.
+To try it, click **Open collection** and select the folder `examples/demo`. It has 15 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
+
+The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
 ## Architecture
 
@@ -101,3 +107,5 @@ The project uses git flow. `develop` is the merge branch.
 ## License
 
 [MIT](LICENSE)
+
+The app icon is the bird emoji (1F426) from [OpenMoji](https://openmoji.org), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

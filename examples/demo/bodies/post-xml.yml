@@ -1,0 +1,15 @@
+info:
+  name: POST XML
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: https://httpbin.org/post
+  body:
+    type: xml
+    data: |-
+      <note>
+        <to>Tern</to>
+        <body>Hello</body>
+      </note>

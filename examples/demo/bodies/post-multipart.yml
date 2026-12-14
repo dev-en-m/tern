@@ -1,0 +1,18 @@
+info:
+  name: POST multipart with file
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: https://httpbin.org/post
+  body:
+    type: multipart-form
+    data:
+      - name: title
+        type: text
+        value: My upload
+      - name: document
+        type: file
+        value: bodies/hello.txt
+        contentType: text/plain
