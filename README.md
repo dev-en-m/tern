@@ -6,6 +6,8 @@
 
 A small macOS desktop HTTP client for [OpenCollection](https://github.com/opencollection-dev/opencollection) YAML collections, the default file format of [Bruno](https://www.usebruno.com/) 3.1 and later. Written in Rust with [egui](https://github.com/emilk/egui).
 
+![Tern with the demo collection open: the request tree, the params editor, and a formatted JSON response](docs/screenshot.png)
+
 ## Features
 
 - Open a collection folder. Folders and requests show as a tree, in `seq` order.
