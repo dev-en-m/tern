@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use eframe::egui::{self, Color32};
+use egui_extras::syntax_highlighting::{CodeTheme, code_view_ui};
 use engine::{EngineError, Response};
+
+pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
 
 pub fn format_size(bytes: usize) -> String {
     match bytes {
@@ -37,24 +40,183 @@ pub fn status_color(status: u16) -> Color32 {
     }
 }
 
-pub fn show(ui: &mut egui::Ui, response: &Result<Response, EngineError>) {
-    match response {
-        Ok(response) => {
-            ui.colored_label(status_color(response.status), status_line(response));
-            ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.monospace(String::from_utf8_lossy(&response.body));
-            });
-        }
-        Err(error) => {
-            ui.colored_label(status_color(0), error.to_string());
+pub fn pretty_json(response: &Response) -> Option<String> {
+    if response.body.len() > FORMAT_LIMIT {
+        return None;
+    }
+    let declared = response
+        .content_type
+        .as_deref()
+        .is_some_and(|c| c.contains("json"));
+    let first = response.body.iter().find(|b| !b.is_ascii_whitespace());
+    if !declared && !matches!(first, Some(b'{' | b'[')) {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
+    serde_json::to_string_pretty(&value).ok()
+}
+
+fn limited_text(body: &[u8]) -> String {
+    String::from_utf8_lossy(&body[..body.len().min(FORMAT_LIMIT)]).into_owned()
+}
+
+pub fn raw_text(response: &Response) -> String {
+    let mut raw = format!("HTTP {} {}\n", response.status, response.status_text);
+    for (name, value) in &response.headers {
+        raw.push_str(&format!("{name}: {value}\n"));
+    }
+    raw.push('\n');
+    raw.push_str(&limited_text(&response.body));
+    raw
+}
+
+pub fn file_name(response: &Response) -> &'static str {
+    if pretty_json(response).is_some() {
+        "response.json"
+    } else {
+        "response.txt"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Body,
+    Headers,
+    Cookies,
+    Raw,
+}
+
+pub struct ResponseView {
+    pub result: Result<Response, EngineError>,
+    pretty: Option<String>,
+    text: String,
+    raw: String,
+    pub tab: Tab,
+}
+
+impl ResponseView {
+    pub fn new(result: Result<Response, EngineError>) -> Self {
+        let (pretty, text, raw) = match &result {
+            Ok(response) => (
+                pretty_json(response),
+                limited_text(&response.body),
+                raw_text(response),
+            ),
+            Err(_) => (None, String::new(), String::new()),
+        };
+        Self {
+            result,
+            pretty,
+            text,
+            raw,
+            tab: Tab::Body,
         }
     }
+}
+
+pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
+    let ResponseView {
+        result,
+        pretty,
+        text,
+        raw,
+        tab,
+    } = view;
+    let response = match result {
+        Ok(response) => response,
+        Err(error) => {
+            ui.colored_label(status_color(0), error.to_string());
+            return false;
+        }
+    };
+    let large = response.body.len() > FORMAT_LIMIT;
+    let mut save_clicked = false;
+    ui.colored_label(status_color(response.status), status_line(response));
+    ui.horizontal(|ui| {
+        ui.selectable_value(tab, Tab::Body, "Body");
+        ui.selectable_value(tab, Tab::Headers, "Headers");
+        ui.selectable_value(tab, Tab::Cookies, "Cookies");
+        ui.selectable_value(tab, Tab::Raw, "Raw");
+        save_clicked = ui.button("Save response").clicked();
+    });
+    ui.separator();
+    egui::ScrollArea::both()
+        .auto_shrink(false)
+        .show(ui, |ui| match tab {
+            Tab::Body if large => {
+                ui.weak("The body is larger than 2 MB. Use the Raw tab or Save response.");
+            }
+            Tab::Body if response.body.is_empty() => {
+                ui.weak("No body");
+            }
+            Tab::Body => match pretty {
+                Some(json) => {
+                    let theme = CodeTheme::from_memory(ui.ctx(), ui.style());
+                    code_view_ui(ui, &theme, json, "json");
+                }
+                None => {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text.as_str()).monospace())
+                            .selectable(true),
+                    );
+                }
+            },
+            Tab::Headers => {
+                egui::Grid::new("response-headers")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (name, value) in &response.headers {
+                            ui.strong(name);
+                            ui.label(value);
+                            ui.end_row();
+                        }
+                    });
+            }
+            Tab::Cookies if response.cookies.is_empty() => {
+                ui.weak("No cookies");
+            }
+            Tab::Cookies => {
+                egui::Grid::new("response-cookies")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for title in [
+                            "Name", "Value", "Domain", "Path", "Expires", "Secure", "HttpOnly",
+                        ] {
+                            ui.strong(title);
+                        }
+                        ui.end_row();
+                        for c in &response.cookies {
+                            ui.label(&c.name);
+                            ui.label(&c.value);
+                            ui.label(&c.domain);
+                            ui.label(&c.path);
+                            ui.label(&c.expires);
+                            ui.label(if c.secure { "Yes" } else { "No" });
+                            ui.label(if c.http_only { "Yes" } else { "No" });
+                            ui.end_row();
+                        }
+                    });
+            }
+            Tab::Raw => {
+                if large {
+                    ui.weak("Showing the first 2 MB.");
+                }
+                ui.add(
+                    egui::Label::new(egui::RichText::new(raw.as_str()).monospace())
+                        .selectable(true),
+                );
+            }
+        });
+    save_clicked
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use engine::CookieRow;
 
     fn response(status: u16, status_text: &str) -> Response {
         Response {
@@ -65,7 +227,28 @@ mod tests {
             headers: Vec::new(),
             body: Vec::new(),
             content_type: None,
+            cookies: Vec::new(),
         }
+    }
+
+    fn with_body(content_type: Option<&str>, body: &[u8]) -> Response {
+        let mut r = response(200, "OK");
+        r.content_type = content_type.map(String::from);
+        r.body = body.to_vec();
+        r.size_bytes = body.len();
+        r
+    }
+
+    fn harness(view: ResponseView) -> Harness<'static, (ResponseView, bool)> {
+        Harness::new_ui_state(
+            |ui, (view, saved): &mut (ResponseView, bool)| *saved |= show(ui, view),
+            (view, false),
+        )
+    }
+
+    fn select(harness: &mut Harness<'static, (ResponseView, bool)>, tab: &str) {
+        harness.get_by_label(tab).click();
+        harness.run();
     }
 
     #[test]
@@ -98,5 +281,123 @@ mod tests {
         assert_ne!(status_color(200), status_color(404));
         assert_eq!(status_color(500), status_color(0));
         assert_ne!(status_color(404), status_color(500));
+    }
+
+    #[test]
+    fn pretty_json_keeps_key_order() {
+        let r = with_body(Some("application/json"), br#"{"b":1,"a":[true]}"#);
+        assert_eq!(
+            pretty_json(&r).unwrap(),
+            "{\n  \"b\": 1,\n  \"a\": [\n    true\n  ]\n}"
+        );
+    }
+
+    #[test]
+    fn pretty_json_detects_body_without_content_type() {
+        assert!(pretty_json(&with_body(None, b"  [1]")).is_some());
+        assert!(pretty_json(&with_body(Some("text/plain"), b"{}")).is_some());
+        assert!(pretty_json(&with_body(None, b"hello")).is_none());
+        assert!(pretty_json(&with_body(None, b"")).is_none());
+        assert!(pretty_json(&with_body(Some("application/json"), b"{bad")).is_none());
+        let big = vec![b' '; FORMAT_LIMIT + 1];
+        assert!(pretty_json(&with_body(Some("application/json"), &big)).is_none());
+    }
+
+    #[test]
+    fn raw_text_has_status_headers_and_body() {
+        let mut r = with_body(None, b"hi");
+        r.headers = vec![("a".into(), "1".into()), ("b".into(), "2".into())];
+        assert_eq!(raw_text(&r), "HTTP 200 OK\na: 1\nb: 2\n\nhi");
+    }
+
+    #[test]
+    fn file_name_follows_body() {
+        assert_eq!(file_name(&with_body(None, b"{}")), "response.json");
+        assert_eq!(file_name(&with_body(None, b"hi")), "response.txt");
+    }
+
+    #[test]
+    fn body_tab_shows_pretty_json() {
+        let harness = harness(ResponseView::new(Ok(with_body(
+            Some("application/json"),
+            br#"{"id":7}"#,
+        ))));
+        harness.get_by_label("200 OK · 142 ms · 8 B");
+        harness.get_by_label("{\n  \"id\": 7\n}");
+    }
+
+    #[test]
+    fn body_tab_shows_text_and_empty_body() {
+        harness(ResponseView::new(Ok(with_body(None, b"plain text")))).get_by_label("plain text");
+        harness(ResponseView::new(Ok(with_body(None, b"")))).get_by_label("No body");
+    }
+
+    #[test]
+    fn large_body_is_not_formatted() {
+        let big = vec![b'x'; FORMAT_LIMIT + 1];
+        let mut harness = harness(ResponseView::new(Ok(with_body(None, &big))));
+        harness.get_by_label_contains("larger than 2 MB");
+        select(&mut harness, "Raw");
+        harness.get_by_label("Showing the first 2 MB.");
+    }
+
+    #[test]
+    fn headers_tab_lists_headers() {
+        let mut r = with_body(None, b"");
+        r.headers = vec![("x-trace".into(), "abc".into())];
+        let mut harness = harness(ResponseView::new(Ok(r)));
+        select(&mut harness, "Headers");
+        assert_eq!(harness.state().0.tab, Tab::Headers);
+        harness.get_by_label("x-trace");
+        harness.get_by_label("abc");
+    }
+
+    #[test]
+    fn cookies_tab_lists_cookies() {
+        let mut r = with_body(None, b"");
+        r.cookies = vec![CookieRow {
+            name: "session".into(),
+            value: "abc".into(),
+            domain: "example.com".into(),
+            path: "/".into(),
+            expires: "Session".into(),
+            secure: true,
+            http_only: false,
+        }];
+        let mut harness = harness(ResponseView::new(Ok(r)));
+        select(&mut harness, "Cookies");
+        for label in ["HttpOnly", "session", "abc", "example.com", "Yes", "No"] {
+            harness.get_by_label(label);
+        }
+    }
+
+    #[test]
+    fn cookies_tab_without_cookies() {
+        let mut harness = harness(ResponseView::new(Ok(with_body(None, b""))));
+        select(&mut harness, "Cookies");
+        harness.get_by_label("No cookies");
+    }
+
+    #[test]
+    fn raw_tab_shows_raw_response() {
+        let mut harness = harness(ResponseView::new(Ok(with_body(None, b"hi"))));
+        select(&mut harness, "Raw");
+        harness.get_by_label("HTTP 200 OK\n\nhi");
+        assert!(harness.query_by_label("Showing the first 2 MB.").is_none());
+    }
+
+    #[test]
+    fn save_button_reports_click() {
+        let mut harness = harness(ResponseView::new(Ok(with_body(None, b"hi"))));
+        harness.get_by_label("Save response").click();
+        harness.run();
+        assert!(harness.state().1);
+    }
+
+    #[test]
+    fn error_is_shown_without_tabs() {
+        let harness = harness(ResponseView::new(Err(EngineError::Timeout)));
+        harness.get_by_label("The request timed out.");
+        assert!(harness.query_by_label("Save response").is_none());
     }
 }
