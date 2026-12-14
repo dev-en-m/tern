@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub type Other = BTreeMap<String, Value>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<RequestInfo>,
@@ -17,7 +17,7 @@ pub struct RequestFile {
     pub other: Other,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -27,7 +27,7 @@ pub struct RequestInfo {
     pub other: Other,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HttpDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
@@ -52,7 +52,7 @@ pub enum ParamKind {
     Path,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Param {
     pub name: String,
     pub value: String,
@@ -64,7 +64,7 @@ pub struct Param {
     pub other: Other,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyValue {
     pub name: String,
     pub value: String,
@@ -74,14 +74,14 @@ pub struct KeyValue {
     pub other: Other,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BodyField {
     Known(Body),
     Unsupported(Value),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Body {
     Json { data: String },
@@ -105,7 +105,7 @@ pub enum MultipartValue {
     Many(Vec<String>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MultipartEntry {
     pub name: String,
     #[serde(rename = "type")]
@@ -123,7 +123,7 @@ pub struct MultipartEntry {
     pub other: Other,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AuthField {
     Keyword(String),
@@ -131,7 +131,7 @@ pub enum AuthField {
     Unsupported(Value),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Auth {
     Basic {
@@ -176,7 +176,7 @@ pub enum LoadError {
     BruCollection { path: PathBuf },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InfoFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<RequestInfo>,
@@ -207,6 +207,43 @@ impl Collection {
         }
         walk(&self.items, path)
     }
+
+    pub fn find_mut(&mut self, path: &Path) -> Option<&mut RequestFile> {
+        fn walk<'a>(items: &'a mut [Item], path: &Path) -> Option<&'a mut RequestFile> {
+            items.iter_mut().find_map(|item| match &mut item.kind {
+                ItemKind::Request(file) if item.path == path => Some(file.as_mut()),
+                ItemKind::Request(_) => None,
+                ItemKind::Folder(children) => walk(children, path),
+            })
+        }
+        walk(&mut self.items, path)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    #[error("cannot write {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.tmp"));
+    serde_saphyr::to_string(file)
+        .map_err(std::io::Error::other)
+        .and_then(|text| fs::write(&temp, text))
+        .and_then(|()| {
+            fs::rename(&temp, path).inspect_err(|_| {
+                let _ = fs::remove_file(&temp);
+            })
+        })
+        .map_err(|source| SaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 #[derive(Debug)]
