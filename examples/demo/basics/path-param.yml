@@ -5,8 +5,8 @@ info:
 
 http:
   method: GET
-  url: https://httpbin.org/anything/users/:id
+  url: "{{baseUrl}}/anything/users/:id"
   params:
     - name: id
-      value: "42"
+      value: "{{userId}}"
       type: path

@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: https://httpbin.org/bearer
+  url: "{{baseUrl}}/bearer"
   auth:
     type: bearer
     token: demo-token

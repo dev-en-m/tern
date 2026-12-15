@@ -5,4 +5,4 @@ info:
 
 http:
   method: GET
-  url: https://httpbin.org/status/404
+  url: "{{baseUrl}}/status/404"

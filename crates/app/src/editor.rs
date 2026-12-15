@@ -1,8 +1,9 @@
 use collection::{
-    Auth, AuthField, Body, BodyField, HttpDetails, KeyValue, MultipartEntry, MultipartKind,
-    MultipartValue, Param, ParamKind, Placement,
+    Auth, AuthField, AuthSource, Body, BodyField, HttpDetails, KeyValue, MultipartEntry,
+    MultipartKind, MultipartValue, Param, ParamKind, Placement, Settings,
 };
 use eframe::egui::{self, TextEdit, Ui};
+use serde_json::Value;
 
 pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -13,6 +14,7 @@ pub enum Tab {
     Headers,
     Body,
     Auth,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +94,30 @@ pub fn auth_kind(auth: &Option<AuthField>) -> AuthKind {
         Some(AuthField::Known(Auth::Apikey { .. })) => AuthKind::Apikey,
         Some(AuthField::Keyword(_) | AuthField::Unsupported(_)) => AuthKind::Unsupported,
     }
+}
+
+pub fn auth_name(auth: &AuthField) -> &str {
+    match auth {
+        AuthField::Known(Auth::Basic { .. }) => "Basic",
+        AuthField::Known(Auth::Bearer { .. }) => "Bearer",
+        AuthField::Known(Auth::Apikey { .. }) => "API key",
+        AuthField::Keyword(word) => word,
+        AuthField::Unsupported(value) => value
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("unknown"),
+    }
+}
+
+pub fn inherited_label(auth: Option<&AuthField>, source: &AuthSource) -> String {
+    let from = match source {
+        AuthSource::Folder(name) => format!("folder {name}"),
+        _ => "the collection".to_string(),
+    };
+    format!(
+        "Inherited from {from}: {}.",
+        auth.map_or("no auth", auth_name)
+    )
 }
 
 pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
@@ -309,7 +335,7 @@ fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
     }
 }
 
-fn auth(ui: &mut Ui, auth: &mut Option<AuthField>) {
+fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
     let kind = auth_kind(auth);
     let selected = AUTH_KINDS
         .iter()
@@ -332,7 +358,7 @@ fn auth(ui: &mut Ui, auth: &mut Option<AuthField>) {
             ui.weak("This request sends no auth.");
         }
         Some(AuthField::Keyword(word)) if word == "inherit" => {
-            ui.weak("Inherited auth is not supported in version 1.0. Tern sends no auth.");
+            ui.label(inherited);
         }
         Some(AuthField::Keyword(_) | AuthField::Unsupported(_)) => {
             ui.weak(
@@ -391,6 +417,53 @@ fn auth(ui: &mut Ui, auth: &mut Option<AuthField>) {
     }
 }
 
+fn number_field(ui: &mut Ui, value: &mut Option<Value>, label: &str) {
+    let mut text = match value {
+        None => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    };
+    let edit = TextEdit::singleline(&mut text)
+        .hint_text("default")
+        .desired_width(80.0);
+    if ui.add(edit).accessible_name(label).changed() {
+        let text = text.trim();
+        if text.is_empty() {
+            *value = None;
+        } else if let Ok(number) = text.parse::<u64>() {
+            *value = Some(number.into());
+        }
+    }
+}
+
+fn settings(ui: &mut Ui, settings: &mut Option<Settings>) {
+    let before = settings.clone().unwrap_or_default();
+    let mut current = before.clone();
+    egui::Grid::new("settings").show(ui, |ui| {
+        ui.label("Timeout in milliseconds (0 is 30 seconds)");
+        number_field(ui, &mut current.timeout, "Timeout");
+        ui.end_row();
+        ui.label("Maximum number of redirects");
+        number_field(ui, &mut current.max_redirects, "Max redirects");
+        ui.end_row();
+    });
+    let mut follow = current.follow_redirects().unwrap_or(true);
+    if ui.checkbox(&mut follow, "Follow redirects").changed() {
+        current.follow_redirects = Some(follow.into());
+    }
+    let mut encode = current.encode_url().unwrap_or(false);
+    if ui
+        .checkbox(&mut encode, "Encode URL")
+        .on_hover_text("Tern keeps this value in the file. Tern always encodes the URL.")
+        .changed()
+    {
+        current.encode_url = Some(encode.into());
+    }
+    if current != before {
+        *settings = Some(current);
+    }
+}
+
 pub fn request_line(ui: &mut Ui, http: &mut HttpDetails) {
     let current = http.method.clone().unwrap_or_else(|| "GET".into());
     egui::ComboBox::from_id_salt("method")
@@ -417,19 +490,27 @@ pub fn request_line(ui: &mut Ui, http: &mut HttpDetails) {
     }
 }
 
-pub fn show(ui: &mut Ui, http: &mut HttpDetails, tab: &mut Tab) {
+pub fn show(
+    ui: &mut Ui,
+    http: &mut HttpDetails,
+    request_settings: &mut Option<Settings>,
+    tab: &mut Tab,
+    inherited: &str,
+) {
     ui.horizontal(|ui| {
         ui.selectable_value(tab, Tab::Params, "Params");
         ui.selectable_value(tab, Tab::Headers, "Headers");
         ui.selectable_value(tab, Tab::Body, "Body");
         ui.selectable_value(tab, Tab::Auth, "Auth");
+        ui.selectable_value(tab, Tab::Settings, "Settings");
     });
     ui.add_space(4.0);
     match tab {
         Tab::Params => params(ui, &mut http.params),
         Tab::Headers => key_values(ui, "headers", &mut http.headers, "Add header"),
         Tab::Body => body(ui, &mut http.body),
-        Tab::Auth => auth(ui, &mut http.auth),
+        Tab::Auth => auth(ui, &mut http.auth, inherited),
+        Tab::Settings => settings(ui, request_settings),
     }
 }
 
@@ -440,16 +521,30 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    type State = (HttpDetails, Tab);
+    type State = (HttpDetails, Tab, Option<Settings>);
 
     fn harness(yaml: &str, tab: Tab) -> Harness<'static, State> {
         let http: HttpDetails = serde_saphyr::from_str(yaml).unwrap();
+        with_settings(http, tab, None)
+    }
+
+    fn with_settings(
+        http: HttpDetails,
+        tab: Tab,
+        settings: Option<Settings>,
+    ) -> Harness<'static, State> {
         Harness::new_ui_state(
-            |ui, (http, tab): &mut State| {
+            |ui, (http, tab, settings): &mut State| {
                 ui.horizontal(|ui| request_line(ui, http));
-                show(ui, http, tab);
+                show(
+                    ui,
+                    http,
+                    settings,
+                    tab,
+                    "Inherited from the collection: no auth.",
+                );
             },
-            (http, tab),
+            (http, tab, settings),
         )
     }
 
@@ -507,6 +602,7 @@ mod tests {
             ("Headers", Tab::Headers),
             ("Body", Tab::Body),
             ("Auth", Tab::Auth),
+            ("Settings", Tab::Settings),
             ("Params", Tab::Params),
         ] {
             click(&mut harness, label);
@@ -675,7 +771,7 @@ mod tests {
     #[test]
     fn auth_inherit_and_unsupported() {
         let mut harness = harness("auth: inherit\n", Tab::Auth);
-        harness.get_by_label_contains("Inherited auth is not supported");
+        harness.get_by_label("Inherited from the collection: no auth.");
         pick(&mut harness, "Auth type", "No auth");
         assert_eq!(http(&harness).auth, None);
         pick(&mut harness, "Auth type", "Inherit");
@@ -685,6 +781,82 @@ mod tests {
         harness.get_by_label_contains("This auth type is not supported.");
         let harness = self::harness("auth: none\n", Tab::Auth);
         assert_eq!(auth_kind(&http(&harness).auth), AuthKind::Unsupported);
+    }
+
+    #[test]
+    fn inherited_labels_name_the_source_and_type() {
+        let folder = AuthSource::Folder("Admin".into());
+        let label = |auth: &str, source| {
+            let auth: Option<AuthField> = serde_saphyr::from_str(auth).unwrap();
+            inherited_label(auth.as_ref(), source)
+        };
+        assert_eq!(
+            label("type: basic", &folder),
+            "Inherited from folder Admin: Basic."
+        );
+        assert_eq!(
+            label("type: bearer", &AuthSource::Collection),
+            "Inherited from the collection: Bearer."
+        );
+        assert_eq!(
+            label("type: apikey", &folder),
+            "Inherited from folder Admin: API key."
+        );
+        assert_eq!(
+            label("type: oauth2", &folder),
+            "Inherited from folder Admin: oauth2."
+        );
+        assert_eq!(
+            label("token: x", &folder),
+            "Inherited from folder Admin: unknown."
+        );
+        assert_eq!(label("none", &folder), "Inherited from folder Admin: none.");
+        assert_eq!(
+            label("~", &AuthSource::Collection),
+            "Inherited from the collection: no auth."
+        );
+    }
+
+    fn settings_of(harness: &Harness<'static, State>) -> Settings {
+        harness.state().2.clone().unwrap()
+    }
+
+    #[test]
+    fn settings_tab_edits_each_value() {
+        let mut harness = with_settings(HttpDetails::default(), Tab::Settings, None);
+        assert_eq!(field(&harness, "Timeout", 0).value().as_deref(), Some(""));
+        assert!(harness.state().2.is_none());
+        type_into(&mut harness, "Timeout", 0, "250");
+        assert_eq!(settings_of(&harness).timeout_ms(), Some(250));
+        type_into(&mut harness, "Max redirects", 0, "2");
+        assert_eq!(settings_of(&harness).max_redirects(), Some(2));
+        click(&mut harness, "Follow redirects");
+        assert_eq!(settings_of(&harness).follow_redirects(), Some(false));
+        click(&mut harness, "Encode URL");
+        assert_eq!(settings_of(&harness).encode_url(), Some(true));
+    }
+
+    #[test]
+    fn settings_tab_ignores_bad_numbers_and_clears_empty_ones() {
+        let settings: Settings =
+            serde_json::from_value(serde_json::json!({ "timeout": 5, "httpVersion": "http2" }))
+                .unwrap();
+        let mut harness = with_settings(HttpDetails::default(), Tab::Settings, Some(settings));
+        type_into(&mut harness, "Timeout", 0, "x");
+        assert_eq!(settings_of(&harness).timeout_ms(), Some(5));
+        field(&harness, "Timeout", 0).focus();
+        harness.run();
+        harness.key_press(egui::Key::Backspace);
+        harness.run();
+        assert_eq!(settings_of(&harness).timeout, None);
+        assert_eq!(settings_of(&harness).other["httpVersion"], "http2");
+        let inherit: Settings =
+            serde_json::from_value(serde_json::json!({ "maxRedirects": "inherit" })).unwrap();
+        let harness = with_settings(HttpDetails::default(), Tab::Settings, Some(inherit));
+        assert_eq!(
+            field(&harness, "Max redirects", 0).value().as_deref(),
+            Some("inherit")
+        );
     }
 
     #[test]

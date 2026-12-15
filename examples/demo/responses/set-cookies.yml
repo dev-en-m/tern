@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: https://httpbin.org/response-headers
+  url: "{{baseUrl}}/response-headers"
   params:
     - name: Set-Cookie
       value: theme=dark; Path=/; HttpOnly

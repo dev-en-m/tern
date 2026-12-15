@@ -1,0 +1,12 @@
+info:
+  name: Users
+  type: folder
+  seq: 1
+request:
+  auth: inherit
+  variables:
+    - name: resource
+      value: users
+    - name: user
+      value: folder-user
+docs: Users of the shop.

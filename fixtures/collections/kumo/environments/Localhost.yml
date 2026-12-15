@@ -1,0 +1,5 @@
+name: Localhost
+variables:
+  - name: url
+    value: http://localhost:3001/api
+    description: ""

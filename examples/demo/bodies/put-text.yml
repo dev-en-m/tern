@@ -5,7 +5,7 @@ info:
 
 http:
   method: PUT
-  url: https://httpbin.org/put
+  url: "{{baseUrl}}/put"
   body:
     type: text
     data: Plain text body from Tern.

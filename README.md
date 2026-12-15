@@ -15,20 +15,30 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
 - Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
 - Authentication: Basic, Bearer, and API key (in a header or in the query string).
+- `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
+- Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
+- `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: request, folder, environment, collection. A warning names the variables that have no value.
+- Request settings in a Settings tab: timeout, follow redirects, and maximum number of redirects. Tern uses them when it sends. "Encode URL" is kept in the file, but Tern always encodes the URL.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
-- Unsaved changes show a dot (•). Changing the request asks: save, discard, or cancel.
+- Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
+- Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
+- Assertions from `runtime.assertions`: `res.status`, `res.body` with a path (`res.body.items[0].id`), and `res.headers.<name>`, with the operators `eq`, `neq`, `contains`, `gt`, `gte`, `lt`, `lte`, and `isDefined`. The results show in the Tests tab of the response.
+- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and assertion results. **Stop** ends the run after the current request.
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.0
+## Not supported in v1.1
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
-- Environments and `{{variables}}`. Tern sends `{{name}}` as plain text and shows a warning.
-- `auth: inherit`, and folder-level and collection-level authentication.
+- Values of secret variables. Bruno keeps them outside the files, so Tern shows them as missing.
+- Editing environments in Tern. Edit the files in Bruno or in a text editor.
+- Runtime, global, process environment (`{{process.env.NAME}}`) and dynamic (`{{$guid}}`) variables.
+- Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - OAuth 1, OAuth 2, Digest, NTLM, AWS Signature 4, and WSSE.
-- Scripts, assertions, actions, and tests.
+- Scripts, actions, and tests (`runtime.scripts`, `runtime.actions`). Tern keeps them in the file and does not run them.
+- Other assertion operators (for example `matches` or `isEmpty`) and other left sides (for example `res.responseTime`). They show as "Not supported".
 - GraphQL, gRPC, and WebSocket requests.
 - Body variants (a list of bodies), and the `file` and `sparql` body types.
 - `.bru` collections.
@@ -47,7 +57,7 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 cargo run -p app --release
 ```
 
-To try it, click **Open collection** and select the folder `examples/demo`. It has 15 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
+To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 15 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
 
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
@@ -81,12 +91,13 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 ## Compatibility
 
 - OpenCollection specification version `1.0.0`.
-- Tested with collections in the format of Bruno 3.1 and later, including a public collection from GitHub (21 requests, loaded and saved back with no change).
+- Tested with collections in the format of Bruno 3.1 and later, including two public collections from GitHub. One of them (`fixtures/collections/kumo`, 26 requests, MIT license) has an environment and inherited bearer auth. It loads, sends, and saves back with no change.
 
 ## Known limits
 
 - YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
 - In the URL, the query string is replaced by the query parameters when the request has any.
+- Folder and collection settings are not used. A request setting with the value `inherit` gives the default (30 seconds, follow up to 5 redirects).
 
 ## Contributing
 

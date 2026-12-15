@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use collection::HttpDetails;
-use engine::{EngineError, Response, send};
+use engine::{EngineError, Options, Response, send};
 use httpmock::prelude::*;
 
 fn send_in(dir: &Path, server: &MockServer, body: &str) -> Result<Response, EngineError> {
@@ -21,7 +21,11 @@ fn send_with_headers(
         server.base_url()
     );
     let http: HttpDetails = serde_saphyr::from_str(&yaml).unwrap();
-    send(&http, dir, Duration::from_secs(5))
+    let options = Options {
+        timeout: Duration::from_secs(5),
+        ..Options::default()
+    };
+    send(&http, dir, &options)
 }
 
 fn here() -> &'static Path {
