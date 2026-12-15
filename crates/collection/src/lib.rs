@@ -378,9 +378,15 @@ pub enum SaveError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error(transparent)]
+    Load(#[from] LoadError),
 }
 
 pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
+    save_file(path, file)
+}
+
+fn save_file<T: Serialize>(path: &Path, file: &T) -> Result<(), SaveError> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.tmp"));
     serde_saphyr::to_string(file)
@@ -619,4 +625,52 @@ pub fn create_request(folder: &Path, name: &str) -> Result<PathBuf, SaveError> {
         }),
     )?;
     Ok(path)
+}
+
+fn named_info(info: &mut Option<RequestInfo>, name: &str, kind: &str) {
+    let info = info.get_or_insert_with(|| RequestInfo {
+        name: None,
+        seq: None,
+        other: Other::from([("type".to_string(), Value::from(kind))]),
+    });
+    info.name = Some(name.to_string());
+}
+
+pub fn rename_item(path: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let extension = if path.is_dir() {
+        let file = path.join("folder.yml");
+        let mut folder = if file.exists() {
+            load_yaml(&file)?
+        } else {
+            InfoFile {
+                info: None,
+                request: None,
+                other: Other::new(),
+            }
+        };
+        named_info(&mut folder.info, name, "folder");
+        save_file(&file, &folder)?;
+        ""
+    } else {
+        let mut request = load_request(path)?;
+        named_info(&mut request.info, name, "http");
+        save_request(path, &request)?;
+        ".yml"
+    };
+    let base = slug(name);
+    if path.file_stem().is_some_and(|stem| *stem == *base) {
+        return Ok(path.to_path_buf());
+    }
+    let target = free_path(path.parent().unwrap_or(path), &base, extension);
+    fs::rename(path, &target).map_err(io_error(path))?;
+    Ok(target)
+}
+
+pub fn delete_item(path: &Path) -> Result<(), SaveError> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+    .map_err(io_error(path))
 }

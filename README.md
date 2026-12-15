@@ -19,7 +19,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
 - `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: request, folder, environment, collection. A warning names the variables that have no value.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
-- Unsaved changes show a dot (•). Changing the request asks: save, discard, or cancel.
+- Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
+- Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.

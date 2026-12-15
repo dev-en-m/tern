@@ -7,74 +7,33 @@ use collection::{AuthField, AuthSource, Collection, HttpDetails, RequestFile, lo
 use eframe::egui;
 use engine::{EngineError, Options, Response, Variables};
 
+use crate::editor;
 use crate::response::{self, ResponseView};
-use crate::{editor, tree};
+use crate::tree::{self, Action};
 
 type SendResult = Result<Response, EngineError>;
 
-#[derive(Default)]
-pub struct App {
-    collection: Option<Collection>,
-    selected: Option<PathBuf>,
-    error: Option<String>,
-    in_flight: Option<Receiver<SendResult>>,
+pub struct RequestTab {
+    path: PathBuf,
+    edit: RequestFile,
+    editor_tab: editor::Tab,
     response: Option<ResponseView>,
-    edit: Option<RequestFile>,
-    tab: editor::Tab,
-    pending: Option<PathBuf>,
-    naming: Option<Naming>,
-    environment: Option<String>,
+    in_flight: Option<Receiver<SendResult>>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct Clicked {
-    pub open: bool,
-    pub save_response: bool,
-    pub new_collection: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NewKind {
-    Collection,
-    Folder,
-    Request,
-}
-
-pub struct Naming {
-    kind: NewKind,
-    name: String,
-}
-
-impl App {
-    pub fn open(&mut self, dir: &Path) {
-        match load_collection(dir) {
-            Ok(collection) => {
-                self.environment = self
-                    .environment
-                    .take()
-                    .filter(|name| collection.environment(name).is_some());
-                self.collection = Some(collection);
-                self.selected = None;
-                self.edit = None;
-                self.pending = None;
-                self.response = None;
-                self.error = None;
-            }
-            Err(e) => self.error = Some(e.to_string()),
-        }
-    }
-
-    fn variables(&self) -> Variables {
-        match (&self.collection, &self.selected, &self.edit) {
-            (Some(collection), Some(path), Some(edit)) => {
-                let environment = self
-                    .environment
-                    .as_deref()
-                    .and_then(|name| collection.environment(name));
-                collection.variables(path, environment, edit)
-            }
-            _ => Variables::new(),
-        }
+impl RequestTab {
+    fn name(&self) -> String {
+        self.edit
+            .info
+            .as_ref()
+            .and_then(|i| i.name.clone())
+            .unwrap_or_else(|| {
+                self.path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            })
     }
 
     fn poll(&mut self) {
@@ -91,12 +50,102 @@ impl App {
         self.response = Some(ResponseView::new(result));
         self.in_flight = None;
     }
+}
+
+#[derive(Default)]
+pub struct App {
+    collection: Option<Collection>,
+    error: Option<String>,
+    tabs: Vec<RequestTab>,
+    active: usize,
+    closing: Option<usize>,
+    deleting: Option<PathBuf>,
+    naming: Option<Naming>,
+    environment: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Clicked {
+    pub open: bool,
+    pub save_response: bool,
+    pub new_collection: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewKind {
+    Collection,
+    Folder,
+    Request,
+    Rename(PathBuf),
+}
+
+pub struct Naming {
+    kind: NewKind,
+    name: String,
+}
+
+impl App {
+    pub fn open(&mut self, dir: &Path) {
+        match load_collection(dir) {
+            Ok(collection) => {
+                self.environment = self
+                    .environment
+                    .take()
+                    .filter(|name| collection.environment(name).is_some());
+                self.collection = Some(collection);
+                self.tabs.clear();
+                self.active = 0;
+                self.closing = None;
+                self.deleting = None;
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn reload(&mut self) {
+        let Some(root) = self.collection.as_ref().map(|c| c.root.clone()) else {
+            return;
+        };
+        match load_collection(&root) {
+            Ok(collection) => self.collection = Some(collection),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn tab(&self) -> Option<&RequestTab> {
+        self.tabs.get(self.active)
+    }
+
+    fn selected(&self) -> Option<&Path> {
+        self.tab().map(|t| t.path.as_path())
+    }
+
+    fn variables(&self) -> Variables {
+        match (&self.collection, self.tab()) {
+            (Some(collection), Some(tab)) => {
+                let environment = self
+                    .environment
+                    .as_deref()
+                    .and_then(|name| collection.environment(name));
+                collection.variables(&tab.path, environment, &tab.edit)
+            }
+            _ => Variables::new(),
+        }
+    }
+
+    fn response(&self) -> Option<&Response> {
+        match self.tab().and_then(|t| t.response.as_ref()) {
+            Some(ResponseView {
+                result: Ok(response),
+                ..
+            }) => Some(response),
+            _ => None,
+        }
+    }
 
     pub fn save_response(&mut self, path: &Path) {
-        if let Some(ResponseView {
-            result: Ok(response),
-            ..
-        }) = &self.response
+        if let Some(response) = self.response()
             && let Err(e) = fs::write(path, &response.body)
         {
             self.error = Some(format!("Could not save {}: {e}", path.display()));
@@ -104,43 +153,47 @@ impl App {
     }
 
     fn suggested_file_name(&self) -> &'static str {
-        match &self.response {
-            Some(ResponseView {
-                result: Ok(response),
-                ..
-            }) => response::file_name(response),
-            _ => "response.txt",
-        }
+        self.response().map_or("response.txt", response::file_name)
     }
 
     pub fn select(&mut self, path: PathBuf) {
-        self.edit = self
+        if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
+            self.active = i;
+            return;
+        }
+        let Some(edit) = self
             .collection
             .as_ref()
             .and_then(|c| c.find(&path))
-            .cloned();
-        self.selected = Some(path);
-        self.response = None;
-        self.pending = None;
+            .cloned()
+        else {
+            return;
+        };
+        self.tabs.push(RequestTab {
+            path,
+            edit,
+            editor_tab: editor::Tab::default(),
+            response: None,
+            in_flight: None,
+        });
+        self.active = self.tabs.len() - 1;
     }
 
-    pub fn dirty(&self) -> bool {
-        match (&self.selected, &self.edit, &self.collection) {
-            (Some(path), Some(edit), Some(collection)) => collection.find(path) != Some(edit),
+    pub fn dirty(&self, i: usize) -> bool {
+        match (self.tabs.get(i), &self.collection) {
+            (Some(tab), Some(collection)) => collection.find(&tab.path) != Some(&tab.edit),
             _ => false,
         }
     }
 
-    pub fn save(&mut self) -> bool {
-        let (Some(path), Some(edit), Some(collection)) =
-            (&self.selected, &self.edit, &mut self.collection)
-        else {
+    pub fn save(&mut self, i: usize) -> bool {
+        let (Some(tab), Some(collection)) = (self.tabs.get(i), &mut self.collection) else {
             return false;
         };
-        match collection::save_request(path, edit) {
+        match collection::save_request(&tab.path, &tab.edit) {
             Ok(()) => {
-                if let Some(file) = collection.find_mut(path) {
-                    *file = edit.clone();
+                if let Some(file) = collection.find_mut(&tab.path) {
+                    *file = tab.edit.clone();
                 }
                 self.error = None;
                 true
@@ -152,8 +205,23 @@ impl App {
         }
     }
 
+    pub fn close(&mut self, i: usize) {
+        if self.dirty(i) {
+            self.closing = Some(i);
+        } else {
+            self.remove_tab(i);
+        }
+    }
+
+    fn remove_tab(&mut self, i: usize) {
+        self.tabs.remove(i);
+        if self.active > i || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+    }
+
     fn unsaved_dialog(&mut self, ctx: &egui::Context) {
-        let Some(next) = self.pending.clone() else {
+        let Some(i) = self.closing else {
             return;
         };
         let choice = egui::Modal::new(egui::Id::unique("unsaved"))
@@ -174,34 +242,88 @@ impl App {
             })
             .inner;
         match choice {
-            Some(UnsavedChoice::Save) if self.save() => self.select(next),
-            Some(UnsavedChoice::Discard) => self.select(next),
-            Some(_) => self.pending = None,
-            None => {}
+            Some(UnsavedChoice::Save) if self.save(i) => self.remove_tab(i),
+            Some(UnsavedChoice::Discard) => self.remove_tab(i),
+            Some(_) => {}
+            None => return,
+        }
+        self.closing = None;
+    }
+
+    fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.deleting.clone() else {
+            return;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let (delete, cancel) = egui::Modal::new(egui::Id::unique("delete"))
+            .show(ctx, |ui| {
+                ui.label(format!("Delete {name}? You cannot undo this."));
+                ui.horizontal(|ui| (ui.button("Delete").clicked(), ui.button("Cancel").clicked()))
+                    .inner
+            })
+            .inner;
+        if delete {
+            self.delete(&path);
+        }
+        if delete || cancel {
+            self.deleting = None;
         }
     }
 
-    fn create(&mut self, kind: NewKind, name: &str) {
+    fn delete(&mut self, path: &Path) {
+        if let Err(e) = collection::delete_item(path) {
+            self.error = Some(e.to_string());
+            return;
+        }
+        let active = self.selected().map(Path::to_path_buf);
+        self.tabs.retain(|t| !t.path.starts_with(path));
+        self.active = active
+            .and_then(|a| self.tabs.iter().position(|t| t.path == a))
+            .unwrap_or(0);
+        self.closing = None;
+        self.reload();
+    }
+
+    fn rename(&mut self, path: &Path, name: &str) {
+        let new = match collection::rename_item(path, name) {
+            Ok(new) => new,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        for tab in &mut self.tabs {
+            if let Ok(rest) = tab.path.strip_prefix(path) {
+                tab.path = new.join(rest);
+            }
+        }
+        self.reload();
+        if let (Some(collection), Some(tab)) = (
+            &self.collection,
+            self.tabs.iter_mut().find(|t| t.path == new),
+        ) && let Some(saved) = collection.find(&new)
+        {
+            tab.edit.info = saved.info.clone();
+        }
+    }
+
+    fn create(&mut self, kind: &NewKind, name: &str) {
         let Some(root) = self.collection.as_ref().map(|c| c.root.clone()) else {
             return;
         };
         let folder = self
-            .selected
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map_or_else(|| root.clone(), Path::to_path_buf);
+            .selected()
+            .and_then(Path::parent)
+            .map_or(root, Path::to_path_buf);
         let result = match kind {
             NewKind::Folder => collection::create_folder(&folder, name),
             _ => collection::create_request(&folder, name),
         };
         match result {
             Ok(path) => {
-                let previous = self.selected.clone();
-                self.open(&root);
-                if kind == NewKind::Request {
+                self.reload();
+                if *kind == NewKind::Request {
                     self.select(path);
-                } else if let Some(previous) = previous {
-                    self.select(previous);
                 }
             }
             Err(e) => self.error = Some(e.to_string()),
@@ -217,10 +339,11 @@ impl App {
 
     fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
         let naming = self.naming.as_mut()?;
-        let title = match naming.kind {
-            NewKind::Collection => "Name of the new collection",
-            NewKind::Folder => "Name of the new folder",
-            NewKind::Request => "Name of the new request",
+        let (title, button) = match naming.kind {
+            NewKind::Collection => ("Name of the new collection", "Create"),
+            NewKind::Folder => ("Name of the new folder", "Create"),
+            NewKind::Request => ("Name of the new request", "Create"),
+            NewKind::Rename(_) => ("New name", "Rename"),
         };
         let (create, cancel) = egui::Modal::new(egui::Id::unique("naming"))
             .show(ctx, |ui| {
@@ -229,7 +352,7 @@ impl App {
                     .accessible_name("Name");
                 ui.horizontal(|ui| {
                     let ready = !naming.name.trim().is_empty();
-                    let create = ui.add_enabled(ready, egui::Button::new("Create")).clicked();
+                    let create = ui.add_enabled(ready, egui::Button::new(button)).clicked();
                     (create, ui.button("Cancel").clicked())
                 })
                 .inner
@@ -245,15 +368,48 @@ impl App {
         let name = name.trim().to_string();
         match kind {
             NewKind::Collection => return Some(name),
-            kind => self.create(kind, &name),
+            NewKind::Rename(path) => self.rename(&path, &name),
+            kind => self.create(&kind, &name),
         }
         None
     }
 
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        let dirty: Vec<bool> = (0..self.tabs.len()).map(|i| self.dirty(i)).collect();
+        let mut close = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, tab) in self.tabs.iter().enumerate() {
+                let name = tab.name();
+                let label = if dirty[i] {
+                    format!("{name} •")
+                } else {
+                    name.clone()
+                };
+                if ui
+                    .selectable_label(i == self.active, &label)
+                    .accessible_name(format!("Tab: {label}"))
+                    .clicked()
+                {
+                    self.active = i;
+                }
+                if ui
+                    .small_button("×")
+                    .accessible_name(format!("Close {name}"))
+                    .clicked()
+                {
+                    close = Some(i);
+                }
+                ui.separator();
+            }
+        });
+        if let Some(i) = close {
+            self.close(i);
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
-        self.poll();
+        self.tabs.iter_mut().for_each(RequestTab::poll);
         let mut clicked = Clicked::default();
-        let dirty = self.dirty();
         let save_key = ui.input_mut(|i| {
             i.consume_shortcut(&egui::KeyboardShortcut::new(
                 egui::Modifiers::COMMAND,
@@ -273,14 +429,14 @@ impl App {
                 if ui.button("New collection").clicked() {
                     new = Some(NewKind::Collection);
                 }
-                let can_add = self.collection.is_some() && !dirty;
+                let can_add = self.collection.is_some();
                 for (kind, label) in [
                     (NewKind::Folder, "New folder"),
                     (NewKind::Request, "New request"),
                 ] {
                     if ui
                         .add_enabled(can_add, egui::Button::new(label))
-                        .on_disabled_hover_text("Open a collection and save your changes first.")
+                        .on_disabled_hover_text("Open a collection first.")
                         .clicked()
                     {
                         new = Some(kind);
@@ -298,7 +454,7 @@ impl App {
             });
         });
         let variables = self.variables();
-        let mut tree_click = None;
+        let mut action = None;
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
             None => {
                 ui.weak("No collection open");
@@ -306,7 +462,7 @@ impl App {
             Some(collection) => {
                 ui.heading(collection.name());
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    tree_click = tree::show(ui, &collection.items, self.selected.as_deref(), dirty);
+                    action = tree::show(ui, &collection.items, self.selected());
                     if !collection.errors.is_empty() {
                         ui.separator();
                         ui.colored_label(
@@ -320,21 +476,25 @@ impl App {
                 });
             }
         });
-        if let Some(path) = tree_click
-            && self.selected.as_ref() != Some(&path)
-        {
-            if dirty {
-                self.pending = Some(path);
-            } else {
-                self.select(path);
+        match action {
+            Some(Action::Open(path)) => self.select(path),
+            Some(Action::Rename(path, name)) => {
+                self.naming = Some(Naming {
+                    kind: NewKind::Rename(path),
+                    name,
+                })
             }
+            Some(Action::Delete(path)) => self.deleting = Some(path),
+            None => {}
         }
-        if self.edit.is_some() && (self.response.is_some() || self.in_flight.is_some()) {
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && (tab.response.is_some() || tab.in_flight.is_some())
+        {
             egui::Panel::bottom("response")
                 .resizable(true)
                 .default_size(320.0)
                 .show(ui, |ui| {
-                    if let Some(view) = &mut self.response {
+                    if let Some(view) = &mut tab.response {
                         clicked.save_response = response::show(ui, view);
                     } else {
                         ui.spinner();
@@ -345,22 +505,22 @@ impl App {
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            let (Some(edit), Some(collection), Some(path)) = (
-                &mut self.edit,
-                self.collection.as_ref(),
-                self.selected.as_deref(),
-            ) else {
+            self.tab_bar(ui);
+            let dirty = self.dirty(self.active);
+            let (Some(tab), Some(collection)) =
+                (self.tabs.get_mut(self.active), self.collection.as_ref())
+            else {
                 ui.weak("Select a request");
                 return;
             };
-            let resolve = |http: &HttpDetails| collection.auth(path, http.auth.as_ref());
-            if let Some(kind) = unsupported_kind(edit) {
+            let resolve = |http: &HttpDetails| collection.auth(&tab.path, http.auth.as_ref());
+            if let Some(kind) = unsupported_kind(&tab.edit) {
                 ui.weak(format!(
                     "{kind} requests are not supported in version 1.0. Tern shows them in the tree only."
                 ));
                 return;
             }
-            let original = edit.http.clone().unwrap_or_default();
+            let original = tab.edit.http.clone().unwrap_or_default();
             let mut http = original.clone();
             let (auth, source) = resolve(&http);
             let blocked = source != AuthSource::Request
@@ -374,7 +534,7 @@ impl App {
             };
             let mut sent = http.clone();
             sent.auth = auth;
-            let busy = self.in_flight.is_some() || blocked;
+            let busy = tab.in_flight.is_some() || blocked;
             let (send_clicked, save_clicked) = ui
                 .horizontal(|ui| {
                     editor::request_line(ui, &mut http);
@@ -413,11 +573,8 @@ impl App {
             }
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
-                editor::show(ui, &mut http, &mut self.tab, &inherited);
+                editor::show(ui, &mut http, &mut tab.editor_tab, &inherited);
             });
-            if http != original {
-                edit.http = Some(http.clone());
-            }
             if send_clicked || (send_key && !busy) {
                 let mut sent = http.clone();
                 sent.auth = resolve(&http).0;
@@ -425,19 +582,23 @@ impl App {
                     variables,
                     ..Options::default()
                 };
-                self.in_flight = Some(spawn_send(
+                tab.in_flight = Some(spawn_send(
                     sent,
                     collection.root.clone(),
                     options,
                     ui.ctx().clone(),
                 ));
-                self.response = None;
+                tab.response = None;
+            }
+            if http != original {
+                tab.edit.http = Some(http);
             }
             if save_clicked || (save_key && dirty) {
-                self.save();
+                self.save(self.active);
             }
         });
         self.unsaved_dialog(ui.ctx());
+        self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
         clicked
     }
@@ -567,7 +728,12 @@ mod tests {
     fn wait_for_response(harness: &mut Harness<'static, (App, Clicked)>) {
         for _ in 0..200 {
             harness.step();
-            if harness.state().0.response.is_some() {
+            if harness
+                .state()
+                .0
+                .tab()
+                .is_some_and(|t| t.response.is_some())
+            {
                 harness.run();
                 return;
             }
@@ -631,7 +797,10 @@ mod tests {
         harness.get_by_label("get-user").click();
         harness.run();
         let path = fixture("sample").join("users/get-user.yml");
-        assert_eq!(harness.state().0.selected.as_ref(), Some(&path));
+        assert_eq!(
+            harness.state().0.selected().map(Path::to_path_buf).as_ref(),
+            Some(&path)
+        );
         assert_eq!(
             harness.get_by_label("URL").value().as_deref(),
             Some("https://api.example.com/users/1")
@@ -661,11 +830,14 @@ mod tests {
 
     #[test]
     fn open_replaces_collection_and_clears_error() {
-        let mut app = opened(&fixture("bru"));
-        app.selected = Some(PathBuf::from("old.yml"));
+        let mut app = opened(&fixture("sample"));
+        app.select(fixture("sample/health.yml"));
+        app.open(&fixture("bru"));
+        assert!(app.error.is_some());
+        assert_eq!(app.tabs.len(), 1);
         app.open(&fixture("sample"));
         assert!(app.error.is_none());
-        assert!(app.selected.is_none());
+        assert!(app.tabs.is_empty());
         assert_eq!(app.collection.unwrap().name(), "Sample API");
     }
 
@@ -728,7 +900,7 @@ mod tests {
     fn send_is_disabled_while_in_flight() {
         let (_dir, mut app) = with_request("http://127.0.0.1:1");
         let (_sender, receiver) = mpsc::channel();
-        app.in_flight = Some(receiver);
+        app.tabs[0].in_flight = Some(receiver);
         let mut harness = Harness::new_ui_state(
             |ui, (app, clicked): &mut (App, Clicked)| record(clicked, app.show(ui)),
             (app, Clicked::default()),
@@ -741,22 +913,25 @@ mod tests {
     fn stopped_request_gives_error() {
         let (_dir, mut app) = with_request("http://127.0.0.1:1");
         let (_, receiver) = mpsc::channel();
-        app.in_flight = Some(receiver);
+        app.tabs[0].in_flight = Some(receiver);
         let harness = harness(app);
         harness.get_by_label("The request failed: The request stopped.");
-        assert!(harness.state().0.in_flight.is_none());
+        assert!(harness.state().0.tabs[0].in_flight.is_none());
     }
 
     #[test]
-    fn new_selection_clears_response() {
+    fn each_tab_keeps_its_own_response() {
         let mut app = opened(&fixture("sample"));
         app.select(fixture("sample").join("root.yml"));
-        app.response = Some(ResponseView::new(Err(EngineError::Timeout)));
+        app.tabs[0].response = Some(ResponseView::new(Err(EngineError::Timeout)));
         let mut harness = harness(app);
         harness.get_by_label("The request timed out.");
         harness.get_by_label("health").click();
         harness.run();
-        assert!(harness.state().0.response.is_none());
+        assert!(harness.query_by_label("The request timed out.").is_none());
+        harness.get_by_label("Tab: root").click();
+        harness.run();
+        harness.get_by_label("The request timed out.");
     }
 
     fn type_url(harness: &mut Harness<'static, (App, Clicked)>, text: &str) {
@@ -777,12 +952,12 @@ mod tests {
         let mut harness = harness(app);
         assert!(harness.get_by_label("Save").accesskit_node().is_disabled());
         type_url(&mut harness, "/v2");
-        assert!(harness.state().0.dirty());
-        harness.get_by_label("ping •");
+        assert!(harness.state().0.dirty(0));
+        harness.get_by_label("Tab: ping •");
         harness.get_by_label("Save").click();
         harness.run();
-        assert!(!harness.state().0.dirty());
-        harness.get_by_label("ping");
+        assert!(!harness.state().0.dirty(0));
+        harness.get_by_label("Tab: ping");
         assert_eq!(file_url(&ping).as_deref(), Some("http://ping/v2"));
     }
 
@@ -802,35 +977,68 @@ mod tests {
     }
 
     #[test]
-    fn unsaved_dialog_cancel_discard_and_save() {
+    fn tabs_open_switch_and_keep_edits() {
         let (dir, app) = with_request("http://ping");
-        let ping = dir.path().join("ping.yml");
-        let pong = dir.path().join("pong.yml");
         let mut harness = harness(app);
-
         type_url(&mut harness, "/a");
         harness.get_by_label("pong").click();
+        harness.run();
+        assert_eq!(harness.state().0.tabs.len(), 2);
+        assert_eq!(
+            harness.get_by_label("URL").value().as_deref(),
+            Some("http://pong")
+        );
+        harness.get_by_label("Tab: ping •").click();
+        harness.run();
+        assert_eq!(
+            harness.get_by_label("URL").value().as_deref(),
+            Some("http://ping/a")
+        );
+        harness.get_by_label("pong").click();
+        harness.run();
+        assert_eq!(harness.state().0.tabs.len(), 2);
+        assert_eq!(
+            harness.state().0.selected(),
+            Some(dir.path().join("pong.yml").as_path())
+        );
+    }
+
+    #[test]
+    fn close_tab_cancel_discard_and_save() {
+        let (dir, app) = with_request("http://ping");
+        let ping = dir.path().join("ping.yml");
+        let mut harness = harness(app);
+        harness.get_by_label("pong").click();
+        harness.run();
+        harness.get_by_label("Close pong").click();
+        harness.run();
+        assert_eq!(harness.state().0.tabs.len(), 1);
+
+        type_url(&mut harness, "/a");
+        harness.get_by_label("Close ping").click();
         harness.run();
         harness.get_by_label("This request has unsaved changes.");
         harness.get_by_label("Cancel").click();
         harness.run();
-        assert_eq!(harness.state().0.selected.as_ref(), Some(&ping));
-        assert!(harness.state().0.dirty());
+        assert_eq!(harness.state().0.tabs.len(), 1);
+        assert!(harness.state().0.closing.is_none());
 
-        harness.get_by_label("pong").click();
+        harness.get_by_label("Close ping").click();
         harness.run();
         harness.get_by_label("Discard").click();
         harness.run();
-        assert_eq!(harness.state().0.selected.as_ref(), Some(&pong));
+        assert!(harness.state().0.tabs.is_empty());
         assert_eq!(file_url(&ping).as_deref(), Some("http://ping"));
 
-        type_url(&mut harness, "/b");
         harness.get_by_label("ping").click();
+        harness.run();
+        type_url(&mut harness, "/b");
+        harness.get_by_label("Close ping").click();
         harness.run();
         harness.get_by_label("Save changes").click();
         harness.run();
-        assert_eq!(harness.state().0.selected.as_ref(), Some(&ping));
-        assert_eq!(file_url(&pong).as_deref(), Some("http://pong/b"));
+        assert!(harness.state().0.tabs.is_empty());
+        assert_eq!(file_url(&ping).as_deref(), Some("http://ping/b"));
         assert!(
             harness
                 .query_by_label("This request has unsaved changes.")
@@ -839,49 +1047,50 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_selected_request_does_nothing() {
-        let (dir, app) = with_request("http://ping");
-        let mut harness = harness(app);
-        type_url(&mut harness, "/a");
-        harness.get_by_label("ping •").click();
-        harness.run();
-        assert!(harness.state().0.pending.is_none());
-        assert_eq!(
-            harness.state().0.selected.as_ref(),
-            Some(&dir.path().join("ping.yml"))
-        );
+    fn closing_a_tab_keeps_the_active_request() {
+        let (dir, mut app) = with_request("http://ping");
+        app.select(dir.path().join("pong.yml"));
+        app.close(0);
+        assert_eq!(app.active, 0);
+        assert_eq!(app.selected(), Some(dir.path().join("pong.yml").as_path()));
+        app.select(dir.path().join("ping.yml"));
+        app.active = 0;
+        app.close(1);
+        assert_eq!(app.active, 0);
     }
 
     #[test]
-    fn failed_save_shows_error_and_keeps_dialog_choice_safe() {
+    fn failed_save_shows_error_and_keeps_the_tab() {
         let (dir, mut app) = with_request("http://ping");
-        app.edit.as_mut().unwrap().http = None;
+        app.tabs[0].edit.http = None;
         fs::remove_file(dir.path().join("ping.yml")).unwrap();
         fs::create_dir(dir.path().join("ping.yml")).unwrap();
         fs::write(dir.path().join("ping.yml/x"), "x").unwrap();
-        app.pending = Some(dir.path().join("pong.yml"));
+        app.closing = Some(0);
         let mut harness = harness(app);
         harness.get_by_label("Save changes").click();
         harness.run();
         let app = &harness.state().0;
         assert!(app.error.as_deref().unwrap().starts_with("cannot write"));
-        assert_eq!(app.selected.as_ref(), Some(&dir.path().join("ping.yml")));
-        assert!(app.pending.is_none());
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.closing.is_none());
     }
 
     #[test]
     fn save_without_selection_does_nothing() {
         let mut app = App::default();
-        assert!(!app.save());
-        assert!(!app.dirty());
+        assert!(!app.save(0));
+        assert!(!app.dirty(0));
+        app.reload();
+        assert!(app.error.is_none());
     }
 
     #[test]
     fn save_of_a_request_outside_the_tree_still_writes() {
         let (dir, mut app) = with_request("http://ping");
         let path = dir.path().join("new.yml");
-        app.selected = Some(path.clone());
-        assert!(app.save());
+        app.tabs[0].path = path.clone();
+        assert!(app.save(0));
         assert_eq!(file_url(&path).as_deref(), Some("http://ping"));
     }
 
@@ -903,7 +1112,10 @@ mod tests {
         name_and_create(&mut harness, "New request", "Get Users");
         let path = dir.path().join("get-users.yml");
         assert!(path.exists());
-        assert_eq!(harness.state().0.selected.as_ref(), Some(&path));
+        assert_eq!(
+            harness.state().0.selected().map(Path::to_path_buf).as_ref(),
+            Some(&path)
+        );
         harness.get_by_label("Get Users");
         assert!(harness.query_by_label("Name of the new request").is_none());
     }
@@ -916,7 +1128,7 @@ mod tests {
         assert!(dir.path().join("admin/folder.yml").exists());
         harness.get_by_label("Admin");
         assert_eq!(
-            harness.state().0.selected.as_ref(),
+            harness.state().0.selected().map(Path::to_path_buf).as_ref(),
             Some(&dir.path().join("ping.yml"))
         );
     }
@@ -928,7 +1140,7 @@ mod tests {
         let mut harness = harness(opened(dir.path()));
         name_and_create(&mut harness, "New folder", "Docs");
         assert!(dir.path().join("docs/folder.yml").exists());
-        assert!(harness.state().0.selected.is_none());
+        assert!(harness.state().0.selected().is_none());
     }
 
     #[test]
@@ -969,20 +1181,11 @@ mod tests {
     }
 
     #[test]
-    fn new_items_need_a_clean_collection() {
+    fn new_items_need_a_collection() {
         let harness = harness(App::default());
         assert!(
             harness
                 .get_by_label("New request")
-                .accesskit_node()
-                .is_disabled()
-        );
-        let (_dir, app) = with_request("http://ping");
-        let mut harness = self::harness(app);
-        type_url(&mut harness, "/x");
-        assert!(
-            harness
-                .get_by_label("New folder")
                 .accesskit_node()
                 .is_disabled()
         );
@@ -991,12 +1194,12 @@ mod tests {
     #[test]
     fn create_error_is_shown() {
         let (dir, mut app) = with_request("http://ping");
-        app.selected = Some(dir.path().join("gone/ping.yml"));
-        app.create(NewKind::Request, "X");
+        app.tabs[0].path = dir.path().join("gone/ping.yml");
+        app.create(&NewKind::Request, "X");
         assert!(app.error.as_deref().unwrap().starts_with("cannot write"));
         app.collection = None;
         app.error = None;
-        app.create(NewKind::Folder, "X");
+        app.create(&NewKind::Folder, "X");
         assert!(app.error.is_none());
     }
 
@@ -1119,11 +1322,120 @@ mod tests {
         mock.assert();
     }
 
+    fn menu(harness: &mut Harness<'static, (App, Clicked)>, item: &str, entry: &str) {
+        harness.get_by_label(item).click_secondary();
+        harness.run();
+        harness.get_by_label(entry).click();
+        harness.run();
+    }
+
+    fn folder_collection() -> (tempfile::TempDir, App) {
+        let (dir, mut app) = with_request("http://ping");
+        let users = dir.path().join("users");
+        fs::create_dir(&users).unwrap();
+        fs::write(users.join("folder.yml"), "info:\n  name: Users\n  seq: 3\n").unwrap();
+        fs::write(users.join("list.yml"), "info:\n  name: List\n").unwrap();
+        app.open(dir.path());
+        app.select(dir.path().join("ping.yml"));
+        app.select(users.join("list.yml"));
+        (dir, app)
+    }
+
+    #[test]
+    fn rename_request_from_the_tree_moves_its_tab() {
+        let (dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        type_url(&mut harness, "/a");
+        menu(&mut harness, "ping", "Rename");
+        harness.get_by_label("New name");
+        harness.get_by_label("Name").focus();
+        harness.run();
+        harness.get_by_label("Name").type_text("er");
+        harness.run();
+        harness.get_by_label("Rename").click();
+        harness.run();
+        let new = dir.path().join("pinger.yml");
+        assert!(new.exists());
+        assert!(!dir.path().join("ping.yml").exists());
+        let app = &harness.state().0;
+        assert_eq!(app.selected(), Some(new.as_path()));
+        assert_eq!(app.tabs[0].name(), "pinger");
+        assert!(app.dirty(0));
+        harness.get_by_label("Tab: pinger •");
+        harness.get_by_label("pinger");
+    }
+
+    #[test]
+    fn rename_folder_moves_the_tabs_inside() {
+        let (dir, mut app) = folder_collection();
+        app.rename(&dir.path().join("users"), "Members");
+        let new = dir.path().join("members/list.yml");
+        assert_eq!(app.tabs[1].path, new);
+        assert_eq!(app.tabs[0].path, dir.path().join("ping.yml"));
+        assert!(!app.dirty(1));
+        let harness = harness(app);
+        harness.get_by_label("Members");
+    }
+
+    #[test]
+    fn rename_error_is_shown() {
+        let (dir, mut app) = with_request("http://ping");
+        app.rename(&dir.path().join("missing.yml"), "X");
+        assert!(app.error.as_deref().unwrap().starts_with("cannot read"));
+    }
+
+    #[test]
+    fn delete_from_the_tree_asks_first_and_closes_tabs() {
+        let (dir, app) = folder_collection();
+        let mut harness = harness(app);
+        menu(&mut harness, "Users", "Delete");
+        harness.get_by_label("Delete users? You cannot undo this.");
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(dir.path().join("users").exists());
+        menu(&mut harness, "Users", "Delete");
+        harness.get_by_label("Delete").click();
+        harness.run();
+        assert!(!dir.path().join("users").exists());
+        let app = &harness.state().0;
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.selected(), Some(dir.path().join("ping.yml").as_path()));
+        assert!(harness.query_by_label("Users").is_none());
+    }
+
+    #[test]
+    fn delete_of_the_active_tab_selects_the_first() {
+        let (dir, mut app) = folder_collection();
+        app.active = 0;
+        app.delete(&dir.path().join("ping.yml"));
+        assert_eq!(app.active, 0);
+        assert_eq!(app.tabs.len(), 1);
+        app.delete(&dir.path().join("ping.yml"));
+        assert!(app.error.as_deref().unwrap().starts_with("cannot write"));
+    }
+
+    #[test]
+    fn reload_error_is_shown() {
+        let (dir, mut app) = with_request("http://ping");
+        fs::remove_file(dir.path().join("opencollection.yml")).unwrap();
+        app.reload();
+        assert!(app.error.as_deref().unwrap().contains("opencollection.yml"));
+    }
+
+    #[test]
+    fn tab_name_falls_back_to_file_name_and_unknown_paths_open_nothing() {
+        let (_dir, mut app) = with_file("http:\n  url: http://x\n");
+        assert_eq!(app.tabs[0].name(), "r");
+        app.select(PathBuf::from("/missing.yml"));
+        assert_eq!(app.tabs.len(), 1);
+        harness(app).get_by_label("Tab: r");
+    }
+
     #[test]
     fn inherited_auth_source_is_shown() {
         let mut app = opened(&fixture("bruno-env"));
         app.select(fixture("bruno-env/admin/stats.yml"));
-        app.tab = editor::Tab::Auth;
+        app.tabs[0].editor_tab = editor::Tab::Auth;
         let harness = harness(app);
         harness.get_by_label("Inherited from folder Admin: Basic.");
         assert!(!harness.get_by_label("Send").accesskit_node().is_disabled());
