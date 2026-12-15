@@ -15,6 +15,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
 - Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
 - Authentication: Basic, Bearer, and API key (in a header or in the query string).
+- `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
 - `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: request, folder, environment, collection. A warning names the variables that have no value.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
@@ -30,7 +31,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - Values of secret variables. Bruno keeps them outside the files, so Tern shows them as missing.
 - Editing environments in Tern. Edit the files in Bruno or in a text editor.
 - Runtime, global, process environment (`{{process.env.NAME}}`) and dynamic (`{{$guid}}`) variables.
-- `auth: inherit`, and folder-level and collection-level authentication.
+- Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - OAuth 1, OAuth 2, Digest, NTLM, AWS Signature 4, and WSSE.
 - Scripts, assertions, actions, and tests.
 - GraphQL, gRPC, and WebSocket requests.

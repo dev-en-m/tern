@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use collection::{Collection, HttpDetails, RequestFile, load_collection};
+use collection::{AuthField, AuthSource, Collection, HttpDetails, RequestFile, load_collection};
 use eframe::egui;
 use engine::{EngineError, Options, Response, Variables};
 
@@ -75,22 +75,6 @@ impl App {
             }
             _ => Variables::new(),
         }
-    }
-
-    fn start_send(
-        &mut self,
-        http: HttpDetails,
-        base_dir: PathBuf,
-        options: Options,
-        ctx: egui::Context,
-    ) {
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = sender.send(engine::send(&http, &base_dir, &options));
-            ctx.request_repaint();
-        });
-        self.in_flight = Some(receiver);
-        self.response = None;
     }
 
     fn poll(&mut self) {
@@ -361,10 +345,15 @@ impl App {
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            let Some(edit) = &mut self.edit else {
+            let (Some(edit), Some(collection), Some(path)) = (
+                &mut self.edit,
+                self.collection.as_ref(),
+                self.selected.as_deref(),
+            ) else {
                 ui.weak("Select a request");
                 return;
             };
+            let resolve = |http: &HttpDetails| collection.auth(path, http.auth.as_ref());
             if let Some(kind) = unsupported_kind(edit) {
                 ui.weak(format!(
                     "{kind} requests are not supported in version 1.0. Tern shows them in the tree only."
@@ -373,7 +362,19 @@ impl App {
             }
             let original = edit.http.clone().unwrap_or_default();
             let mut http = original.clone();
-            let busy = self.in_flight.is_some();
+            let (auth, source) = resolve(&http);
+            let blocked = source != AuthSource::Request
+                && matches!(
+                    auth,
+                    Some(AuthField::Unsupported(_) | AuthField::Keyword(_))
+                );
+            let inherited = match source {
+                AuthSource::Request => String::new(),
+                _ => editor::inherited_label(auth.as_ref(), &source),
+            };
+            let mut sent = http.clone();
+            sent.auth = auth;
+            let busy = self.in_flight.is_some() || blocked;
             let (send_clicked, save_clicked) = ui
                 .horizontal(|ui| {
                     editor::request_line(ui, &mut http);
@@ -391,7 +392,16 @@ impl App {
                     (send, save)
                 })
                 .inner;
-            let missing = engine::missing_variables(&http, &variables);
+            if let (true, Some(auth)) = (blocked, &sent.auth) {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!(
+                        "The inherited auth type {} is not supported. Tern does not send this request.",
+                        editor::auth_name(auth)
+                    ),
+                );
+            }
+            let missing = engine::missing_variables(&sent, &variables);
             if !missing.is_empty() {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -403,29 +413,48 @@ impl App {
             }
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
-                editor::show(ui, &mut http, &mut self.tab);
+                editor::show(ui, &mut http, &mut self.tab, &inherited);
             });
             if http != original {
                 edit.http = Some(http.clone());
             }
-            if save_clicked || (save_key && dirty) {
-                self.save();
-            }
-            if (send_clicked || (send_key && !busy))
-                && let Some(collection) = &self.collection
-            {
-                let root = collection.root.clone();
+            if send_clicked || (send_key && !busy) {
+                let mut sent = http.clone();
+                sent.auth = resolve(&http).0;
                 let options = Options {
                     variables,
                     ..Options::default()
                 };
-                self.start_send(http, root, options, ui.ctx().clone());
+                self.in_flight = Some(spawn_send(
+                    sent,
+                    collection.root.clone(),
+                    options,
+                    ui.ctx().clone(),
+                ));
+                self.response = None;
+            }
+            if save_clicked || (save_key && dirty) {
+                self.save();
             }
         });
         self.unsaved_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
         clicked
     }
+}
+
+fn spawn_send(
+    http: HttpDetails,
+    base_dir: PathBuf,
+    options: Options,
+    ctx: egui::Context,
+) -> Receiver<SendResult> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(engine::send(&http, &base_dir, &options));
+        ctx.request_repaint();
+    });
+    receiver
 }
 
 fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &mut Option<String>) {
@@ -1057,7 +1086,8 @@ mod tests {
     fn send_uses_selected_environment() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.path("/v1/users/request-user");
+            when.path("/v1/users/request-user")
+                .header("authorization", "Bearer t0k");
             then.status(200);
         });
         let dir = tempfile::tempdir().unwrap();
@@ -1075,7 +1105,7 @@ mod tests {
         fs::write(
             root.join("environments/mock.yml"),
             format!(
-                "name: mock\nvariables:\n  - name: baseUrl\n    value: {}\n",
+                "name: mock\nvariables:\n  - name: baseUrl\n    value: {}\n  - name: token\n    value: t0k\n",
                 server.base_url()
             ),
         )
@@ -1087,6 +1117,27 @@ mod tests {
         harness.get_by_label("Send").click();
         wait_for_response(&mut harness);
         mock.assert();
+    }
+
+    #[test]
+    fn inherited_auth_source_is_shown() {
+        let mut app = opened(&fixture("bruno-env"));
+        app.select(fixture("bruno-env/admin/stats.yml"));
+        app.tab = editor::Tab::Auth;
+        let harness = harness(app);
+        harness.get_by_label("Inherited from folder Admin: Basic.");
+        assert!(!harness.get_by_label("Send").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn inherited_unsupported_auth_blocks_send() {
+        let mut app = opened(&fixture("bruno-env"));
+        app.select(fixture("bruno-env/legacy/old-orders.yml"));
+        let harness = harness(app);
+        harness.get_by_label(
+            "The inherited auth type oauth2 is not supported. Tern does not send this request.",
+        );
+        assert!(harness.get_by_label("Send").accesskit_node().is_disabled());
     }
 
     #[test]
