@@ -41,3 +41,17 @@ fn typed_values_and_inherit() {
     assert_eq!(settings(json!({ "timeout": 0 })).timeout_ms(), None);
     assert_eq!(Settings::default().timeout_ms(), None);
 }
+
+#[test]
+fn assertions_round_trip() {
+    let text = "info:\n  name: r\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n      description: ok\n    - expression: res.body.id\n      operator: isDefined\n      disabled: true\n";
+    let original: Value = serde_saphyr::from_str(text).unwrap();
+    let file: RequestFile = serde_saphyr::from_str(text).unwrap();
+    let assertions = &file.runtime.as_ref().unwrap().assertions;
+    assert_eq!(assertions.len(), 2);
+    assert_eq!(assertions[0].expression.as_deref(), Some("res.status"));
+    assert_eq!(assertions[0].other["description"], "ok");
+    assert_eq!(assertions[1].disabled, Some(true));
+    let saved: Value = serde_saphyr::from_str(&serde_saphyr::to_string(&file).unwrap()).unwrap();
+    assert_eq!(original, saved);
+}

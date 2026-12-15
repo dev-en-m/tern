@@ -22,6 +22,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
+- Assertions from `runtime.assertions`: `res.status`, `res.body` with a path (`res.body.items[0].id`), and `res.headers.<name>`, with the operators `eq`, `neq`, `contains`, `gt`, `gte`, `lt`, `lte`, and `isDefined`. The results show in the Tests tab of the response.
+- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and assertion results. **Stop** ends the run after the current request.
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
@@ -35,7 +37,8 @@ Tern opens files with these items without an error and keeps them when it saves.
 - Runtime, global, process environment (`{{process.env.NAME}}`) and dynamic (`{{$guid}}`) variables.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - OAuth 1, OAuth 2, Digest, NTLM, AWS Signature 4, and WSSE.
-- Scripts, assertions, actions, and tests.
+- Scripts, actions, and tests (`runtime.scripts`, `runtime.actions`). Tern keeps them in the file and does not run them.
+- Other assertion operators (for example `matches` or `isEmpty`) and other left sides (for example `res.responseTime`). They show as "Not supported".
 - GraphQL, gRPC, and WebSocket requests.
 - Body variants (a list of bodies), and the `file` and `sparql` body types.
 - `.bru` collections.

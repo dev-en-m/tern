@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32};
 use egui_extras::syntax_highlighting::{CodeTheme, code_view_ui};
-use engine::{EngineError, Response};
+use engine::{AssertionResult, EngineError, Outcome, Response};
 
 pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -78,6 +78,49 @@ pub fn file_name(response: &Response) -> &'static str {
     }
 }
 
+pub fn summary(tests: &[AssertionResult]) -> String {
+    if tests.is_empty() {
+        return "No assertions".to_string();
+    }
+    let count = |outcome| tests.iter().filter(|t| t.outcome == outcome).count();
+    let mut text = format!(
+        "{} passed, {} failed",
+        count(Outcome::Passed),
+        count(Outcome::Failed)
+    );
+    let unsupported = count(Outcome::Unsupported);
+    if unsupported > 0 {
+        text.push_str(&format!(", {unsupported} not supported"));
+    }
+    text
+}
+
+fn outcome_label(ui: &mut egui::Ui, outcome: Outcome) {
+    let (text, color) = match outcome {
+        Outcome::Passed => ("Passed", status_color(200)),
+        Outcome::Failed => ("Failed", status_color(500)),
+        Outcome::Unsupported => ("Not supported", ui.visuals().weak_text_color()),
+    };
+    ui.colored_label(color, text);
+}
+
+fn tests_view(ui: &mut egui::Ui, tests: &[AssertionResult]) {
+    ui.label(summary(tests));
+    egui::Grid::new("response-tests")
+        .striped(true)
+        .show(ui, |ui| {
+            for test in tests {
+                outcome_label(ui, test.outcome);
+                ui.monospace(format!(
+                    "{} {} {}",
+                    test.expression, test.operator, test.expected
+                ));
+                ui.label(format!("Actual: {}", test.actual));
+                ui.end_row();
+            }
+        });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
@@ -85,10 +128,12 @@ pub enum Tab {
     Headers,
     Cookies,
     Raw,
+    Tests,
 }
 
 pub struct ResponseView {
     pub result: Result<Response, EngineError>,
+    pub tests: Vec<AssertionResult>,
     pretty: Option<String>,
     text: String,
     raw: String,
@@ -96,7 +141,7 @@ pub struct ResponseView {
 }
 
 impl ResponseView {
-    pub fn new(result: Result<Response, EngineError>) -> Self {
+    pub fn new(tests: Vec<AssertionResult>, result: Result<Response, EngineError>) -> Self {
         let (pretty, text, raw) = match &result {
             Ok(response) => (
                 pretty_json(response),
@@ -107,6 +152,7 @@ impl ResponseView {
         };
         Self {
             result,
+            tests,
             pretty,
             text,
             raw,
@@ -118,6 +164,7 @@ impl ResponseView {
 pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
     let ResponseView {
         result,
+        tests,
         pretty,
         text,
         raw,
@@ -138,6 +185,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
         ui.selectable_value(tab, Tab::Headers, "Headers");
         ui.selectable_value(tab, Tab::Cookies, "Cookies");
         ui.selectable_value(tab, Tab::Raw, "Raw");
+        ui.selectable_value(tab, Tab::Tests, "Tests");
         save_clicked = ui.button("Save response").clicked();
     });
     ui.separator();
@@ -198,6 +246,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
                         }
                     });
             }
+            Tab::Tests => tests_view(ui, tests),
             Tab::Raw => {
                 if large {
                     ui.weak("Showing the first 2 MB.");
@@ -216,7 +265,7 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use engine::CookieRow;
+    use engine::{CookieRow, Outcome};
 
     fn response(status: u16, status_text: &str) -> Response {
         Response {
@@ -318,24 +367,28 @@ mod tests {
 
     #[test]
     fn body_tab_shows_pretty_json() {
-        let harness = harness(ResponseView::new(Ok(with_body(
-            Some("application/json"),
-            br#"{"id":7}"#,
-        ))));
+        let harness = harness(ResponseView::new(
+            Vec::new(),
+            Ok(with_body(Some("application/json"), br#"{"id":7}"#)),
+        ));
         harness.get_by_label("200 OK · 142 ms · 8 B");
         harness.get_by_label("{\n  \"id\": 7\n}");
     }
 
     #[test]
     fn body_tab_shows_text_and_empty_body() {
-        harness(ResponseView::new(Ok(with_body(None, b"plain text")))).get_by_label("plain text");
-        harness(ResponseView::new(Ok(with_body(None, b"")))).get_by_label("No body");
+        harness(ResponseView::new(
+            Vec::new(),
+            Ok(with_body(None, b"plain text")),
+        ))
+        .get_by_label("plain text");
+        harness(ResponseView::new(Vec::new(), Ok(with_body(None, b"")))).get_by_label("No body");
     }
 
     #[test]
     fn large_body_is_not_formatted() {
         let big = vec![b'x'; FORMAT_LIMIT + 1];
-        let mut harness = harness(ResponseView::new(Ok(with_body(None, &big))));
+        let mut harness = harness(ResponseView::new(Vec::new(), Ok(with_body(None, &big))));
         harness.get_by_label_contains("larger than 2 MB");
         select(&mut harness, "Raw");
         harness.get_by_label("Showing the first 2 MB.");
@@ -345,7 +398,7 @@ mod tests {
     fn headers_tab_lists_headers() {
         let mut r = with_body(None, b"");
         r.headers = vec![("x-trace".into(), "abc".into())];
-        let mut harness = harness(ResponseView::new(Ok(r)));
+        let mut harness = harness(ResponseView::new(Vec::new(), Ok(r)));
         select(&mut harness, "Headers");
         assert_eq!(harness.state().0.tab, Tab::Headers);
         harness.get_by_label("x-trace");
@@ -364,7 +417,7 @@ mod tests {
             secure: true,
             http_only: false,
         }];
-        let mut harness = harness(ResponseView::new(Ok(r)));
+        let mut harness = harness(ResponseView::new(Vec::new(), Ok(r)));
         select(&mut harness, "Cookies");
         for label in ["HttpOnly", "session", "abc", "example.com", "Yes", "No"] {
             harness.get_by_label(label);
@@ -373,14 +426,14 @@ mod tests {
 
     #[test]
     fn cookies_tab_without_cookies() {
-        let mut harness = harness(ResponseView::new(Ok(with_body(None, b""))));
+        let mut harness = harness(ResponseView::new(Vec::new(), Ok(with_body(None, b""))));
         select(&mut harness, "Cookies");
         harness.get_by_label("No cookies");
     }
 
     #[test]
     fn raw_tab_shows_raw_response() {
-        let mut harness = harness(ResponseView::new(Ok(with_body(None, b"hi"))));
+        let mut harness = harness(ResponseView::new(Vec::new(), Ok(with_body(None, b"hi"))));
         select(&mut harness, "Raw");
         harness.get_by_label("HTTP 200 OK\n\nhi");
         assert!(harness.query_by_label("Showing the first 2 MB.").is_none());
@@ -388,15 +441,62 @@ mod tests {
 
     #[test]
     fn save_button_reports_click() {
-        let mut harness = harness(ResponseView::new(Ok(with_body(None, b"hi"))));
+        let mut harness = harness(ResponseView::new(Vec::new(), Ok(with_body(None, b"hi"))));
         harness.get_by_label("Save response").click();
         harness.run();
         assert!(harness.state().1);
     }
 
+    fn result(expression: &str, outcome: Outcome) -> AssertionResult {
+        AssertionResult {
+            expression: expression.into(),
+            operator: "eq".into(),
+            expected: "200".into(),
+            actual: "404".into(),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn summary_counts_outcomes() {
+        assert_eq!(summary(&[]), "No assertions");
+        assert_eq!(
+            summary(&[result("a", Outcome::Passed), result("b", Outcome::Failed)]),
+            "1 passed, 1 failed"
+        );
+        assert_eq!(
+            summary(&[result("a", Outcome::Unsupported)]),
+            "0 passed, 0 failed, 1 not supported"
+        );
+    }
+
+    #[test]
+    fn tests_tab_lists_results() {
+        let tests = vec![
+            result("res.status", Outcome::Passed),
+            result("res.body.id", Outcome::Failed),
+            result("res.time", Outcome::Unsupported),
+        ];
+        let mut harness = harness(ResponseView::new(tests, Ok(with_body(None, b""))));
+        select(&mut harness, "Tests");
+        for label in [
+            "1 passed, 1 failed, 1 not supported",
+            "Passed",
+            "Failed",
+            "Not supported",
+            "res.status eq 200",
+            "Actual: 404",
+        ] {
+            harness.get_all_by_label(label).next().unwrap();
+        }
+        let mut harness = self::harness(ResponseView::new(Vec::new(), Ok(with_body(None, b""))));
+        select(&mut harness, "Tests");
+        harness.get_by_label("No assertions");
+    }
+
     #[test]
     fn error_is_shown_without_tabs() {
-        let harness = harness(ResponseView::new(Err(EngineError::Timeout)));
+        let harness = harness(ResponseView::new(Vec::new(), Err(EngineError::Timeout)));
         harness.get_by_label("The request timed out.");
         assert!(harness.query_by_label("Save response").is_none());
     }

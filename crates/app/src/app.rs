@@ -3,22 +3,23 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use collection::{AuthField, AuthSource, Collection, HttpDetails, RequestFile, load_collection};
+use collection::{
+    Assertion, AuthField, AuthSource, Collection, HttpDetails, RequestFile, load_collection,
+};
 use eframe::egui;
 use engine::{EngineError, Options, Response, Variables};
 
 use crate::editor;
 use crate::response::{self, ResponseView};
+use crate::runner::{self, Runner};
 use crate::tree::{self, Action};
-
-type SendResult = Result<Response, EngineError>;
 
 pub struct RequestTab {
     path: PathBuf,
     edit: RequestFile,
     editor_tab: editor::Tab,
     response: Option<ResponseView>,
-    in_flight: Option<Receiver<SendResult>>,
+    in_flight: Option<Receiver<ResponseView>>,
 }
 
 impl RequestTab {
@@ -40,14 +41,14 @@ impl RequestTab {
         let Some(receiver) = &self.in_flight else {
             return;
         };
-        let result = match receiver.try_recv() {
-            Ok(result) => result,
+        self.response = Some(match receiver.try_recv() {
+            Ok(view) => view,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                Err(EngineError::Request("The request stopped.".into()))
-            }
-        };
-        self.response = Some(ResponseView::new(result));
+            Err(TryRecvError::Disconnected) => ResponseView::new(
+                Vec::new(),
+                Err(EngineError::Request("The request stopped.".into())),
+            ),
+        });
         self.in_flight = None;
     }
 }
@@ -62,6 +63,7 @@ pub struct App {
     deleting: Option<PathBuf>,
     naming: Option<Naming>,
     environment: Option<String>,
+    runner: Option<Runner>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -374,6 +376,37 @@ impl App {
         None
     }
 
+    fn start_run(&mut self, scope: PathBuf, title: String, ctx: &egui::Context) {
+        let Some(collection) = &self.collection else {
+            return;
+        };
+        let environment = self
+            .environment
+            .as_deref()
+            .and_then(|name| collection.environment(name));
+        let jobs = runner::jobs(collection, &scope, environment);
+        self.runner = Some(Runner::start(
+            title,
+            jobs,
+            collection.root.clone(),
+            ctx.clone(),
+        ));
+    }
+
+    fn runner_window(&mut self, ctx: &egui::Context) {
+        let Some(runner) = &mut self.runner else {
+            return;
+        };
+        let close = egui::Window::new("Runner")
+            .collapsible(false)
+            .show(ctx, |ui| runner::show(ui, runner))
+            .and_then(|r| r.inner)
+            .unwrap_or(false);
+        if close {
+            self.runner = None;
+        }
+    }
+
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let dirty: Vec<bool> = (0..self.tabs.len()).map(|i| self.dirty(i)).collect();
         let mut close = None;
@@ -410,6 +443,7 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
         self.tabs.iter_mut().for_each(RequestTab::poll);
         let mut clicked = Clicked::default();
+        let mut run = None;
         let save_key = ui.input_mut(|i| {
             i.consume_shortcut(&egui::KeyboardShortcut::new(
                 egui::Modifiers::COMMAND,
@@ -451,8 +485,21 @@ impl App {
                 if let Some(collection) = &self.collection {
                     environment_selector(ui, collection, &mut self.environment);
                 }
+                if ui
+                    .add_enabled(can_add, egui::Button::new("Run collection"))
+                    .clicked()
+                    && let Some(collection) = &self.collection
+                {
+                    run = Some((
+                        collection.root.clone(),
+                        format!("Run {}", collection.name()),
+                    ));
+                }
             });
         });
+        if let Some((scope, title)) = run {
+            self.start_run(scope, title, ui.ctx());
+        }
         let variables = self.variables();
         let mut action = None;
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
@@ -485,6 +532,9 @@ impl App {
                 })
             }
             Some(Action::Delete(path)) => self.deleting = Some(path),
+            Some(Action::Run(path, name)) => {
+                self.start_run(path, format!("Run folder {name}"), ui.ctx())
+            }
             None => {}
         }
         if let Some(tab) = self.tabs.get_mut(self.active)
@@ -589,10 +639,17 @@ impl App {
                 let mut sent = http.clone();
                 sent.auth = resolve(&http).0;
                 let options = Options::new(variables, tab.edit.settings.as_ref());
+                let assertions = tab
+                    .edit
+                    .runtime
+                    .as_ref()
+                    .map(|r| r.assertions.clone())
+                    .unwrap_or_default();
                 tab.in_flight = Some(spawn_send(
                     sent,
                     collection.root.clone(),
                     options,
+                    assertions,
                     ui.ctx().clone(),
                 ));
                 tab.response = None;
@@ -604,6 +661,7 @@ impl App {
                 self.save(self.active);
             }
         });
+        self.runner_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
@@ -615,11 +673,17 @@ fn spawn_send(
     http: HttpDetails,
     base_dir: PathBuf,
     options: Options,
+    assertions: Vec<Assertion>,
     ctx: egui::Context,
-) -> Receiver<SendResult> {
+) -> Receiver<ResponseView> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(engine::send(&http, &base_dir, &options));
+        let result = engine::send(&http, &base_dir, &options);
+        let tests = match &result {
+            Ok(response) => engine::check(&assertions, response, &options.variables),
+            Err(_) => Vec::new(),
+        };
+        let _ = sender.send(ResponseView::new(tests, result));
         ctx.request_repaint();
     });
     receiver
@@ -638,7 +702,7 @@ fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &m
         .accessible_name("Environment");
 }
 
-fn unsupported_kind(file: &RequestFile) -> Option<&str> {
+pub fn unsupported_kind(file: &RequestFile) -> Option<&str> {
     let kind = file.info.as_ref()?.other.get("type")?.as_str()?;
     match kind {
         "http" => None,
@@ -930,7 +994,7 @@ mod tests {
     fn each_tab_keeps_its_own_response() {
         let mut app = opened(&fixture("sample"));
         app.select(fixture("sample").join("root.yml"));
-        app.tabs[0].response = Some(ResponseView::new(Err(EngineError::Timeout)));
+        app.tabs[0].response = Some(ResponseView::new(Vec::new(), Err(EngineError::Timeout)));
         let mut harness = harness(app);
         harness.get_by_label("The request timed out.");
         harness.get_by_label("health").click();
@@ -1463,6 +1527,83 @@ mod tests {
         assert_eq!(settings.follow_redirects(), Some(false));
         assert_eq!(settings.timeout_ms(), Some(50));
         assert_eq!(settings.other["httpVersion"], "http2");
+    }
+
+    #[test]
+    fn send_checks_assertions() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200).body("{\"id\":7}");
+        });
+        let (_dir, app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: {}\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n    - expression: res.body.id\n      operator: eq\n      value: \"8\"\n",
+            server.base_url()
+        ));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label("Tests").click();
+        harness.run();
+        harness.get_by_label("1 passed, 1 failed");
+        harness.get_by_label("Actual: 7");
+    }
+
+    fn wait_for_run(harness: &mut Harness<'static, (App, Clicked)>) {
+        for _ in 0..300 {
+            harness.step();
+            if harness
+                .state()
+                .0
+                .runner
+                .as_ref()
+                .is_some_and(|r| !r.running)
+            {
+                harness.run();
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the run did not end");
+    }
+
+    #[test]
+    fn run_collection_and_folder_from_the_window() {
+        let mut app = opened(&fixture("bruno-env"));
+        app.environment = Some("local".into());
+        let mut harness = harness(app);
+        harness.get_by_label("Run collection").click();
+        wait_for_run(&mut harness);
+        harness.get_by_label("Run Shop API");
+        harness.get_by_label("Close").click();
+        harness.run();
+        assert!(harness.state().0.runner.is_none());
+        menu(&mut harness, "Legacy", "Run folder");
+        wait_for_run(&mut harness);
+        harness.get_by_label("Run folder Legacy");
+        harness.get_by_label("Done: 1 of 1 requests");
+        harness.get_by_label("Skipped: The inherited auth type oauth2 is not supported.");
+    }
+
+    #[test]
+    fn run_without_a_collection_does_nothing() {
+        let mut app = App::default();
+        app.start_run(PathBuf::from("/x"), "Run".into(), &egui::Context::default());
+        assert!(app.runner.is_none());
+    }
+
+    #[test]
+    fn stop_button_ends_a_run() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200).delay(Duration::from_millis(300));
+        });
+        let (_dir, app) = with_request(&server.base_url());
+        let mut harness = harness(app);
+        harness.get_by_label("Run collection").click();
+        harness.run();
+        harness.get_by_label("Stop").click();
+        wait_for_run(&mut harness);
+        harness.get_by_label_contains("Stopped: ");
     }
 
     #[test]
