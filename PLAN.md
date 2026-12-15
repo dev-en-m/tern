@@ -27,6 +27,8 @@ This is a portfolio project. The plan is for a person who is new to Rust and has
 
 The application must not crash when a file contains these items. It must keep them in the file when it saves (see section 4.4). It shows a small "not supported" label in the interface.
 
+Version 1.1 added environments, `{{variables}}`, `auth: inherit` and assertions. See section 11.
+
 - Environments and `{{variables}}`. The application sends `{{name}}` as plain text and shows a warning.
 - `auth: inherit`, folder-level and collection-level authentication.
 - OAuth 1, OAuth 2, Digest, NTLM, AWS Signature 4, WSSE.
@@ -608,7 +610,7 @@ Tools for the media: macOS screenshot (`Command + Shift + 5`) and Kap or a simil
 | R2 | A `#[serde(tag = "type")]` enum fails on an unknown `type` value. | `BodyField` and `AuthField` have an `Unsupported(serde_json::Value)` variant (section 4.1). The save writes the original value back. Test it in target 2. |
 | R3 | `serde-saphyr` output looks different from Bruno's output (quotes, order). | Accept it for version 1.0. Write it in the README. Bruno must still open the file: test this in target 7. |
 | R4 | Rust ownership errors take a lot of time with egui state. | Keep one `App` struct. Clone the request when you send it to the thread. Do not share references between threads. |
-| R5 | `{{variables}}` in real collections. | Detect `{{` and show "Variables are not supported in version 1.0". |
+| R5 | `{{variables}}` in real collections. | Version 1.0: detect `{{` and show a warning. Closed in version 1.1: Tern replaces variables (section 11.4). |
 | R6 | The schedule is large for a new Rust developer. | Use the cut list (section 5.1). A smaller, finished, tested application is better for a portfolio than a large, broken one. |
 | R7 | serde has known bugs when `#[serde(flatten)]` and `#[serde(untagged)]` are used together. Number and string values can change type, and error messages are less clear. | Write `round_trip_keeps_unknown_fields` in target 2, before other code depends on the model. If it fails, remove `flatten`: load the file as `serde_json::Value`, take out the known keys, and keep the rest in `other`. |
 
@@ -616,16 +618,16 @@ Tools for the media: macOS screenshot (`Command + Shift + 5`) and Kap or a simil
 
 ## 9. Definition of done
 
-- [ ] A collection that Bruno made opens without errors.
-- [ ] Each body type and each authentication type sends correctly (mock server tests pass).
-- [ ] A request that the application edits and saves still opens in Bruno.
-- [ ] Unknown fields stay in the file after a save.
-- [ ] The application does not freeze during a request.
-- [ ] Continuous integration is green.
-- [ ] README has the GIF, screenshots, limits, and the security warning.
-- [ ] Each feature came into `develop` through a pull request with green CI.
-- [ ] `release/1.0.0` is merged into `main` and `develop`.
-- [ ] Version tag `v1.0.0` exists on `main`.
+- [x] A collection that Bruno made opens without errors.
+- [x] Each body type and each authentication type sends correctly (mock server tests pass).
+- [ ] A request that the application edits and saves still opens in Bruno. Not checked: Bruno is not installed.
+- [x] Unknown fields stay in the file after a save.
+- [x] The application does not freeze during a request.
+- [x] Continuous integration is green.
+- [ ] README has the GIF, screenshots, limits, and the security warning. The GIF is missing.
+- [x] Each feature came into `develop` through a pull request with green CI.
+- [x] `release/1.0.0` is merged into `main` and `develop`.
+- [x] Version tag `v1.0.0` exists on `main`.
 
 ---
 
@@ -792,3 +794,13 @@ Tests: each operator, each left side, a missing path, a disabled assertion, the 
 - [x] The README "Features" and "Not supported" lists are correct for version 1.1.
 - [x] The demo collection uses an environment and variables.
 - [x] `release/1.1.0` is merged into `main` and `develop`. Tag `v1.1.0` is on `main`.
+
+Open items after version 1.1:
+
+- Edit environments and secret values in Tern (cut from target 1).
+- Check that Bruno opens files that Tern saves.
+
+### 11.10 After version 1.1
+
+- [ ] The top bar shows the Tern logo (`crates/app/assets/icon.png`) at the left of the toolbar. It has the alt text "Tern logo".
+- [ ] The README has a GIF of the main flow (section 8.1, item 2): select a request, select an environment, send, see formatted JSON.
