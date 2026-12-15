@@ -6,6 +6,8 @@
 
 A small macOS desktop HTTP client for [OpenCollection](https://github.com/opencollection-dev/opencollection) YAML collections, the default file format of [Bruno](https://www.usebruno.com/) 3.1 and later. Written in Rust with [egui](https://github.com/emilk/egui).
 
+![Tern selects a request, selects the httpbin environment, sends the request, and shows the formatted JSON response](docs/demo.gif)
+
 ![Tern with the demo collection open: the request tree, the params editor, and a formatted JSON response, with the httpbin environment selected and three request tabs open](docs/screenshot.png)
 
 ## Features
