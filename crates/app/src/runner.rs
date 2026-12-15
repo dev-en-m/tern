@@ -346,6 +346,48 @@ mod tests {
     }
 
     #[test]
+    fn real_bruno_collection_sends_with_inherited_auth_and_variables() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/api/users/me")
+                .header("authorization", "Bearer t0k");
+            then.status(200).body("{}");
+        });
+        let collection = load_collection(&fixture("kumo")).unwrap();
+        let path = fixture("kumo/Users/Get current user.yml");
+        let file = collection.find(&path).unwrap();
+        let mut prepared = prepare(
+            &collection,
+            &path,
+            file,
+            collection.environment("Localhost"),
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.options.variables["url"],
+            "http://localhost:3001/api"
+        );
+        prepared
+            .options
+            .variables
+            .insert("url".into(), server.url("/api"));
+        prepared
+            .options
+            .variables
+            .insert("token".into(), "t0k".into());
+        let row = run_job(
+            Job {
+                name: "Get current user".into(),
+                prepared: Ok(prepared),
+            },
+            &collection.root,
+        );
+        mock.assert();
+        assert_eq!(row.status, "200 OK");
+    }
+
+    #[test]
     fn window_shows_rows_and_buttons() {
         let server = MockServer::start();
         server.mock(|_, then| {

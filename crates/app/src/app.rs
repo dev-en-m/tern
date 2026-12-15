@@ -566,7 +566,7 @@ impl App {
             let resolve = |http: &HttpDetails| collection.auth(&tab.path, http.auth.as_ref());
             if let Some(kind) = unsupported_kind(&tab.edit) {
                 ui.weak(format!(
-                    "{kind} requests are not supported in version 1.0. Tern shows them in the tree only."
+                    "{kind} requests are not supported. Tern shows them in the tree only."
                 ));
                 return;
             }
@@ -1638,7 +1638,7 @@ mod tests {
             let (_dir, app) = with_file(&format!("info:\n  name: r\n  type: {kind}\n"));
             let harness = harness(app);
             harness.get_by_label(&format!(
-                "{label} requests are not supported in version 1.0. Tern shows them in the tree only."
+                "{label} requests are not supported. Tern shows them in the tree only."
             ));
             assert!(harness.query_by_label("Send").is_none());
         }

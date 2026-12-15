@@ -787,8 +787,8 @@ Tests: each operator, each left side, a missing path, a disabled assertion, the 
 
 ### 11.9 Definition of done (version 1.1)
 
-- [ ] All checks pass. All code except `main` and the native file dialogs has 100% coverage.
-- [ ] A Bruno-format collection with environments and inherited authentication opens, sends correctly and saves back with no lost data (fixture `fixtures/collections/bruno-env`).
-- [ ] The README "Features" and "Not supported" lists are correct for version 1.1.
-- [ ] The demo collection uses an environment and variables.
-- [ ] `release/1.1.0` is merged into `main` and `develop`. Tag `v1.1.0` is on `main`.
+- [x] All checks pass. All code except `main` and the native file dialogs has 100% coverage.
+- [x] A Bruno collection with environments and inherited authentication opens, sends correctly and saves back with no lost data. Fixtures: `fixtures/collections/kumo` (a real collection from GitHub, MIT license) and `fixtures/collections/bruno-env` (written in the format of the Bruno YAML code, for the edge cases).
+- [x] The README "Features" and "Not supported" lists are correct for version 1.1.
+- [x] The demo collection uses an environment and variables.
+- [x] `release/1.1.0` is merged into `main` and `develop`. Tag `v1.1.0` is on `main`.
