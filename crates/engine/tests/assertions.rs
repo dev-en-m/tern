@@ -70,6 +70,7 @@ fn body_paths() {
     fails("res.body.user.tags", "contains", Some("c"));
     passes("res.body.user.name", "contains", Some("d"));
     fails("res.body.user", "contains", Some("x"));
+    fails("res.body.missing", "contains", Some("x"));
     passes("res.body.user", "isDefined", None);
     passes("res.body.ok", "isDefined", None);
     fails("res.body.missing", "isDefined", None);
@@ -119,6 +120,7 @@ fn unsupported_operators_and_expressions() {
         ("res.responseTime", "lt"),
         ("req.url", "eq"),
         ("res.headers", "eq"),
+        ("res.bodyX", "eq"),
     ] {
         assert_eq!(
             run(expression, operator, Some("1"), BODY).0,

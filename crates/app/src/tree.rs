@@ -8,6 +8,7 @@ pub enum Action {
     Open(PathBuf),
     Rename(PathBuf, String),
     Delete(PathBuf),
+    Run(PathBuf, String),
 }
 
 pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<&Path>) -> Option<Action> {
@@ -37,7 +38,11 @@ pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<&Path>) -> Optio
                 .inner
             }
         };
+        let is_folder = matches!(item.kind, ItemKind::Folder(..));
         response.context_menu(|ui| {
+            if is_folder && ui.button("Run folder").clicked() {
+                action = Some(Action::Run(item.path.clone(), item.name.clone()));
+            }
             if ui.button("Rename").clicked() {
                 action = Some(Action::Rename(item.path.clone(), item.name.clone()));
             }

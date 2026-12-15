@@ -1,6 +1,7 @@
 mod app;
 mod editor;
 mod response;
+mod runner;
 mod tree;
 
 fn options() -> eframe::NativeOptions {

@@ -11,6 +11,7 @@ use engine::{EngineError, Options, Response, Variables};
 
 use crate::editor;
 use crate::response::{self, ResponseView};
+use crate::runner::{self, Runner};
 use crate::tree::{self, Action};
 
 pub struct RequestTab {
@@ -62,6 +63,7 @@ pub struct App {
     deleting: Option<PathBuf>,
     naming: Option<Naming>,
     environment: Option<String>,
+    runner: Option<Runner>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -374,6 +376,37 @@ impl App {
         None
     }
 
+    fn start_run(&mut self, scope: PathBuf, title: String, ctx: &egui::Context) {
+        let Some(collection) = &self.collection else {
+            return;
+        };
+        let environment = self
+            .environment
+            .as_deref()
+            .and_then(|name| collection.environment(name));
+        let jobs = runner::jobs(collection, &scope, environment);
+        self.runner = Some(Runner::start(
+            title,
+            jobs,
+            collection.root.clone(),
+            ctx.clone(),
+        ));
+    }
+
+    fn runner_window(&mut self, ctx: &egui::Context) {
+        let Some(runner) = &mut self.runner else {
+            return;
+        };
+        let close = egui::Window::new("Runner")
+            .collapsible(false)
+            .show(ctx, |ui| runner::show(ui, runner))
+            .and_then(|r| r.inner)
+            .unwrap_or(false);
+        if close {
+            self.runner = None;
+        }
+    }
+
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let dirty: Vec<bool> = (0..self.tabs.len()).map(|i| self.dirty(i)).collect();
         let mut close = None;
@@ -410,6 +443,7 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
         self.tabs.iter_mut().for_each(RequestTab::poll);
         let mut clicked = Clicked::default();
+        let mut run = None;
         let save_key = ui.input_mut(|i| {
             i.consume_shortcut(&egui::KeyboardShortcut::new(
                 egui::Modifiers::COMMAND,
@@ -451,8 +485,21 @@ impl App {
                 if let Some(collection) = &self.collection {
                     environment_selector(ui, collection, &mut self.environment);
                 }
+                if ui
+                    .add_enabled(can_add, egui::Button::new("Run collection"))
+                    .clicked()
+                    && let Some(collection) = &self.collection
+                {
+                    run = Some((
+                        collection.root.clone(),
+                        format!("Run {}", collection.name()),
+                    ));
+                }
             });
         });
+        if let Some((scope, title)) = run {
+            self.start_run(scope, title, ui.ctx());
+        }
         let variables = self.variables();
         let mut action = None;
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
@@ -485,6 +532,9 @@ impl App {
                 })
             }
             Some(Action::Delete(path)) => self.deleting = Some(path),
+            Some(Action::Run(path, name)) => {
+                self.start_run(path, format!("Run folder {name}"), ui.ctx())
+            }
             None => {}
         }
         if let Some(tab) = self.tabs.get_mut(self.active)
@@ -611,6 +661,7 @@ impl App {
                 self.save(self.active);
             }
         });
+        self.runner_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
@@ -651,7 +702,7 @@ fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &m
         .accessible_name("Environment");
 }
 
-fn unsupported_kind(file: &RequestFile) -> Option<&str> {
+pub fn unsupported_kind(file: &RequestFile) -> Option<&str> {
     let kind = file.info.as_ref()?.other.get("type")?.as_str()?;
     match kind {
         "http" => None,
@@ -1495,6 +1546,64 @@ mod tests {
         harness.run();
         harness.get_by_label("1 passed, 1 failed");
         harness.get_by_label("Actual: 7");
+    }
+
+    fn wait_for_run(harness: &mut Harness<'static, (App, Clicked)>) {
+        for _ in 0..300 {
+            harness.step();
+            if harness
+                .state()
+                .0
+                .runner
+                .as_ref()
+                .is_some_and(|r| !r.running)
+            {
+                harness.run();
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the run did not end");
+    }
+
+    #[test]
+    fn run_collection_and_folder_from_the_window() {
+        let mut app = opened(&fixture("bruno-env"));
+        app.environment = Some("local".into());
+        let mut harness = harness(app);
+        harness.get_by_label("Run collection").click();
+        wait_for_run(&mut harness);
+        harness.get_by_label("Run Shop API");
+        harness.get_by_label("Close").click();
+        harness.run();
+        assert!(harness.state().0.runner.is_none());
+        menu(&mut harness, "Legacy", "Run folder");
+        wait_for_run(&mut harness);
+        harness.get_by_label("Run folder Legacy");
+        harness.get_by_label("Done: 1 of 1 requests");
+        harness.get_by_label("Skipped: The inherited auth type oauth2 is not supported.");
+    }
+
+    #[test]
+    fn run_without_a_collection_does_nothing() {
+        let mut app = App::default();
+        app.start_run(PathBuf::from("/x"), "Run".into(), &egui::Context::default());
+        assert!(app.runner.is_none());
+    }
+
+    #[test]
+    fn stop_button_ends_a_run() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200).delay(Duration::from_millis(300));
+        });
+        let (_dir, app) = with_request(&server.base_url());
+        let mut harness = harness(app);
+        harness.get_by_label("Run collection").click();
+        harness.run();
+        harness.get_by_label("Stop").click();
+        wait_for_run(&mut harness);
+        harness.get_by_label_contains("Stopped: ");
     }
 
     #[test]
