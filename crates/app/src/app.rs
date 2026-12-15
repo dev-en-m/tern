@@ -2,16 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
-use std::time::Duration;
 
 use collection::{Collection, HttpDetails, RequestFile, load_collection};
 use eframe::egui;
-use engine::{EngineError, Response};
+use engine::{EngineError, Options, Response, Variables};
 
 use crate::response::{self, ResponseView};
 use crate::{editor, tree};
-
-const TIMEOUT: Duration = Duration::from_secs(30);
 
 type SendResult = Result<Response, EngineError>;
 
@@ -26,6 +23,7 @@ pub struct App {
     tab: editor::Tab,
     pending: Option<PathBuf>,
     naming: Option<Naming>,
+    environment: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -51,6 +49,10 @@ impl App {
     pub fn open(&mut self, dir: &Path) {
         match load_collection(dir) {
             Ok(collection) => {
+                self.environment = self
+                    .environment
+                    .take()
+                    .filter(|name| collection.environment(name).is_some());
                 self.collection = Some(collection);
                 self.selected = None;
                 self.edit = None;
@@ -62,10 +64,29 @@ impl App {
         }
     }
 
-    fn start_send(&mut self, http: HttpDetails, base_dir: PathBuf, ctx: egui::Context) {
+    fn variables(&self) -> Variables {
+        match (&self.collection, &self.selected, &self.edit) {
+            (Some(collection), Some(path), Some(edit)) => {
+                let environment = self
+                    .environment
+                    .as_deref()
+                    .and_then(|name| collection.environment(name));
+                collection.variables(path, environment, edit)
+            }
+            _ => Variables::new(),
+        }
+    }
+
+    fn start_send(
+        &mut self,
+        http: HttpDetails,
+        base_dir: PathBuf,
+        options: Options,
+        ctx: egui::Context,
+    ) {
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
-            let _ = sender.send(engine::send(&http, &base_dir, TIMEOUT));
+            let _ = sender.send(engine::send(&http, &base_dir, &options));
             ctx.request_repaint();
         });
         self.in_flight = Some(receiver);
@@ -287,8 +308,12 @@ impl App {
                         name: String::new(),
                     });
                 }
+                if let Some(collection) = &self.collection {
+                    environment_selector(ui, collection, &mut self.environment);
+                }
             });
         });
+        let variables = self.variables();
         let mut tree_click = None;
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
             None => {
@@ -366,10 +391,14 @@ impl App {
                     (send, save)
                 })
                 .inner;
-            if uses_variables(&http) {
+            let missing = engine::missing_variables(&http, &variables);
+            if !missing.is_empty() {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "Variables are not supported in version 1.0. Tern sends {{name}} as plain text.",
+                    format!(
+                        "Missing variables: {}. Tern sends them as {{{{name}}}}.",
+                        missing.join(", ")
+                    ),
                 );
             }
             ui.separator();
@@ -386,7 +415,11 @@ impl App {
                 && let Some(collection) = &self.collection
             {
                 let root = collection.root.clone();
-                self.start_send(http, root, ui.ctx().clone());
+                let options = Options {
+                    variables,
+                    ..Options::default()
+                };
+                self.start_send(http, root, options, ui.ctx().clone());
             }
         });
         self.unsaved_dialog(ui.ctx());
@@ -395,8 +428,17 @@ impl App {
     }
 }
 
-fn uses_variables(http: &HttpDetails) -> bool {
-    serde_json::to_string(http).is_ok_and(|text| text.contains("{{"))
+fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &mut Option<String>) {
+    egui::ComboBox::from_id_salt("environment")
+        .selected_text(selected.as_deref().unwrap_or("No environment"))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(selected, None, "No environment");
+            for environment in &collection.environments {
+                ui.selectable_value(selected, Some(environment.name.clone()), &environment.name);
+            }
+        })
+        .response
+        .accessible_name("Environment");
 }
 
 fn unsupported_kind(file: &RequestFile) -> Option<&str> {
@@ -446,6 +488,7 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use httpmock::prelude::*;
+    use std::time::Duration;
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -958,16 +1001,92 @@ mod tests {
         (dir, app)
     }
 
+    fn pick(harness: &mut Harness<'static, (App, Clicked)>, combo: &str, option: &str) {
+        harness.get_by_label(combo).click();
+        harness.run();
+        harness.get_by_label(option).click();
+        harness.run();
+    }
+
+    fn shop() -> App {
+        let mut app = opened(&fixture("bruno-env"));
+        app.select(fixture("bruno-env/users/get-user.yml"));
+        app
+    }
+
     #[test]
-    fn variables_show_a_warning() {
-        let (_dir, app) = with_file("info:\n  name: r\nhttp:\n  url: \"{{host}}/users\"\n");
-        harness(app).get_by_label_contains("Variables are not supported in version 1.0.");
+    fn environment_selector_lists_environments() {
+        let mut harness = harness(shop());
+        assert_eq!(
+            harness.get_by_label("Environment").value().as_deref(),
+            Some("No environment")
+        );
+        pick(&mut harness, "Environment", "production");
+        assert_eq!(harness.state().0.environment.as_deref(), Some("production"));
+        pick(&mut harness, "Environment", "No environment");
+        assert_eq!(harness.state().0.environment, None);
+    }
+
+    #[test]
+    fn missing_variables_are_named() {
+        let mut harness = harness(shop());
+        harness
+            .get_by_label("Missing variables: limit, region, token. Tern sends them as {{name}}.");
+        pick(&mut harness, "Environment", "production");
+        harness.get_by_label("Missing variables: token. Tern sends them as {{name}}.");
         let (_dir, app) = with_file("info:\n  name: r\nhttp:\n  url: http://x\n");
         assert!(
-            harness(app)
-                .query_by_label_contains("Variables are not supported")
+            self::harness(app)
+                .query_by_label_contains("Missing variables")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn open_keeps_environment_only_when_it_exists() {
+        let mut app = shop();
+        app.environment = Some("local".into());
+        app.open(&fixture("bruno-env"));
+        assert_eq!(app.environment.as_deref(), Some("local"));
+        app.open(&fixture("minimal"));
+        assert_eq!(app.environment, None);
+        assert!(app.variables().is_empty());
+    }
+
+    #[test]
+    fn send_uses_selected_environment() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/v1/users/request-user");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shop");
+        fs::create_dir_all(root.join("environments")).unwrap();
+        for name in [
+            "opencollection.yml",
+            "users/folder.yml",
+            "users/get-user.yml",
+        ] {
+            let target = root.join(name);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(fixture("bruno-env").join(name), target).unwrap();
+        }
+        fs::write(
+            root.join("environments/mock.yml"),
+            format!(
+                "name: mock\nvariables:\n  - name: baseUrl\n    value: {}\n",
+                server.base_url()
+            ),
+        )
+        .unwrap();
+        let mut app = opened(&root);
+        app.select(root.join("users/get-user.yml"));
+        let mut harness = harness(app);
+        pick(&mut harness, "Environment", "mock");
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        mock.assert();
     }
 
     #[test]

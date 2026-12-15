@@ -12,7 +12,7 @@ pub fn show(
     let mut clicked = None;
     for item in items {
         match &item.kind {
-            ItemKind::Folder(children) => {
+            ItemKind::Folder(children, _) => {
                 egui::CollapsingHeader::new(&item.name)
                     .id_salt(&item.path)
                     .default_open(true)

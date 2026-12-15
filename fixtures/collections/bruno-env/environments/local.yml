@@ -1,0 +1,12 @@
+name: local
+color: "#22c55e"
+variables:
+  - name: baseUrl
+    value: http://localhost:3000
+  - name: user
+    value: ada
+  - name: limit
+    value: "10"
+    disabled: true
+  - secret: true
+    name: token

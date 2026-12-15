@@ -5,4 +5,4 @@ info:
 
 http:
   method: GET
-  url: https://httpbin.org/html
+  url: "{{baseUrl}}/html"

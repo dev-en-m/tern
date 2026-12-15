@@ -15,6 +15,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
 - Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
 - Authentication: Basic, Bearer, and API key (in a header or in the query string).
+- Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
+- `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: request, folder, environment, collection. A warning names the variables that have no value.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Unsaved changes show a dot (•). Changing the request asks: save, discard, or cancel.
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
@@ -25,7 +27,9 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
-- Environments and `{{variables}}`. Tern sends `{{name}}` as plain text and shows a warning.
+- Values of secret variables. Bruno keeps them outside the files, so Tern shows them as missing.
+- Editing environments in Tern. Edit the files in Bruno or in a text editor.
+- Runtime, global, process environment (`{{process.env.NAME}}`) and dynamic (`{{$guid}}`) variables.
 - `auth: inherit`, and folder-level and collection-level authentication.
 - OAuth 1, OAuth 2, Digest, NTLM, AWS Signature 4, and WSSE.
 - Scripts, assertions, actions, and tests.
@@ -47,7 +51,7 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 cargo run -p app --release
 ```
 
-To try it, click **Open collection** and select the folder `examples/demo`. It has 15 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
+To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 15 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
 
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
