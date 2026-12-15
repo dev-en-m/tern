@@ -53,8 +53,23 @@ impl RequestTab {
     }
 }
 
+fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("icon.png is a valid PNG");
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    let options = egui::TextureOptions {
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+        ..egui::TextureOptions::LINEAR
+    };
+    ctx.load_texture("logo", image, options)
+}
+
 #[derive(Default)]
 pub struct App {
+    logo: Option<egui::TextureHandle>,
     collection: Option<Collection>,
     error: Option<String>,
     tabs: Vec<RequestTab>,
@@ -458,6 +473,8 @@ impl App {
         });
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
+                let logo = self.logo.get_or_insert_with(|| load_logo(ui.ctx()));
+                ui.add(egui::Image::new((logo.id(), egui::vec2(20.0, 20.0))).alt_text("Tern logo"));
                 clicked.open = ui.button("Open collection").clicked();
                 let mut new = None;
                 if ui.button("New collection").clicked() {
@@ -819,6 +836,13 @@ mod tests {
         harness.get_by_label("Open collection");
         harness.get_by_label("No collection open");
         harness.get_by_label("Select a request");
+    }
+
+    #[test]
+    fn top_bar_shows_logo() {
+        let harness = harness(App::default());
+        let logo = harness.get_by_label("Tern logo");
+        assert!(logo.rect().width() > 0.0);
     }
 
     #[test]

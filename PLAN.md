@@ -799,3 +799,8 @@ Open items after version 1.1:
 
 - Edit environments and secret values in Tern (cut from target 1).
 - Check that Bruno opens files that Tern saves.
+
+### 11.10 After version 1.1
+
+- [ ] The top bar shows the Tern logo (`crates/app/assets/icon.png`) at the left of the toolbar. It has the alt text "Tern logo".
+- [ ] The README has a GIF of the main flow (section 8.1, item 2): select a request, select an environment, send, see formatted JSON.
