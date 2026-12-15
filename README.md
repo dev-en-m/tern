@@ -28,7 +28,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.0
+## Not supported in v1.1
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
@@ -91,7 +91,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 ## Compatibility
 
 - OpenCollection specification version `1.0.0`.
-- Tested with collections in the format of Bruno 3.1 and later, including a public collection from GitHub (21 requests, loaded and saved back with no change).
+- Tested with collections in the format of Bruno 3.1 and later, including two public collections from GitHub. One of them (`fixtures/collections/kumo`, 26 requests, MIT license) has an environment and inherited bearer auth. It loads, sends, and saves back with no change.
 
 ## Known limits
 
