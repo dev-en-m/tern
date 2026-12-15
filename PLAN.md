@@ -631,9 +631,164 @@ Tools for the media: macOS screenshot (`Command + Shift + 5`) and Kap or a simil
 
 ## 10. Ideas for version 2 (do not build now)
 
-- Environments and `{{variables}}`.
-- `auth: inherit` from folder and collection.
+Version 1.1 (section 11) does environments, `{{variables}}` and `auth: inherit`. These ideas stay open:
+
 - Secrets in the macOS keychain (`keyring` crate).
 - Request history.
 - A command-line runner that uses the same `engine` crate.
 - Windows and Linux builds.
+
+---
+
+## 11. Version 1.1
+
+Version 1.1 closes the five largest gaps between Tern and Bruno. Do the targets in the order of section 11.3. Finish, test and merge each target before the next target starts.
+
+### 11.1 Scope changes
+
+| Item | Version 1.0 | Version 1.1 |
+|---|---|---|
+| Environments and `{{variables}}` | Not supported. Sent as plain text. | Supported (target 1). |
+| `auth: inherit` | Not supported. No auth is sent. | Supported for Basic, Bearer and API key (target 2). |
+| Tabs, rename, delete | One request at a time. No rename or delete. | Tabs. Rename and delete in the tree (target 3). |
+| Request `settings` | Kept, not used. | `timeout`, `followRedirects`, `maxRedirects` are used. All four keys can be edited (target 4). |
+| Assertions | Kept, not used. | Common operators are checked. A simple runner (target 5). |
+
+These items stay out of scope: scripts, GraphQL, gRPC, WebSocket, OAuth and the other authentication types, `.bru` files, Windows and Linux, a command-line interface, import and export. Tern loads files with these items and keeps them when it saves.
+
+### 11.2 File format additions
+
+Source: `opencollection-dev/opencollection`, `packages/oc-types/src`, and the YAML code of Bruno (`packages/bruno-filestore/src/formats/yml`).
+
+| Data | Where |
+|---|---|
+| Environment | `<collection>/environments/*.yml`: `name`, `variables`. |
+| Variable | `name`, `value`, `disabled`. A secret variable has `secret: true` and no `value`. |
+| Variable value | A string, a typed value (`{ type, data }`), or a list of variants (`{ title, selected, value }`). |
+| Collection variables and auth | `opencollection.yml`: `request.variables`, `request.auth`. |
+| Folder variables and auth | `folder.yml`: `request.variables`, `request.auth`. |
+| Request variables | Request file: `runtime.variables`. |
+| Assertions | Request file: `runtime.assertions`: `expression`, `operator`, `value`, `disabled`. |
+| Settings | Request file: `settings`: `encodeUrl`, `timeout`, `followRedirects`, `maxRedirects`. Each value can also be `inherit`. |
+
+Example environment file:
+
+```yaml
+name: local
+variables:
+  - name: host
+    value: http://127.0.0.1:8000
+  - secret: true
+    name: token
+```
+
+Example assertions (operators as Bruno writes them):
+
+```yaml
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.user.id
+      operator: isDefined
+```
+
+### 11.3 Schedule
+
+| No | Branch | Target |
+|---|---|---|
+| 0 | `feature/plan-1.1` | This section. |
+| 1 | `feature/environments` | Environments and variables. |
+| 2 | `feature/inherited-auth` | Inherited authentication. |
+| 3 | `feature/tabs` | Tabs, rename and delete. |
+| 4 | `feature/request-settings` | Request settings. |
+| 5 | `feature/assertions-runner` | Assertions and the collection runner. |
+| 6 | `release/1.1.0` | README, demo collection, version 1.1.0. Merge into `main` and `develop`. Tag `v1.1.0`. |
+
+### 11.4 Target 1: environments and variables
+
+Design:
+
+- `collection`: new types `Variable`, `Environment`, `RequestDefaults` (the `request` section of the root file and of `folder.yml`) and `Runtime` (the `runtime` section of a request). Each type has an `other` map.
+- `collection`: `load_collection` also loads `environments/*.yml`. A bad environment file goes to `errors`.
+- `collection`: a folder item keeps its `RequestDefaults`.
+- `collection`: `Collection::variables(path, environment, request)` gives the variables of one request. The order of precedence is the order of Bruno, highest first: request, folder (the nearest folder first), environment, collection. Disabled variables and variables with no value are not used.
+- `engine`: a pure function `interpolate(http, variables)` replaces `{{name}}` in each string of the request (URL, parameters, headers, body, authentication). A value can contain other variables (at most 5 levels). An unknown name stays as `{{name}}`. `send` calls `interpolate`. The data that Tern saves does not change.
+- `engine`: `missing_variables(http, variables)` gives the unknown names.
+- `engine`: `send(http, base_dir, options)`. `Options` holds the variables and the timeout.
+- `app`: an environment selector in the toolbar. "No environment" is a valid selection.
+- `app`: a warning names the missing variables. A secret variable without a value is missing.
+
+Cut: edit environment variables in the application. Tern has no safe place for secret values. Edit the environment files in Bruno or in a text editor.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `environment_round_trip` | An environment file loads and saves with no lost data. |
+| `defaults_round_trip` | `request` in `folder.yml` and `opencollection.yml` keeps unknown fields. |
+| `loads_environments` | The sample collection has the `local` environment. A bad file goes to `errors`. |
+| `variable_precedence` | Request over folder over environment over collection. |
+| `disabled_and_secret_variables` | They are not used. |
+| `typed_and_variant_values` | A typed value gives `data`. A variant list gives the selected variant. |
+| `interpolates_every_field` | URL, parameters, headers, each body type, each auth type. |
+| `nested_variables` | `{{a}}` with the value `{{b}}`. A loop stops. |
+| `missing_variable_stays` | `{{x}}` is sent as `{{x}}` and is in the missing list. |
+| App tests | The selector lists the environments. The warning names the missing variables. A send uses the selected environment. |
+
+### 11.5 Target 2: inherited authentication
+
+Design:
+
+- `collection`: `Collection::auth(path, request_auth)` gives the authentication and its source. For `inherit`, look at the folders above the request, the nearest first. Skip a folder with no auth or with `inherit`. The first other folder gives the auth. If there is none, use the collection auth. This is the rule of Bruno (`resolveInheritedAuth`).
+- `app`: before a send, put the resolved auth into the request copy. Then target 1 replaces the variables in it.
+- `app`: if the inherited type is not Basic, Bearer or API key, show a clear message and do not send.
+- `app`: the Auth tab shows the source, for example "Inherited from folder Auth".
+
+Tests: inherit from the nearest folder, skip folders, use the collection, no auth anywhere, unsupported inherited type, variables in inherited auth (mock server), the label in the Auth tab.
+
+### 11.6 Target 3: tabs and tree actions
+
+Design:
+
+- `app`: a list of tabs. Each tab has its path, its edit copy, its editor tab, its response and its request in progress.
+- `app`: a click in the tree opens the request in a tab, or shows the tab that is open. The "save, discard or cancel" dialog shows when the user closes a tab with unsaved changes.
+- `collection`: `rename_item(path, name)` and `delete_item(path)`. Rename writes `info.name` and moves the file or the folder to the slug of the new name. A folder without `folder.yml` gets one.
+- `app`: each tree item has a menu (secondary click) with "Rename" and "Delete". Delete asks for confirmation first.
+- `app`: after a rename, the open tabs get the new path and name. After a delete, the tabs of the deleted items close.
+
+Tests: open, switch and close tabs; close with each dialog choice; rename and delete of a request and of a folder in `collection` and in the app; tabs follow a rename and a delete; the round trip of a renamed file.
+
+### 11.7 Target 4: request settings
+
+Design:
+
+- `collection`: a `Settings` type with `encodeUrl`, `timeout`, `followRedirects`, `maxRedirects` and an `other` map. A value can be a number or a boolean, or `inherit`. Tern keeps a value that it does not understand.
+- `engine`: `Options` gets `follow_redirects` and `max_redirects`. The defaults are those of Bruno: follow, at most 5 redirects. `timeout` 0 or `inherit` gives the default of 30 seconds.
+- `app`: a "Settings" tab in the request editor.
+- `encodeUrl` is edited and kept, but not used: the URL parser of `reqwest` always encodes.
+
+Tests: settings round trip, timeout from settings (mock server with a delay), no redirect, maximum redirects, the Settings tab.
+
+### 11.8 Target 5: assertions and runner
+
+Design:
+
+- `collection`: an `Assertion` type in `Runtime`, with an `other` map.
+- `engine`: `check(assertions, response, variables)` gives one result for each enabled assertion: passed, failed or not supported, with the real value.
+- Left side: `res.status`, `res.body`, `res.body.<path>` (keys and `[index]`), `res.headers.<name>`.
+- Operators: `eq`, `neq`, `contains`, `gt`, `gte`, `lt`, `lte`, `isDefined`. Other operators give "not supported".
+- Right side: JSON when it parses (`200`, `true`, `"text"`), else a string. Variables are replaced first.
+- `app`: a "Tests" tab in the response panel.
+- `app`: a runner window. It runs the saved requests of a folder or of the collection in `seq` order on a background thread. A table shows name, status, time and assertion results. "Stop" ends the run after the current request.
+
+Tests: each operator, each left side, a missing path, a disabled assertion, the Tests tab, a run of a folder (mock server), stop.
+
+### 11.9 Definition of done (version 1.1)
+
+- [ ] All checks pass. All code except `main` and the native file dialogs has 100% coverage.
+- [ ] A Bruno-format collection with environments and inherited authentication opens, sends correctly and saves back with no lost data (fixture `fixtures/collections/bruno-env`).
+- [ ] The README "Features" and "Not supported" lists are correct for version 1.1.
+- [ ] The demo collection uses an environment and variables.
+- [ ] `release/1.1.0` is merged into `main` and `develop`. Tag `v1.1.0` is on `main`.
