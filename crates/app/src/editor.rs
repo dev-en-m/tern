@@ -1,6 +1,6 @@
 use collection::{
-    Auth, AuthField, Body, BodyField, HttpDetails, KeyValue, MultipartEntry, MultipartKind,
-    MultipartValue, Param, ParamKind, Placement,
+    Auth, AuthField, AuthSource, Body, BodyField, HttpDetails, KeyValue, MultipartEntry,
+    MultipartKind, MultipartValue, Param, ParamKind, Placement,
 };
 use eframe::egui::{self, TextEdit, Ui};
 
@@ -92,6 +92,30 @@ pub fn auth_kind(auth: &Option<AuthField>) -> AuthKind {
         Some(AuthField::Known(Auth::Apikey { .. })) => AuthKind::Apikey,
         Some(AuthField::Keyword(_) | AuthField::Unsupported(_)) => AuthKind::Unsupported,
     }
+}
+
+pub fn auth_name(auth: &AuthField) -> &str {
+    match auth {
+        AuthField::Known(Auth::Basic { .. }) => "Basic",
+        AuthField::Known(Auth::Bearer { .. }) => "Bearer",
+        AuthField::Known(Auth::Apikey { .. }) => "API key",
+        AuthField::Keyword(word) => word,
+        AuthField::Unsupported(value) => value
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("unknown"),
+    }
+}
+
+pub fn inherited_label(auth: Option<&AuthField>, source: &AuthSource) -> String {
+    let from = match source {
+        AuthSource::Folder(name) => format!("folder {name}"),
+        _ => "the collection".to_string(),
+    };
+    format!(
+        "Inherited from {from}: {}.",
+        auth.map_or("no auth", auth_name)
+    )
 }
 
 pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
@@ -309,7 +333,7 @@ fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
     }
 }
 
-fn auth(ui: &mut Ui, auth: &mut Option<AuthField>) {
+fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
     let kind = auth_kind(auth);
     let selected = AUTH_KINDS
         .iter()
@@ -332,7 +356,7 @@ fn auth(ui: &mut Ui, auth: &mut Option<AuthField>) {
             ui.weak("This request sends no auth.");
         }
         Some(AuthField::Keyword(word)) if word == "inherit" => {
-            ui.weak("Inherited auth is not supported in version 1.0. Tern sends no auth.");
+            ui.label(inherited);
         }
         Some(AuthField::Keyword(_) | AuthField::Unsupported(_)) => {
             ui.weak(
@@ -417,7 +441,7 @@ pub fn request_line(ui: &mut Ui, http: &mut HttpDetails) {
     }
 }
 
-pub fn show(ui: &mut Ui, http: &mut HttpDetails, tab: &mut Tab) {
+pub fn show(ui: &mut Ui, http: &mut HttpDetails, tab: &mut Tab, inherited: &str) {
     ui.horizontal(|ui| {
         ui.selectable_value(tab, Tab::Params, "Params");
         ui.selectable_value(tab, Tab::Headers, "Headers");
@@ -429,7 +453,7 @@ pub fn show(ui: &mut Ui, http: &mut HttpDetails, tab: &mut Tab) {
         Tab::Params => params(ui, &mut http.params),
         Tab::Headers => key_values(ui, "headers", &mut http.headers, "Add header"),
         Tab::Body => body(ui, &mut http.body),
-        Tab::Auth => auth(ui, &mut http.auth),
+        Tab::Auth => auth(ui, &mut http.auth, inherited),
     }
 }
 
@@ -447,7 +471,7 @@ mod tests {
         Harness::new_ui_state(
             |ui, (http, tab): &mut State| {
                 ui.horizontal(|ui| request_line(ui, http));
-                show(ui, http, tab);
+                show(ui, http, tab, "Inherited from the collection: no auth.");
             },
             (http, tab),
         )
@@ -675,7 +699,7 @@ mod tests {
     #[test]
     fn auth_inherit_and_unsupported() {
         let mut harness = harness("auth: inherit\n", Tab::Auth);
-        harness.get_by_label_contains("Inherited auth is not supported");
+        harness.get_by_label("Inherited from the collection: no auth.");
         pick(&mut harness, "Auth type", "No auth");
         assert_eq!(http(&harness).auth, None);
         pick(&mut harness, "Auth type", "Inherit");
@@ -685,6 +709,40 @@ mod tests {
         harness.get_by_label_contains("This auth type is not supported.");
         let harness = self::harness("auth: none\n", Tab::Auth);
         assert_eq!(auth_kind(&http(&harness).auth), AuthKind::Unsupported);
+    }
+
+    #[test]
+    fn inherited_labels_name_the_source_and_type() {
+        let folder = AuthSource::Folder("Admin".into());
+        let label = |auth: &str, source| {
+            let auth: Option<AuthField> = serde_saphyr::from_str(auth).unwrap();
+            inherited_label(auth.as_ref(), source)
+        };
+        assert_eq!(
+            label("type: basic", &folder),
+            "Inherited from folder Admin: Basic."
+        );
+        assert_eq!(
+            label("type: bearer", &AuthSource::Collection),
+            "Inherited from the collection: Bearer."
+        );
+        assert_eq!(
+            label("type: apikey", &folder),
+            "Inherited from folder Admin: API key."
+        );
+        assert_eq!(
+            label("type: oauth2", &folder),
+            "Inherited from folder Admin: oauth2."
+        );
+        assert_eq!(
+            label("token: x", &folder),
+            "Inherited from folder Admin: unknown."
+        );
+        assert_eq!(label("none", &folder), "Inherited from folder Admin: none.");
+        assert_eq!(
+            label("~", &AuthSource::Collection),
+            "Inherited from the collection: no auth."
+        );
     }
 
     #[test]

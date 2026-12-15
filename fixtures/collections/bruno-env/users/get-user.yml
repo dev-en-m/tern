@@ -13,9 +13,7 @@ http:
     - name: region
       value: "{{region}}"
       type: query
-  headers:
-    - name: Authorization
-      value: Bearer {{token}}
+  auth: inherit
 
 runtime:
   variables:

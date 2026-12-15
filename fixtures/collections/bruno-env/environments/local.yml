@@ -10,3 +10,5 @@ variables:
     disabled: true
   - secret: true
     name: token
+  - name: adminUser
+    value: root

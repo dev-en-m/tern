@@ -6,6 +6,9 @@ config:
   proxy:
     inherit: true
 request:
+  auth:
+    type: bearer
+    token: "{{token}}"
   headers:
     - name: X-Client
       value: tern

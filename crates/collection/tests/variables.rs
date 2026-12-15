@@ -32,10 +32,28 @@ fn environment_round_trip() {
 }
 
 #[test]
-fn defaults_round_trip() {
-    round_trip::<InfoFile>(&fixture("bruno-env/opencollection.yml"));
-    round_trip::<InfoFile>(&fixture("bruno-env/users/folder.yml"));
-    round_trip::<RequestFile>(&fixture("bruno-env/users/get-user.yml"));
+fn every_fixture_file_round_trips() {
+    fn walk(dir: &Path, count: &mut usize) {
+        for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() {
+                walk(&path, count);
+                continue;
+            }
+            match name {
+                "broken.yml" => continue,
+                "folder.yml" | "opencollection.yml" => round_trip::<InfoFile>(&path),
+                _ if path.parent().unwrap().ends_with("environments") => {
+                    round_trip::<Environment>(&path)
+                }
+                _ => round_trip::<RequestFile>(&path),
+            }
+            *count += 1;
+        }
+    }
+    let mut count = 0;
+    walk(&fixture("bruno-env"), &mut count);
+    assert_eq!(count, 10);
 }
 
 #[test]

@@ -193,6 +193,19 @@ pub enum AuthField {
     Unsupported(Value),
 }
 
+impl AuthField {
+    pub fn is_inherit(&self) -> bool {
+        matches!(self, AuthField::Keyword(word) if word == "inherit")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthSource {
+    Request,
+    Folder(String),
+    Collection,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Auth {
@@ -281,6 +294,29 @@ impl Collection {
             items = children;
         }
         folders
+    }
+
+    pub fn auth(
+        &self,
+        path: &Path,
+        request: Option<&AuthField>,
+    ) -> (Option<AuthField>, AuthSource) {
+        if !request.is_some_and(AuthField::is_inherit) {
+            return (request.cloned(), AuthSource::Request);
+        }
+        let concrete = |d: &RequestDefaults| d.auth.clone().filter(|a| !a.is_inherit());
+        self.folders(path)
+            .into_iter()
+            .rev()
+            .find_map(|(name, defaults)| {
+                concrete(defaults).map(|auth| (Some(auth), AuthSource::Folder(name.to_string())))
+            })
+            .unwrap_or_else(|| {
+                (
+                    self.root_file.request.as_ref().and_then(concrete),
+                    AuthSource::Collection,
+                )
+            })
     }
 
     pub fn variables(
