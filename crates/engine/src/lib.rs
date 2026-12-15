@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,6 +11,77 @@ use reqwest::Url;
 use reqwest::blocking::multipart::{Form, Part};
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::CONTENT_TYPE;
+
+pub type Variables = BTreeMap<String, String>;
+
+const NESTING: usize = 5;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub variables: Variables,
+    pub timeout: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            variables: Variables::new(),
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+fn replace(text: &str, variables: &Variables, depth: usize) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(length) = rest[start + 2..].find("}}") else {
+            break;
+        };
+        let end = start + length + 4;
+        out.push_str(&rest[..start]);
+        match variables.get(rest[start + 2..end - 2].trim()) {
+            Some(value) if depth > 0 => out.push_str(&replace(value, variables, depth - 1)),
+            _ => out.push_str(&rest[start..end]),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn each_string(value: &mut serde_json::Value, f: &mut impl FnMut(&mut String)) {
+    match value {
+        serde_json::Value::String(text) => f(text),
+        serde_json::Value::Array(list) => list.iter_mut().for_each(|v| each_string(v, f)),
+        serde_json::Value::Object(map) => map.values_mut().for_each(|v| each_string(v, f)),
+        _ => {}
+    }
+}
+
+pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
+    let mut value = serde_json::to_value(http).expect("request is valid JSON");
+    each_string(&mut value, &mut |text| {
+        *text = replace(text, variables, NESTING);
+    });
+    serde_json::from_value(value).expect("interpolation keeps the shape")
+}
+
+pub fn missing_variables(http: &HttpDetails, variables: &Variables) -> Vec<String> {
+    let mut value =
+        serde_json::to_value(interpolate(http, variables)).expect("request is valid JSON");
+    let mut missing = BTreeSet::new();
+    each_string(&mut value, &mut |text| {
+        let mut rest = text.as_str();
+        while let Some(start) = rest.find("{{")
+            && let Some(length) = rest[start + 2..].find("}}")
+        {
+            missing.insert(rest[start + 2..start + 2 + length].trim().to_string());
+            rest = &rest[start + length + 4..];
+        }
+    });
+    missing.into_iter().collect()
+}
 
 #[derive(Debug, Clone)]
 pub struct Response {
@@ -212,8 +284,9 @@ fn build_url(http: &HttpDetails) -> Result<Url, EngineError> {
 pub fn send(
     http: &HttpDetails,
     base_dir: &Path,
-    timeout: Duration,
+    options: &Options,
 ) -> Result<Response, EngineError> {
+    let http = &interpolate(http, &options.variables);
     let url = build_url(http)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
@@ -225,7 +298,7 @@ pub fn send(
         .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
 
     let result = Client::builder()
-        .timeout(timeout)
+        .timeout(options.timeout)
         .build()
         .and_then(|client| {
             let request = with_headers_and_auth(client.request(method, url), http);

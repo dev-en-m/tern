@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use collection::HttpDetails;
-use engine::{CookieRow, EngineError, Response, send};
+use engine::{CookieRow, EngineError, Options, Response, send};
 use httpmock::prelude::*;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -11,8 +11,15 @@ fn details(yaml: &str) -> HttpDetails {
     serde_saphyr::from_str(yaml).unwrap()
 }
 
+fn timeout(timeout: Duration) -> Options {
+    Options {
+        timeout,
+        ..Options::default()
+    }
+}
+
 fn send_yaml(yaml: &str) -> Result<Response, EngineError> {
-    send(&details(yaml), Path::new("."), TIMEOUT)
+    send(&details(yaml), Path::new("."), &timeout(TIMEOUT))
 }
 
 #[test]
@@ -245,7 +252,12 @@ fn timeout_is_a_clear_error() {
         then.status(200).delay(Duration::from_millis(500));
     });
     let request = details(&format!("url: {}\n", server.base_url()));
-    let err = send(&request, Path::new("."), Duration::from_millis(100)).unwrap_err();
+    let err = send(
+        &request,
+        Path::new("."),
+        &timeout(Duration::from_millis(100)),
+    )
+    .unwrap_err();
     assert!(matches!(err, EngineError::Timeout), "{err:?}");
 }
 
