@@ -19,7 +19,7 @@ fn names(items: &[Item]) -> Vec<&str> {
 
 fn children<'a>(items: &'a [Item], name: &str) -> &'a [Item] {
     match &items.iter().find(|i| i.name == name).unwrap().kind {
-        ItemKind::Folder(children) => children,
+        ItemKind::Folder(children, _) => children,
         ItemKind::Request(_) => panic!("{name} is a request"),
     }
 }
@@ -58,7 +58,7 @@ fn folder_without_folder_yml_uses_folder_name() {
             file.http.as_ref().unwrap().url.as_deref(),
             Some("https://api.example.com/users/1")
         ),
-        ItemKind::Folder(_) => panic!("get-user is a folder"),
+        ItemKind::Folder(..) => panic!("get-user is a folder"),
     }
 }
 
@@ -137,7 +137,7 @@ fn every_request_round_trips() {
     fn walk(items: &[Item], count: &mut usize) {
         for item in items {
             match &item.kind {
-                ItemKind::Folder(children) => walk(children, count),
+                ItemKind::Folder(children, _) => walk(children, count),
                 ItemKind::Request(file) => {
                     let text = fs::read_to_string(&item.path).unwrap();
                     let original: serde_json::Value = serde_saphyr::from_str(&text).unwrap();

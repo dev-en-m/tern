@@ -1,0 +1,15 @@
+name: production
+variables:
+  - name: baseUrl
+    value: https://api.example.com
+  - name: limit
+    value:
+      type: number
+      data: "50"
+  - name: region
+    value:
+      - title: Europe
+        value: eu
+      - title: United States
+        selected: true
+        value: us

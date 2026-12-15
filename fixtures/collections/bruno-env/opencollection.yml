@@ -1,0 +1,27 @@
+opencollection: 1.0.0
+
+info:
+  name: Shop API
+config:
+  proxy:
+    inherit: true
+request:
+  headers:
+    - name: X-Client
+      value: tern
+  variables:
+    - name: baseUrl
+      value: https://collection.example.com
+    - name: apiVersion
+      value: v1
+    - name: user
+      value: collection-user
+  scripts:
+    - type: before-request
+      code: "bru.setVar('x', 1);"
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

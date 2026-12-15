@@ -1,19 +1,26 @@
 use std::fs;
 use std::path::PathBuf;
 
-use collection::{Item, ItemKind, load_collection};
+use collection::{Collection, Item, ItemKind, load_collection};
 
-fn walk(items: &[Item], requests: &mut Vec<PathBuf>) {
+fn walk(collection: &Collection, items: &[Item], requests: &mut Vec<PathBuf>) {
     for item in items {
         match &item.kind {
-            ItemKind::Folder(children) => walk(children, requests),
+            ItemKind::Folder(children, _) => walk(collection, children, requests),
             ItemKind::Request(file) => {
                 let text = fs::read_to_string(&item.path).unwrap();
-                assert!(
-                    !text.contains("{{"),
-                    "{} uses variables",
-                    item.path.display()
-                );
+                for environment in &collection.environments {
+                    let variables = collection.variables(&item.path, Some(environment), file);
+                    for used in text.split("{{").skip(1) {
+                        let name = used.split("}}").next().unwrap();
+                        assert!(
+                            variables.contains_key(name),
+                            "{name} in {} has no value in {}",
+                            item.path.display(),
+                            environment.name
+                        );
+                    }
+                }
                 let original: serde_json::Value = serde_saphyr::from_str(&text).unwrap();
                 let saved: serde_json::Value =
                     serde_saphyr::from_str(&serde_saphyr::to_string(file.as_ref()).unwrap())
@@ -33,7 +40,13 @@ fn demo_example_loads_cleanly() {
     assert_eq!(collection.name(), "Tern Demo");
     let folders: Vec<_> = collection.items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(folders, ["Basics", "Bodies", "Auth", "Responses"]);
+    let environments: Vec<_> = collection
+        .environments
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(environments, ["httpbin", "local"]);
     let mut requests = Vec::new();
-    walk(&collection.items, &mut requests);
+    walk(&collection, &collection.items, &mut requests);
     assert_eq!(requests.len(), 15);
 }

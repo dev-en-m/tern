@@ -13,6 +13,68 @@ pub struct RequestFile {
     pub info: Option<RequestInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Runtime {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RequestDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Variable {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+fn value_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Array(variants) => variants
+            .iter()
+            .find(|v| v.get("selected") == Some(&Value::Bool(true)))
+            .or(variants.first())
+            .and_then(|v| v.get("value"))
+            .and_then(value_text),
+        Value::Object(typed) => typed.get("data").and_then(value_text),
+        other => Some(other.to_string()),
+    }
+}
+
+impl Variable {
+    pub fn text(&self) -> Option<String> {
+        self.value.as_ref().and_then(value_text)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Environment {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
     #[serde(flatten)]
     pub other: Other,
 }
@@ -180,6 +242,8 @@ pub enum LoadError {
 pub struct InfoFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<RequestInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<RequestDefaults>,
     #[serde(flatten)]
     pub other: Other,
 }
@@ -189,6 +253,7 @@ pub struct Collection {
     pub root: PathBuf,
     pub root_file: InfoFile,
     pub items: Vec<Item>,
+    pub environments: Vec<Environment>,
     pub errors: Vec<LoadError>,
 }
 
@@ -197,12 +262,62 @@ impl Collection {
         name_of(self.root_file.info.as_ref(), &self.root)
     }
 
+    pub fn environment(&self, name: &str) -> Option<&Environment> {
+        self.environments.iter().find(|e| e.name == name)
+    }
+
+    pub fn folders(&self, path: &Path) -> Vec<(&str, &RequestDefaults)> {
+        let mut folders = Vec::new();
+        let mut items = self.items.as_slice();
+        while let Some((name, children, defaults)) =
+            items.iter().find_map(|item| match &item.kind {
+                ItemKind::Folder(children, defaults) if path.starts_with(&item.path) => {
+                    Some((item.name.as_str(), children, defaults))
+                }
+                _ => None,
+            })
+        {
+            folders.push((name, defaults));
+            items = children;
+        }
+        folders
+    }
+
+    pub fn variables(
+        &self,
+        path: &Path,
+        environment: Option<&Environment>,
+        request: &RequestFile,
+    ) -> BTreeMap<String, String> {
+        let mut variables = BTreeMap::new();
+        let mut add = |list: &[Variable]| {
+            for v in list.iter().filter(|v| v.disabled != Some(true)) {
+                if let (Some(name), Some(text)) = (&v.name, v.text()) {
+                    variables.insert(name.clone(), text);
+                }
+            }
+        };
+        if let Some(defaults) = &self.root_file.request {
+            add(&defaults.variables);
+        }
+        if let Some(environment) = environment {
+            add(&environment.variables);
+        }
+        for (_, defaults) in self.folders(path) {
+            add(&defaults.variables);
+        }
+        if let Some(runtime) = &request.runtime {
+            add(&runtime.variables);
+        }
+        variables
+    }
+
     pub fn find(&self, path: &Path) -> Option<&RequestFile> {
         fn walk<'a>(items: &'a [Item], path: &Path) -> Option<&'a RequestFile> {
             items.iter().find_map(|item| match &item.kind {
                 ItemKind::Request(file) if item.path == path => Some(file.as_ref()),
                 ItemKind::Request(_) => None,
-                ItemKind::Folder(children) => walk(children, path),
+                ItemKind::Folder(children, _) => walk(children, path),
             })
         }
         walk(&self.items, path)
@@ -213,7 +328,7 @@ impl Collection {
             items.iter_mut().find_map(|item| match &mut item.kind {
                 ItemKind::Request(file) if item.path == path => Some(file.as_mut()),
                 ItemKind::Request(_) => None,
-                ItemKind::Folder(children) => walk(children, path),
+                ItemKind::Folder(children, _) => walk(children, path),
             })
         }
         walk(&mut self.items, path)
@@ -256,7 +371,7 @@ pub struct Item {
 
 #[derive(Debug)]
 pub enum ItemKind {
-    Folder(Vec<Item>),
+    Folder(Vec<Item>, RequestDefaults),
     Request(Box<RequestFile>),
 }
 
@@ -295,12 +410,28 @@ pub fn load_collection(root: &Path) -> Result<Collection, LoadError> {
     }
     let mut errors = Vec::new();
     let items = load_dir(root, &skip, &mut errors);
+    let environments = load_environments(&root.join("environments"), &mut errors);
     Ok(Collection {
         root: path,
         root_file,
         items,
+        environments,
         errors,
     })
+}
+
+fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut environments: Vec<Environment> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "yml"))
+        .filter_map(|p| load_yaml(&p).map_err(|e| errors.push(e)).ok())
+        .collect();
+    environments.sort_by(|a, b| a.name.cmp(&b.name));
+    environments
 }
 
 fn name_of(info: Option<&RequestInfo>, path: &Path) -> String {
@@ -331,14 +462,14 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
         }
         if path.is_dir() {
             let folder_yml = path.join("folder.yml");
-            let info = if folder_yml.exists() {
+            let file = if folder_yml.exists() {
                 load_yaml::<InfoFile>(&folder_yml)
                     .map_err(|e| errors.push(e))
                     .ok()
-                    .and_then(|f| f.info)
             } else {
                 None
             };
+            let (info, defaults) = file.map_or((None, None), |f| (f.info, f.request));
             let children = load_dir(&path, skip, errors);
             items.push(Item {
                 name: info
@@ -347,7 +478,7 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
                     .unwrap_or_else(|| file_name.into_owned()),
                 seq: info.and_then(|i| i.seq),
                 path,
-                kind: ItemKind::Folder(children),
+                kind: ItemKind::Folder(children, defaults.unwrap_or_default()),
             });
         } else if path.extension().is_some_and(|e| e == "yml")
             && file_name != "folder.yml"
