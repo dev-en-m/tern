@@ -15,8 +15,50 @@ pub struct RequestFile {
     pub http: Option<HttpDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Settings>,
     #[serde(flatten)]
     pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(rename = "encodeUrl", default, skip_serializing_if = "Option::is_none")]
+    pub encode_url: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Value>,
+    #[serde(
+        rename = "followRedirects",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub follow_redirects: Option<Value>,
+    #[serde(
+        rename = "maxRedirects",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_redirects: Option<Value>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Settings {
+    pub fn encode_url(&self) -> Option<bool> {
+        self.encode_url.as_ref()?.as_bool()
+    }
+
+    pub fn timeout_ms(&self) -> Option<u64> {
+        self.timeout.as_ref()?.as_u64().filter(|ms| *ms > 0)
+    }
+
+    pub fn follow_redirects(&self) -> Option<bool> {
+        self.follow_redirects.as_ref()?.as_bool()
+    }
+
+    pub fn max_redirects(&self) -> Option<u64> {
+        self.max_redirects.as_ref()?.as_u64()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

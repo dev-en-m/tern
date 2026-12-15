@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use collection::{
     Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind, MultipartValue,
-    ParamKind, Placement,
+    ParamKind, Placement, Settings,
 };
 use reqwest::Url;
 use reqwest::blocking::multipart::{Form, Part};
@@ -20,6 +20,8 @@ const NESTING: usize = 5;
 pub struct Options {
     pub variables: Variables,
     pub timeout: Duration,
+    pub follow_redirects: bool,
+    pub max_redirects: usize,
 }
 
 impl Default for Options {
@@ -27,6 +29,35 @@ impl Default for Options {
         Self {
             variables: Variables::new(),
             timeout: Duration::from_secs(30),
+            follow_redirects: true,
+            max_redirects: 5,
+        }
+    }
+}
+
+impl Options {
+    pub fn new(variables: Variables, settings: Option<&Settings>) -> Self {
+        let default = Self::default();
+        let settings = settings.cloned().unwrap_or_default();
+        Self {
+            variables,
+            timeout: settings
+                .timeout_ms()
+                .map_or(default.timeout, Duration::from_millis),
+            follow_redirects: settings
+                .follow_redirects()
+                .unwrap_or(default.follow_redirects),
+            max_redirects: settings
+                .max_redirects()
+                .map_or(default.max_redirects, |n| n as usize),
+        }
+    }
+
+    fn redirect_policy(&self) -> reqwest::redirect::Policy {
+        if self.follow_redirects && self.max_redirects > 0 {
+            reqwest::redirect::Policy::limited(self.max_redirects)
+        } else {
+            reqwest::redirect::Policy::none()
         }
     }
 }
@@ -299,6 +330,7 @@ pub fn send(
 
     let result = Client::builder()
         .timeout(options.timeout)
+        .redirect(options.redirect_policy())
         .build()
         .and_then(|client| {
             let request = with_headers_and_auth(client.request(method, url), http);
