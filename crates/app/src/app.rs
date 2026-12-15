@@ -540,9 +540,11 @@ impl App {
         if let Some(tab) = self.tabs.get_mut(self.active)
             && (tab.response.is_some() || tab.in_flight.is_some())
         {
+            let height = ui.available_height();
             egui::Panel::bottom("response")
                 .resizable(true)
-                .default_size(320.0)
+                .default_size(height * 0.4)
+                .min_size(120.0)
                 .show(ui, |ui| {
                     if let Some(view) = &mut tab.response {
                         clicked.save_response = response::show(ui, view);

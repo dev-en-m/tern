@@ -149,12 +149,42 @@ fn enabled_checkbox(ui: &mut Ui, disabled: &mut Option<bool>) {
     }
 }
 
-fn text_option(ui: &mut Ui, value: &mut Option<String>, hint: &str, password: bool) {
+/// Space in a row that the text fields cannot use: the checkbox, the buttons, and the gaps.
+const ROW_RESERVE: f32 = 130.0;
+
+/// The narrowest a text field in a row may become.
+const MIN_FIELD_WIDTH: f32 = 80.0;
+
+/// The part of a row, from 0 to 1, that the name field uses. The value field uses the rest.
+const NAME_SHARE: f32 = 0.3;
+
+/// Returns the widths of the name field and the value field for a row.
+///
+/// `reserved` is the width of the other widgets in the row. The two fields share
+/// the remaining width of `ui`, and neither field is narrower than `MIN_FIELD_WIDTH`.
+fn field_widths(ui: &Ui, reserved: f32) -> (f32, f32) {
+    let free = (ui.available_width() - reserved - ROW_RESERVE).max(2.0 * MIN_FIELD_WIDTH);
+    let name = (free * NAME_SHARE).max(MIN_FIELD_WIDTH);
+    (name, free - name)
+}
+
+/// Adds a text field that is exactly `width` wide.
+///
+/// A grid cell caps `TextEdit::desired_width` at the width of the previous frame,
+/// so the field would stay narrow. A sized layout has no such cap.
+fn add_field(ui: &mut Ui, width: f32, edit: TextEdit) -> egui::Response {
+    ui.add_sized([width, ui.spacing().interact_size.y], edit)
+}
+
+/// Shows a single-line text field for an optional string.
+///
+/// The field writes `Some` only after the user edits it. Until then, `value` keeps its old state.
+fn text_option(ui: &mut Ui, value: &mut Option<String>, hint: &str, password: bool, width: f32) {
     let mut text = value.clone().unwrap_or_default();
     let edit = TextEdit::singleline(&mut text)
         .hint_text(hint)
         .password(password);
-    if ui.add(edit).accessible_name(hint).changed() {
+    if add_field(ui, width, edit).accessible_name(hint).changed() {
         *value = Some(text);
     }
 }
@@ -185,7 +215,9 @@ fn rows<T>(
     }
 }
 
+/// Shows an editable list of name and value pairs, such as headers.
 fn key_values(ui: &mut Ui, id: &str, entries: &mut Vec<KeyValue>, add_label: &str) {
+    let (name_width, value_width) = field_widths(ui, 0.0);
     rows(
         ui,
         id,
@@ -199,15 +231,25 @@ fn key_values(ui: &mut Ui, id: &str, entries: &mut Vec<KeyValue>, add_label: &st
         },
         |ui, _, entry| {
             enabled_checkbox(ui, &mut entry.disabled);
-            ui.add(TextEdit::singleline(&mut entry.name).hint_text("Name"))
-                .accessible_name("Name");
-            ui.add(TextEdit::singleline(&mut entry.value).hint_text("Value"))
-                .accessible_name("Value");
+            add_field(
+                ui,
+                name_width,
+                TextEdit::singleline(&mut entry.name).hint_text("Name"),
+            )
+            .accessible_name("Name");
+            add_field(
+                ui,
+                value_width,
+                TextEdit::singleline(&mut entry.value).hint_text("Value"),
+            )
+            .accessible_name("Value");
         },
     );
 }
 
+/// Shows the query and path parameters of a request.
 fn params(ui: &mut Ui, params: &mut Vec<Param>) {
+    let (name_width, value_width) = field_widths(ui, 70.0);
     rows(
         ui,
         "params",
@@ -222,10 +264,18 @@ fn params(ui: &mut Ui, params: &mut Vec<Param>) {
         },
         |ui, i, param| {
             enabled_checkbox(ui, &mut param.disabled);
-            ui.add(TextEdit::singleline(&mut param.name).hint_text("Name"))
-                .accessible_name("Name");
-            ui.add(TextEdit::singleline(&mut param.value).hint_text("Value"))
-                .accessible_name("Value");
+            add_field(
+                ui,
+                name_width,
+                TextEdit::singleline(&mut param.name).hint_text("Name"),
+            )
+            .accessible_name("Name");
+            add_field(
+                ui,
+                value_width,
+                TextEdit::singleline(&mut param.value).hint_text("Value"),
+            )
+            .accessible_name("Value");
             let label = match param.kind {
                 ParamKind::Query => "query",
                 ParamKind::Path => "path",
@@ -242,7 +292,12 @@ fn params(ui: &mut Ui, params: &mut Vec<Param>) {
     );
 }
 
+/// The width of the content type field in a multipart row.
+const MULTIPART_TYPE_WIDTH: f32 = 120.0;
+
+/// Shows the fields of a multipart form body.
 fn multipart(ui: &mut Ui, entries: &mut Vec<MultipartEntry>) {
+    let (name_width, value_width) = field_widths(ui, 70.0 + MULTIPART_TYPE_WIDTH);
     rows(
         ui,
         "multipart",
@@ -258,8 +313,12 @@ fn multipart(ui: &mut Ui, entries: &mut Vec<MultipartEntry>) {
         },
         |ui, i, entry| {
             enabled_checkbox(ui, &mut entry.disabled);
-            ui.add(TextEdit::singleline(&mut entry.name).hint_text("Name"))
-                .accessible_name("Name");
+            add_field(
+                ui,
+                name_width,
+                TextEdit::singleline(&mut entry.name).hint_text("Name"),
+            )
+            .accessible_name("Name");
             let label = match entry.kind {
                 MultipartKind::Text => "text",
                 MultipartKind::File => "file",
@@ -278,14 +337,20 @@ fn multipart(ui: &mut Ui, entries: &mut Vec<MultipartEntry>) {
                         MultipartKind::Text => "Value",
                         MultipartKind::File => "File path",
                     };
-                    ui.add(TextEdit::singleline(value).hint_text(hint))
+                    add_field(ui, value_width, TextEdit::singleline(value).hint_text(hint))
                         .accessible_name(hint);
                 }
                 MultipartValue::Many(values) => {
                     ui.label(format!("{} files", values.len()));
                 }
             }
-            text_option(ui, &mut entry.content_type, "Content type", false);
+            text_option(
+                ui,
+                &mut entry.content_type,
+                "Content type",
+                false,
+                MULTIPART_TYPE_WIDTH,
+            );
         },
     );
 }
@@ -335,6 +400,10 @@ fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
     }
 }
 
+/// The width of the label column next to an auth field.
+const AUTH_LABEL_WIDTH: f32 = 100.0;
+
+/// Shows the auth type picker and the fields of the chosen type.
 fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
     let kind = auth_kind(auth);
     let selected = AUTH_KINDS
@@ -366,18 +435,19 @@ fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
             );
         }
         Some(AuthField::Known(known)) => {
+            let width = (ui.available_width() - AUTH_LABEL_WIDTH).max(2.0 * MIN_FIELD_WIDTH);
             egui::Grid::new("auth-fields").show(ui, |ui| match known {
                 Auth::Basic { username, password } => {
                     ui.label("Username");
-                    text_option(ui, username, "Username", false);
+                    text_option(ui, username, "Username", false, width);
                     ui.end_row();
                     ui.label("Password");
-                    text_option(ui, password, "Password", true);
+                    text_option(ui, password, "Password", true, width);
                     ui.end_row();
                 }
                 Auth::Bearer { token } => {
                     ui.label("Token");
-                    text_option(ui, token, "Token", false);
+                    text_option(ui, token, "Token", false, width);
                     ui.end_row();
                 }
                 Auth::Apikey {
@@ -386,10 +456,10 @@ fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
                     placement,
                 } => {
                     ui.label("Key");
-                    text_option(ui, key, "Key", false);
+                    text_option(ui, key, "Key", false, width);
                     ui.end_row();
                     ui.label("Value");
-                    text_option(ui, value, "Value", false);
+                    text_option(ui, value, "Value", false, width);
                     ui.end_row();
                     ui.label("Add to");
                     let current = placement.unwrap_or(Placement::Header);
@@ -641,6 +711,41 @@ mod tests {
             (header.name.as_str(), header.value.as_str()),
             ("Accept", "text/html")
         );
+    }
+
+    fn used_width(tab: Tab, steps: &[&str]) -> f32 {
+        let mut harness = Harness::new_ui_state(
+            |ui, (http, tab, settings, width): &mut (HttpDetails, Tab, Option<Settings>, f32)| {
+                show(ui, http, settings, tab, "");
+                *width = ui.min_rect().width();
+            },
+            (HttpDetails::default(), tab, None, 0.0),
+        );
+        for step in steps {
+            harness.get_by_label(step).click();
+            harness.run();
+        }
+        harness.state().3
+    }
+
+    #[test]
+    fn header_fields_fill_the_width() {
+        assert!(used_width(Tab::Headers, &["Add header"]) > 600.0);
+    }
+
+    #[test]
+    fn param_fields_fill_the_width() {
+        assert!(used_width(Tab::Params, &["Add param"]) > 600.0);
+    }
+
+    #[test]
+    fn multipart_fields_fill_the_width() {
+        assert!(used_width(Tab::Body, &["Body type", "Multipart form", "Add field"]) > 600.0);
+    }
+
+    #[test]
+    fn auth_fields_fill_the_width() {
+        assert!(used_width(Tab::Auth, &["Auth type", "Bearer"]) > 600.0);
     }
 
     #[test]
