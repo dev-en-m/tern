@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: https://httpbin.org/post
+  url: "{{baseUrl}}/post"
   body:
     type: xml
     data: |-

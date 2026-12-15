@@ -1,0 +1,6 @@
+name: httpbin
+variables:
+  - name: baseUrl
+    value: https://httpbin.org
+  - name: userId
+    value: "42"
