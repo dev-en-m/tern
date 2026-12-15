@@ -572,16 +572,23 @@ impl App {
                 );
             }
             ui.separator();
+            let mut settings = tab.edit.settings.clone();
             egui::ScrollArea::vertical().show(ui, |ui| {
-                editor::show(ui, &mut http, &mut tab.editor_tab, &inherited);
+                editor::show(
+                    ui,
+                    &mut http,
+                    &mut settings,
+                    &mut tab.editor_tab,
+                    &inherited,
+                );
             });
+            if settings != tab.edit.settings {
+                tab.edit.settings = settings;
+            }
             if send_clicked || (send_key && !busy) {
                 let mut sent = http.clone();
                 sent.auth = resolve(&http).0;
-                let options = Options {
-                    variables,
-                    ..Options::default()
-                };
+                let options = Options::new(variables, tab.edit.settings.as_ref());
                 tab.in_flight = Some(spawn_send(
                     sent,
                     collection.root.clone(),
@@ -1429,6 +1436,33 @@ mod tests {
         app.select(PathBuf::from("/missing.yml"));
         assert_eq!(app.tabs.len(), 1);
         harness(app).get_by_label("Tab: r");
+    }
+
+    #[test]
+    fn send_uses_request_settings_and_settings_can_be_edited() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200).delay(Duration::from_millis(500));
+        });
+        let (dir, mut app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: {}\nsettings:\n  timeout: 50\n  httpVersion: http2\n",
+            server.base_url()
+        ));
+        app.tabs[0].editor_tab = editor::Tab::Settings;
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label("The request timed out.");
+        harness.get_by_label("Follow redirects").click();
+        harness.run();
+        harness.get_by_label("Tab: r •");
+        harness.get_by_label("Save").click();
+        harness.run();
+        let saved = collection::load_request(&dir.path().join("r.yml")).unwrap();
+        let settings = saved.settings.unwrap();
+        assert_eq!(settings.follow_redirects(), Some(false));
+        assert_eq!(settings.timeout_ms(), Some(50));
+        assert_eq!(settings.other["httpVersion"], "http2");
     }
 
     #[test]

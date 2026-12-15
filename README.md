@@ -18,6 +18,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
 - `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: request, folder, environment, collection. A warning names the variables that have no value.
+- Request settings in a Settings tab: timeout, follow redirects, and maximum number of redirects. Tern uses them when it sends. "Encode URL" is kept in the file, but Tern always encodes the URL.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
@@ -93,6 +94,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 
 - YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
 - In the URL, the query string is replaced by the query parameters when the request has any.
+- Folder and collection settings are not used. A request setting with the value `inherit` gives the default (30 seconds, follow up to 5 redirects).
 
 ## Contributing
 
