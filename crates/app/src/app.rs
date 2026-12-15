@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use collection::{AuthField, AuthSource, Collection, HttpDetails, RequestFile, load_collection};
+use collection::{
+    Assertion, AuthField, AuthSource, Collection, HttpDetails, RequestFile, load_collection,
+};
 use eframe::egui;
 use engine::{EngineError, Options, Response, Variables};
 
@@ -11,14 +13,12 @@ use crate::editor;
 use crate::response::{self, ResponseView};
 use crate::tree::{self, Action};
 
-type SendResult = Result<Response, EngineError>;
-
 pub struct RequestTab {
     path: PathBuf,
     edit: RequestFile,
     editor_tab: editor::Tab,
     response: Option<ResponseView>,
-    in_flight: Option<Receiver<SendResult>>,
+    in_flight: Option<Receiver<ResponseView>>,
 }
 
 impl RequestTab {
@@ -40,14 +40,14 @@ impl RequestTab {
         let Some(receiver) = &self.in_flight else {
             return;
         };
-        let result = match receiver.try_recv() {
-            Ok(result) => result,
+        self.response = Some(match receiver.try_recv() {
+            Ok(view) => view,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                Err(EngineError::Request("The request stopped.".into()))
-            }
-        };
-        self.response = Some(ResponseView::new(result));
+            Err(TryRecvError::Disconnected) => ResponseView::new(
+                Vec::new(),
+                Err(EngineError::Request("The request stopped.".into())),
+            ),
+        });
         self.in_flight = None;
     }
 }
@@ -589,10 +589,17 @@ impl App {
                 let mut sent = http.clone();
                 sent.auth = resolve(&http).0;
                 let options = Options::new(variables, tab.edit.settings.as_ref());
+                let assertions = tab
+                    .edit
+                    .runtime
+                    .as_ref()
+                    .map(|r| r.assertions.clone())
+                    .unwrap_or_default();
                 tab.in_flight = Some(spawn_send(
                     sent,
                     collection.root.clone(),
                     options,
+                    assertions,
                     ui.ctx().clone(),
                 ));
                 tab.response = None;
@@ -615,11 +622,17 @@ fn spawn_send(
     http: HttpDetails,
     base_dir: PathBuf,
     options: Options,
+    assertions: Vec<Assertion>,
     ctx: egui::Context,
-) -> Receiver<SendResult> {
+) -> Receiver<ResponseView> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(engine::send(&http, &base_dir, &options));
+        let result = engine::send(&http, &base_dir, &options);
+        let tests = match &result {
+            Ok(response) => engine::check(&assertions, response, &options.variables),
+            Err(_) => Vec::new(),
+        };
+        let _ = sender.send(ResponseView::new(tests, result));
         ctx.request_repaint();
     });
     receiver
@@ -930,7 +943,7 @@ mod tests {
     fn each_tab_keeps_its_own_response() {
         let mut app = opened(&fixture("sample"));
         app.select(fixture("sample").join("root.yml"));
-        app.tabs[0].response = Some(ResponseView::new(Err(EngineError::Timeout)));
+        app.tabs[0].response = Some(ResponseView::new(Vec::new(), Err(EngineError::Timeout)));
         let mut harness = harness(app);
         harness.get_by_label("The request timed out.");
         harness.get_by_label("health").click();
@@ -1463,6 +1476,25 @@ mod tests {
         assert_eq!(settings.follow_redirects(), Some(false));
         assert_eq!(settings.timeout_ms(), Some(50));
         assert_eq!(settings.other["httpVersion"], "http2");
+    }
+
+    #[test]
+    fn send_checks_assertions() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200).body("{\"id\":7}");
+        });
+        let (_dir, app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: {}\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n    - expression: res.body.id\n      operator: eq\n      value: \"8\"\n",
+            server.base_url()
+        ));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label("Tests").click();
+        harness.run();
+        harness.get_by_label("1 passed, 1 failed");
+        harness.get_by_label("Actual: 7");
     }
 
     #[test]
