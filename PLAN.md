@@ -797,6 +797,5 @@ Tests: each operator, each left side, a missing path, a disabled assertion, the 
 
 Open items after version 1.1:
 
-- The README screenshot shows the version 1.0 window (no tabs, no environment selector).
 - Edit environments and secret values in Tern (cut from target 1).
 - Check that Bruno opens files that Tern saves.
