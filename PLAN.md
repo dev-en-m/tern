@@ -624,7 +624,7 @@ Tools for the media: macOS screenshot (`Command + Shift + 5`) and Kap or a simil
 - [x] Unknown fields stay in the file after a save.
 - [x] The application does not freeze during a request.
 - [x] Continuous integration is green.
-- [ ] README has the GIF, screenshots, limits, and the security warning. The GIF is missing.
+- [x] README has the GIF, screenshots, limits, and the security warning.
 - [x] Each feature came into `develop` through a pull request with green CI.
 - [x] `release/1.0.0` is merged into `main` and `develop`.
 - [x] Version tag `v1.0.0` exists on `main`.
@@ -802,5 +802,7 @@ Open items after version 1.1:
 
 ### 11.10 After version 1.1
 
-- [ ] The top bar shows the Tern logo (`crates/app/assets/icon.png`) at the left of the toolbar. It has the alt text "Tern logo".
-- [ ] The README has a GIF of the main flow (section 8.1, item 2): select a request, select an environment, send, see formatted JSON.
+- [x] The top bar shows the Tern logo (`crates/app/assets/icon.png`) at the left of the toolbar, on a light tile, so the black outline shows in dark mode. It has the alt text "Tern logo".
+- [x] The README has a GIF of the main flow (section 7.3, item 2): select a request, select an environment, send, see formatted JSON.
+- [x] The response panel keeps its default size while the first request is in flight. Before, it shrank to the spinner height.
+- The GIF and the screenshot are rendered with the egui wgpu renderer through a temporary egui_kittest test, not with a screen capture. The `origin` IP address in the httpbin response is replaced with 203.0.113.7.

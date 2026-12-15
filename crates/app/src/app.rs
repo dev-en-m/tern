@@ -474,7 +474,16 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let logo = self.logo.get_or_insert_with(|| load_logo(ui.ctx()));
-                ui.add(egui::Image::new((logo.id(), egui::vec2(20.0, 20.0))).alt_text("Tern logo"));
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(0xF4, 0xEE, 0xE6))
+                    .corner_radius(5)
+                    .inner_margin(1)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Image::new((logo.id(), egui::vec2(20.0, 20.0)))
+                                .alt_text("Tern logo"),
+                        );
+                    });
                 clicked.open = ui.button("Open collection").clicked();
                 let mut new = None;
                 if ui.button("New collection").clicked() {
@@ -564,6 +573,7 @@ impl App {
                     if let Some(view) = &mut tab.response {
                         clicked.save_response = response::show(ui, view);
                     } else {
+                        ui.set_min_height(ui.available_height());
                         ui.spinner();
                     }
                 });
@@ -843,6 +853,24 @@ mod tests {
         let harness = harness(App::default());
         let logo = harness.get_by_label("Tern logo");
         assert!(logo.rect().width() > 0.0);
+    }
+
+    #[test]
+    fn response_panel_keeps_size_after_slow_send() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/slow");
+            then.status(200)
+                .delay(Duration::from_millis(300))
+                .body("ok");
+        });
+        let (_dir, app) = with_request(&server.url("/slow"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        harness.run_steps(3);
+        wait_for_response(&mut harness);
+        let body = harness.get_by_label("Save response").rect();
+        assert!(body.top() < 600.0 - 250.0, "{body:?}");
     }
 
     #[test]
