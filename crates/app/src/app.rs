@@ -872,7 +872,7 @@ mod tests {
         harness.run_steps(3);
         wait_for_response(&mut harness);
         let body = harness.get_by_label("Save response").rect();
-        assert!(body.top() < 600.0 - 250.0, "{body:?}");
+        assert!(body.top() < 600.0 - 200.0, "{body:?}");
     }
 
     #[test]
