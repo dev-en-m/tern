@@ -9,7 +9,7 @@ use collection::{
     RequestFile,
 };
 use eframe::egui;
-use engine::{AssertionResult, Options, Outcome};
+use engine::{AssertionResult, Options, Outcome, Variables};
 
 use crate::app::unsupported_kind;
 use crate::{editor, response};
@@ -38,6 +38,7 @@ pub fn prepare(
     path: &Path,
     file: &RequestFile,
     environment: Option<&Environment>,
+    runtime: &Variables,
 ) -> Result<Prepared, String> {
     if let Some(kind) = unsupported_kind(file) {
         return Err(format!("{kind} requests are not supported."));
@@ -55,7 +56,8 @@ pub fn prepare(
         ));
     }
     http.auth = auth;
-    let variables = collection.variables(path, environment, file);
+    let mut variables = collection.variables(path, environment, file);
+    variables.extend(runtime.clone());
     Ok(Prepared {
         http,
         options: Options::new(variables, file.settings.as_ref()),
@@ -67,7 +69,12 @@ pub fn prepare(
     })
 }
 
-pub fn jobs(collection: &Collection, scope: &Path, environment: Option<&Environment>) -> Vec<Job> {
+pub fn jobs(
+    collection: &Collection,
+    scope: &Path,
+    environment: Option<&Environment>,
+    runtime: &Variables,
+) -> Vec<Job> {
     fn walk<'a>(items: &'a [Item], out: &mut Vec<(&'a Item, &'a RequestFile)>) {
         for item in items {
             match &item.kind {
@@ -83,7 +90,7 @@ pub fn jobs(collection: &Collection, scope: &Path, environment: Option<&Environm
         .filter(|(item, _)| item.path.starts_with(scope))
         .map(|(item, file)| Job {
             name: item.name.clone(),
-            prepared: prepare(collection, &item.path, file, environment),
+            prepared: prepare(collection, &item.path, file, environment, runtime),
         })
         .collect()
 }
@@ -238,10 +245,27 @@ mod tests {
     }
 
     #[test]
+    fn runtime_variables_come_first() {
+        let collection = load_collection(&fixture("bruno-env")).unwrap();
+        let runtime = Variables::from([("baseUrl".to_string(), "http://runtime".to_string())]);
+        let local = collection.environment("local");
+        let all = jobs(&collection, &collection.root, local, &runtime);
+        let prepared = all[0].prepared.as_ref().unwrap();
+        assert_eq!(
+            prepared
+                .options
+                .variables
+                .get("baseUrl")
+                .map(String::as_str),
+            Some("http://runtime")
+        );
+    }
+
+    #[test]
     fn jobs_follow_tree_order_and_scope() {
         let collection = load_collection(&fixture("bruno-env")).unwrap();
         let local = collection.environment("local");
-        let all = jobs(&collection, &collection.root, local);
+        let all = jobs(&collection, &collection.root, local, &Variables::new());
         assert_eq!(
             names(&all),
             ["Get user", "Stats", "Daily report", "Old orders"]
@@ -256,7 +280,12 @@ mod tests {
             stats.http.auth,
             Some(AuthField::Known(collection::Auth::Basic { .. }))
         ));
-        let admin = jobs(&collection, &fixture("bruno-env/admin"), local);
+        let admin = jobs(
+            &collection,
+            &fixture("bruno-env/admin"),
+            local,
+            &Variables::new(),
+        );
         assert_eq!(names(&admin), ["Stats", "Daily report"]);
     }
 
@@ -305,7 +334,7 @@ mod tests {
             then.status(200);
         });
         let (_dir, collection) = collection_with(&server);
-        let jobs = jobs(&collection, &collection.root, None);
+        let jobs = jobs(&collection, &collection.root, None, &Variables::new());
         let mut runner = Runner::start(
             "T".into(),
             jobs,
@@ -331,7 +360,7 @@ mod tests {
             then.status(200).delay(Duration::from_millis(200));
         });
         let (_dir, collection) = collection_with(&server);
-        let jobs = jobs(&collection, &collection.root, None);
+        let jobs = jobs(&collection, &collection.root, None, &Variables::new());
         let mut runner = Runner::start(
             "T".into(),
             jobs,
@@ -362,6 +391,7 @@ mod tests {
             &path,
             file,
             collection.environment("Localhost"),
+            &Variables::new(),
         )
         .unwrap();
         assert_eq!(
@@ -394,7 +424,7 @@ mod tests {
             then.status(404);
         });
         let (_dir, collection) = collection_with(&server);
-        let jobs = jobs(&collection, &collection.root, None);
+        let jobs = jobs(&collection, &collection.root, None, &Variables::new());
         let mut runner = Runner::start(
             "Run T".into(),
             jobs,

@@ -890,7 +890,7 @@ auth:
 |---|---|---|---|
 | 0 | `feature/plan-1.2` | This section. `PLAN.md` is restored (it was removed in pull request #33). | Done |
 | 1 | `feature/secrets` | Secret values and environment editing. | Done |
-| 2 | `feature/variable-types` | Process environment, dynamic and runtime variables. | Open |
+| 2 | `feature/variable-types` | Process environment, dynamic and runtime variables. | Done |
 | 3 | `feature/scripts` | Scripts. | Open |
 | 4 | `feature/oauth2` | OAuth 2. | Open |
 | 5 | `feature/inherited-settings` | Folder and collection settings. | Open |

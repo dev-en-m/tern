@@ -4,6 +4,7 @@ version = "1.1.1"
 edition = "2024"
 
 [dependencies]
+dotenvy = "0.15.7"
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.1.0"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

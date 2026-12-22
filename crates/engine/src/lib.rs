@@ -13,6 +13,10 @@ use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::CONTENT_TYPE;
 use serde_json::Value;
 
+mod dynamic;
+
+pub use dynamic::iso_timestamp;
+
 pub type Variables = BTreeMap<String, String>;
 
 const NESTING: usize = 5;
@@ -63,6 +67,14 @@ impl Options {
     }
 }
 
+fn variable_name(text: &str) -> String {
+    let name = text.trim();
+    name.strip_prefix("process.env[")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .map(|key| format!("process.env.{}", key.trim_matches(['\'', '"'])))
+        .unwrap_or_else(|| name.to_string())
+}
+
 fn replace(text: &str, variables: &Variables, depth: usize) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -72,9 +84,13 @@ fn replace(text: &str, variables: &Variables, depth: usize) -> String {
         };
         let end = start + length + 4;
         out.push_str(&rest[..start]);
-        match variables.get(rest[start + 2..end - 2].trim()) {
+        let name = variable_name(&rest[start + 2..end - 2]);
+        match variables.get(&name) {
             Some(value) if depth > 0 => out.push_str(&replace(value, variables, depth - 1)),
-            _ => out.push_str(&rest[start..end]),
+            _ => match dynamic::value(&name) {
+                Some(value) => out.push_str(&value),
+                None => out.push_str(&rest[start..end]),
+            },
         }
         rest = &rest[end..];
     }
@@ -108,7 +124,7 @@ pub fn missing_variables(http: &HttpDetails, variables: &Variables) -> Vec<Strin
         while let Some(start) = rest.find("{{")
             && let Some(length) = rest[start + 2..].find("}}")
         {
-            missing.insert(rest[start + 2..start + 2 + length].trim().to_string());
+            missing.insert(variable_name(&rest[start + 2..start + 2 + length]));
             rest = &rest[start + length + 4..];
         }
     });
