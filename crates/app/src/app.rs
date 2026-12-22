@@ -3,12 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
+use collection::OAuth2;
 use collection::{
     AuthField, AuthSource, Collection, HttpDetails, MemoryStore, RequestFile, SecretStore,
     Variable, load_collection, save_environment,
 };
 use eframe::egui;
-use engine::{EngineError, Response, Variables};
+use engine::{EngineError, Response, TokenState, Variables};
 
 use crate::editor;
 use crate::env_editor::{self, EnvEditor};
@@ -23,6 +24,13 @@ pub struct RequestTab {
     editor_tab: editor::Tab,
     response: Option<ResponseView>,
     in_flight: Option<Receiver<Outcome>>,
+    token: TokenJob,
+}
+
+#[derive(Default)]
+struct TokenJob {
+    receiver: Option<Receiver<Result<(), EngineError>>>,
+    error: Option<String>,
 }
 
 impl RequestTab {
@@ -224,6 +232,7 @@ impl App {
             editor_tab: editor::Tab::default(),
             response: None,
             in_flight: None,
+            token: TokenJob::default(),
         });
         self.active = self.tabs.len() - 1;
     }
@@ -791,6 +800,9 @@ impl App {
             }
             ui.separator();
             let mut settings = tab.edit.settings.clone();
+            let token_config = (tab.editor_tab == editor::Tab::Auth)
+                .then(|| engine::interpolate(&sent, &variables).auth)
+                .flatten();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 editor::show(
                     ui,
@@ -799,6 +811,9 @@ impl App {
                     &mut tab.editor_tab,
                     &inherited,
                 );
+                if let Some(config) = editor::oauth2_config(token_config.as_ref()) {
+                    token_row(ui, config, &mut tab.token);
+                }
             });
             if settings != tab.edit.settings {
                 tab.edit.settings = settings;
@@ -843,6 +858,56 @@ fn spawn_send(prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> Rece
         ctx.request_repaint();
     });
     receiver
+}
+
+fn token_label(state: TokenState) -> &'static str {
+    match state {
+        TokenState::Missing => "Token: none",
+        TokenState::Valid => "Token: valid",
+        TokenState::Expired => "Token: expired",
+    }
+}
+
+fn token_row(ui: &mut egui::Ui, config: &OAuth2, job: &mut TokenJob) {
+    if let Some(result) = job.receiver.as_ref().and_then(|r| r.try_recv().ok()) {
+        job.error = result.err().map(|e| e.to_string());
+        job.receiver = None;
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        let busy = job.receiver.is_some();
+        ui.label(token_label(engine::token_state(config)));
+        if ui
+            .add_enabled(!busy, egui::Button::new("Get token"))
+            .clicked()
+        {
+            let (sender, receiver) = mpsc::channel();
+            let config = config.clone();
+            let ctx = ui.ctx().clone();
+            thread::spawn(move || {
+                let _ = sender.send(engine::get_token(
+                    &config,
+                    engine::Options::default().timeout,
+                ));
+                ctx.request_repaint();
+            });
+            job.receiver = Some(receiver);
+            job.error = None;
+        }
+        if ui
+            .add_enabled(!busy, egui::Button::new("Clear token"))
+            .clicked()
+        {
+            engine::clear_token(config);
+            job.error = None;
+        }
+        if busy {
+            ui.spinner();
+        }
+    });
+    if let Some(error) = &job.error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
 }
 
 fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Variables) {
@@ -975,21 +1040,22 @@ mod tests {
         (dir, app)
     }
 
-    fn wait_for_response(harness: &mut Harness<'static, (App, Clicked)>) {
-        for _ in 0..200 {
+    fn wait_until(harness: &mut Harness<'static, (App, Clicked)>, done: impl Fn(&App) -> bool) {
+        for _ in 0..300 {
             harness.step();
-            if harness
-                .state()
-                .0
-                .tab()
-                .is_some_and(|t| t.response.is_some())
-            {
+            if done(&harness.state().0) {
                 harness.run();
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        panic!("no response");
+        panic!("the wait did not end");
+    }
+
+    fn wait_for_response(harness: &mut Harness<'static, (App, Clicked)>) {
+        wait_until(harness, |app| {
+            app.tab().is_some_and(|t| t.response.is_some())
+        });
     }
 
     #[test]
@@ -1673,6 +1739,8 @@ mod tests {
             "opencollection.yml",
             "login.yml",
             "profile.yml",
+            "orders/folder.yml",
+            "orders/list.yml",
             "environments/local.yml",
         ] {
             let target = dir.path().join(name);
@@ -1689,11 +1757,15 @@ mod tests {
         (dir, app)
     }
 
-    fn chain_server() -> (
-        &'static MockServer,
-        httpmock::Mock<'static>,
-        httpmock::Mock<'static>,
-    ) {
+    struct ChainServer {
+        server: &'static MockServer,
+        login: httpmock::Mock<'static>,
+        profile: httpmock::Mock<'static>,
+        token: httpmock::Mock<'static>,
+        orders: httpmock::Mock<'static>,
+    }
+
+    fn chain_server() -> ChainServer {
         let server = Box::leak(Box::new(MockServer::start()));
         let login = server.mock(|when, then| {
             when.method(POST)
@@ -1708,12 +1780,37 @@ mod tests {
             when.path("/profile").header("authorization", "Bearer t1");
             then.status(200).body("{}");
         });
-        (server, login, profile)
+        let token = server.mock(|when, then| {
+            when.method(POST)
+                .path("/token")
+                .header("authorization", "Basic dGVybjpwdw==")
+                .body_includes("grant_type=client_credentials")
+                .body_includes("scope=orders");
+            then.status(200)
+                .body(r#"{"access_token":"o1","expires_in":3600}"#);
+        });
+        let orders = server.mock(|when, then| {
+            when.path("/orders").header("authorization", "Bearer o1");
+            then.status(200).body("[]");
+        });
+        ChainServer {
+            server,
+            login,
+            profile,
+            token,
+            orders,
+        }
     }
 
     #[test]
     fn chain_works_in_the_window() {
-        let (server, login, profile) = chain_server();
+        let ChainServer {
+            server,
+            login,
+            profile,
+            token,
+            orders,
+        } = chain_server();
         let (dir, mut app) = chain(server, MemoryStore::default());
         app.select(dir.path().join("login.yml"));
         let mut harness = harness(app);
@@ -1732,11 +1829,26 @@ mod tests {
         harness.get_by_label("Send").click();
         wait_for_response(&mut harness);
         profile.assert();
+        harness
+            .state_mut()
+            .0
+            .select(dir.path().join("orders/list.yml"));
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        token.assert();
+        orders.assert();
     }
 
     #[test]
     fn chain_works_in_the_runner() {
-        let (server, login, profile) = chain_server();
+        let ChainServer {
+            server,
+            login,
+            profile,
+            token,
+            orders,
+        } = chain_server();
         let (_dir, app) = chain(server, MemoryStore::default());
         let mut harness = harness(app);
         harness.get_by_label("Run collection").click();
@@ -1744,6 +1856,8 @@ mod tests {
         wait_for_run(&mut harness);
         login.assert();
         profile.assert();
+        token.assert();
+        orders.assert();
         let runner = harness.state().0.runner.as_ref().unwrap();
         assert_eq!(
             runner
@@ -1751,12 +1865,57 @@ mod tests {
                 .iter()
                 .map(|r| r.status.as_str())
                 .collect::<Vec<_>>(),
-            ["200 OK", "200 OK"]
+            ["200 OK", "200 OK", "200 OK"]
         );
         assert_eq!(
             harness.state().0.runtime.get("token").map(String::as_str),
             Some("t1")
         );
+    }
+
+    fn wait_for_token(harness: &mut Harness<'static, (App, Clicked)>) {
+        wait_until(harness, |app| app.tabs[0].token.receiver.is_none());
+    }
+
+    fn orders_auth_tab(server: &'static MockServer) -> Harness<'static, (App, Clicked)> {
+        let (dir, mut app) = chain(server, MemoryStore::default());
+        app.select(dir.path().join("orders/list.yml"));
+        app.tabs[0].editor_tab = editor::Tab::Auth;
+        std::mem::forget(dir);
+        harness(app)
+    }
+
+    #[test]
+    fn token_can_be_fetched_and_cleared() {
+        let chain = chain_server();
+        let mut harness = orders_auth_tab(chain.server);
+        harness.get_by_label("Inherited from folder Orders: OAuth 2.");
+        harness.get_by_label("Token: none");
+        harness.get_by_label("Get token").click();
+        harness.run();
+        wait_for_token(&mut harness);
+        chain.token.assert();
+        harness.get_by_label("Token: valid");
+        harness.get_by_label("Clear token").click();
+        harness.run();
+        harness.get_by_label("Token: none");
+    }
+
+    #[test]
+    fn token_error_is_shown() {
+        let server = Box::leak(Box::new(MockServer::start()));
+        let mut harness = orders_auth_tab(server);
+        harness.get_by_label("Get token").click();
+        harness.run();
+        wait_for_token(&mut harness);
+        harness.get_by_label_contains("OAuth 2: The token request failed with status 404");
+    }
+
+    #[test]
+    fn token_labels() {
+        assert_eq!(token_label(TokenState::Missing), "Token: none");
+        assert_eq!(token_label(TokenState::Valid), "Token: valid");
+        assert_eq!(token_label(TokenState::Expired), "Token: expired");
     }
 
     #[test]
@@ -2071,21 +2230,9 @@ mod tests {
     }
 
     fn wait_for_run(harness: &mut Harness<'static, (App, Clicked)>) {
-        for _ in 0..300 {
-            harness.step();
-            if harness
-                .state()
-                .0
-                .runner
-                .as_ref()
-                .is_some_and(|r| !r.running)
-            {
-                harness.run();
-                return;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the run did not end");
+        wait_until(harness, |app| {
+            app.runner.as_ref().is_some_and(|r| !r.running)
+        });
     }
 
     #[test]

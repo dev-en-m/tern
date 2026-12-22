@@ -892,7 +892,7 @@ auth:
 | 1 | `feature/secrets` | Secret values and environment editing. | Done |
 | 2 | `feature/variable-types` | Process environment, dynamic and runtime variables. | Done |
 | 3 | `feature/scripts` | Scripts. | Done |
-| 4 | `feature/oauth2` | OAuth 2. | Open |
+| 4 | `feature/oauth2` | OAuth 2. | Done. PKCE and the implicit flow are cut. |
 | 5 | `feature/inherited-settings` | Folder and collection settings. | Open |
 | 6 | `release/1.2.0` | README, demo collection, version 1.2.0. Merge into `main` and `develop`. Tag `v1.2.0`. | Open |
 
@@ -1051,3 +1051,7 @@ Tests:
 | Only the root `.env` file | The Bruno documentation names only the `.env` file at the root of the collection folder. |
 | No faker.js data sets | They are large. The dynamic variables without data sets cover IDs, times and numbers. |
 | OAuth 2 tokens only in memory | A token is a secret. Tern gets a new token after a restart. |
+| OAuth 2 tokens in one store in `engine` | The window and the runner use the same tokens with no extra code. The limit: two open collections with the same token address, client identifier, flow and user name share a token. Give each collection its own store if Tern opens more than one window. |
+| OAuth 2 flows that are not supported load as unsupported auth | The `flow` enum has only `client_credentials` and `resource_owner_password_credentials`. Other flows fail to parse as known auth, so Tern keeps them unchanged and does not send them. The Auth tab shows the message for an auth type that is not supported. |
+| Token state labels: "Token: none", "Token: valid", "Token: expired" | The labels are short. The expiry time is not shown. |
+| A failed refresh shows the error | Tern does not get a new token after a failed refresh. Select "Clear token", then "Get token". |

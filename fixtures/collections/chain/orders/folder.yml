@@ -1,0 +1,13 @@
+info:
+  name: Orders
+  type: folder
+  seq: 3
+request:
+  auth:
+    type: oauth2
+    flow: client_credentials
+    accessTokenUrl: "{{baseUrl}}/token"
+    credentials:
+      clientId: tern
+      clientSecret: "{{password}}"
+    scope: orders

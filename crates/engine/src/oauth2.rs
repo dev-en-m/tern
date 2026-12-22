@@ -1,0 +1,189 @@
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use collection::{
+    Auth, AuthField, CredentialPlacement, HttpDetails, OAuth2, OAuth2Flow, Placement,
+    TokenPlacement,
+};
+use reqwest::blocking::Client;
+use serde_json::Value;
+
+use crate::{EngineError, request_error};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenState {
+    Missing,
+    Valid,
+    Expired,
+}
+
+struct Token {
+    access: String,
+    refresh: Option<String>,
+    expires: Option<Instant>,
+}
+
+static TOKENS: LazyLock<Mutex<BTreeMap<String, Token>>> = LazyLock::new(Default::default);
+
+fn key(config: &OAuth2) -> String {
+    let credentials = config.credentials.clone().unwrap_or_default();
+    let owner = config.resource_owner.clone().unwrap_or_default();
+    format!(
+        "{:?}|{:?}|{:?}|{:?}",
+        config.flow, config.access_token_url, credentials.client_id, owner.username
+    )
+}
+
+fn expired(token: &Token) -> bool {
+    token.expires.is_some_and(|at| at <= Instant::now())
+}
+
+fn error(message: impl Into<String>) -> EngineError {
+    EngineError::OAuth2(message.into())
+}
+
+pub fn token_state(config: &OAuth2) -> TokenState {
+    match TOKENS.lock().unwrap().get(&key(config)) {
+        None => TokenState::Missing,
+        Some(token) if expired(token) => TokenState::Expired,
+        Some(_) => TokenState::Valid,
+    }
+}
+
+pub fn clear_token(config: &OAuth2) {
+    TOKENS.lock().unwrap().remove(&key(config));
+}
+
+pub fn get_token(config: &OAuth2, timeout: Duration) -> Result<(), EngineError> {
+    fetch_new(config, timeout).map(drop)
+}
+
+fn store(config: &OAuth2, token: Token) -> String {
+    let access = token.access.clone();
+    TOKENS.lock().unwrap().insert(key(config), token);
+    access
+}
+
+fn fetch_new(config: &OAuth2, timeout: Duration) -> Result<String, EngineError> {
+    let form = match config.flow {
+        OAuth2Flow::ClientCredentials => vec![("grant_type", "client_credentials".into())],
+        OAuth2Flow::ResourceOwnerPasswordCredentials => {
+            let owner = config.resource_owner.clone().unwrap_or_default();
+            vec![
+                ("grant_type", "password".into()),
+                ("username", owner.username.unwrap_or_default()),
+                ("password", owner.password.unwrap_or_default()),
+            ]
+        }
+    };
+    let token = request(config, form, config.access_token_url.as_deref(), timeout)?;
+    Ok(store(config, token))
+}
+
+fn access_token(config: &OAuth2, timeout: Duration) -> Result<String, EngineError> {
+    let current = TOKENS
+        .lock()
+        .unwrap()
+        .get(&key(config))
+        .map(|t| (t.access.clone(), t.refresh.clone(), expired(t)));
+    let settings = config.settings.clone().unwrap_or_default();
+    match current {
+        Some((access, _, false)) => return Ok(access),
+        Some((_, Some(refresh), true)) if settings.auto_refresh_token != Some(false) => {
+            let url = config
+                .refresh_token_url
+                .as_deref()
+                .or(config.access_token_url.as_deref());
+            let form = vec![
+                ("grant_type", "refresh_token".into()),
+                ("refresh_token", refresh),
+            ];
+            let token = request(config, form, url, timeout)?;
+            return Ok(store(config, token));
+        }
+        _ => {}
+    }
+    if settings.auto_fetch_token == Some(false) {
+        return Err(error(
+            "There is no token. Select Get token in the Auth tab.",
+        ));
+    }
+    fetch_new(config, timeout)
+}
+
+fn request(
+    config: &OAuth2,
+    mut form: Vec<(&str, String)>,
+    url: Option<&str>,
+    timeout: Duration,
+) -> Result<Token, EngineError> {
+    let url = url
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| error("The access token URL is empty."))?;
+    if let Some(scope) = config.scope.clone().filter(|s| !s.is_empty()) {
+        form.push(("scope", scope));
+    }
+    let credentials = config.credentials.clone().unwrap_or_default();
+    let id = credentials.client_id.unwrap_or_default();
+    let secret = credentials.client_secret.unwrap_or_default();
+    let (status, body) = Client::builder()
+        .timeout(timeout)
+        .build()
+        .and_then(|client| {
+            let request = client.post(url);
+            let request = if credentials.placement == Some(CredentialPlacement::Body) {
+                form.push(("client_id", id));
+                form.push(("client_secret", secret));
+                request
+            } else {
+                request.basic_auth(id, Some(secret))
+            };
+            let response = request.form(&form).send()?;
+            Ok((response.status(), response.text()?))
+        })
+        .map_err(request_error)?;
+    if !status.is_success() {
+        return Err(error(format!(
+            "The token request failed with status {}: {body}",
+            status.as_u16()
+        )));
+    }
+    let json: Value = serde_json::from_str(&body).unwrap_or_default();
+    let access = json["access_token"]
+        .as_str()
+        .ok_or_else(|| error("The token response has no access_token."))?;
+    Ok(Token {
+        access: access.into(),
+        refresh: json["refresh_token"].as_str().map(Into::into),
+        expires: json["expires_in"]
+            .as_u64()
+            .map(|seconds| Instant::now() + Duration::from_secs(seconds)),
+    })
+}
+
+pub(crate) fn authorize(http: &mut HttpDetails, timeout: Duration) -> Result<(), EngineError> {
+    let Some(AuthField::Known(Auth::Oauth2(config))) = &http.auth else {
+        return Ok(());
+    };
+    let token = access_token(config, timeout)?;
+    let placement = config
+        .token_config
+        .as_ref()
+        .and_then(|c| c.placement.clone())
+        .unwrap_or(TokenPlacement::Header("Bearer".into()));
+    let (key, value, placement) = match placement {
+        TokenPlacement::Query(name) => (name, token, Placement::Query),
+        TokenPlacement::Header(prefix) => (
+            "Authorization".into(),
+            format!("{prefix} {token}").trim_start().to_string(),
+            Placement::Header,
+        ),
+    };
+    http.auth = Some(AuthField::Known(Auth::Apikey {
+        key: Some(key),
+        value: Some(value),
+        placement: Some(placement),
+    }));
+    Ok(())
+}
