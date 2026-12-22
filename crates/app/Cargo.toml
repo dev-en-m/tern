@@ -10,6 +10,7 @@ egui_extras = { version = "0.38.0", default-features = false }
 engine = { version = "1.1.1", path = "../engine" }
 keyring = "4.2.0"
 rfd = "0.18.0"
+script = { version = "1.1.1", path = "../script" }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]

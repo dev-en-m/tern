@@ -45,7 +45,7 @@ fn save_writes_an_edit() {
         again.http.unwrap().url.as_deref(),
         Some("https://changed.example.com")
     );
-    assert!(again.runtime.unwrap().other.contains_key("scripts"));
+    assert_eq!(again.runtime.unwrap().scripts.len(), 1);
 }
 
 #[test]

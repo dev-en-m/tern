@@ -200,6 +200,8 @@ pub enum EngineError {
     InvalidJson(String),
     #[error("The file was not found: {0}")]
     FileNotFound(PathBuf),
+    #[error("{0}")]
+    Script(String),
 }
 
 enum Payload {

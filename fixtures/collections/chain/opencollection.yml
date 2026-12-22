@@ -1,0 +1,7 @@
+opencollection: 1.0.0
+info:
+  name: Chain
+request:
+  scripts:
+    - type: before-request
+      code: req.setHeader("X-Client", "tern");

@@ -1,0 +1,16 @@
+info:
+  name: Login
+  type: http
+  seq: 1
+http:
+  method: POST
+  url: "{{baseUrl}}/login"
+  body:
+    type: json
+    data: '{ "password": "{{password}}" }'
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        console.log("login status", res.getStatus());
+        bru.setVar("token", res.getBody().token);

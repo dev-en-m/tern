@@ -4,16 +4,17 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use collection::{
-    Assertion, AuthField, AuthSource, Collection, HttpDetails, MemoryStore, RequestFile,
-    SecretStore, load_collection, save_environment,
+    AuthField, AuthSource, Collection, HttpDetails, MemoryStore, RequestFile, SecretStore,
+    Variable, load_collection, save_environment,
 };
 use eframe::egui;
-use engine::{EngineError, Options, Response, Variables};
+use engine::{EngineError, Response, Variables};
 
 use crate::editor;
 use crate::env_editor::{self, EnvEditor};
+use crate::pipeline::{self, Outcome};
 use crate::response::{self, ResponseView};
-use crate::runner::{self, Runner};
+use crate::runner::{self, Prepared, Runner};
 use crate::tree::{self, Action};
 
 pub struct RequestTab {
@@ -21,7 +22,7 @@ pub struct RequestTab {
     edit: RequestFile,
     editor_tab: editor::Tab,
     response: Option<ResponseView>,
-    in_flight: Option<Receiver<ResponseView>>,
+    in_flight: Option<Receiver<Outcome>>,
 }
 
 impl RequestTab {
@@ -39,19 +40,22 @@ impl RequestTab {
             })
     }
 
-    fn poll(&mut self) {
-        let Some(receiver) = &self.in_flight else {
-            return;
-        };
-        self.response = Some(match receiver.try_recv() {
-            Ok(view) => view,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => ResponseView::new(
-                Vec::new(),
-                Err(EngineError::Request("The request stopped.".into())),
+    fn poll(&mut self) -> Option<(Variables, Variables)> {
+        let receiver = self.in_flight.as_ref()?;
+        let (view, changes) = match receiver.try_recv() {
+            Ok(outcome) => (outcome.view, Some((outcome.runtime, outcome.env_changes))),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => (
+                ResponseView::new(
+                    Vec::new(),
+                    Err(EngineError::Request("The request stopped.".into())),
+                ),
+                None,
             ),
-        });
+        };
+        self.response = Some(view);
         self.in_flight = None;
+        changes
     }
 }
 
@@ -436,6 +440,41 @@ impl App {
         ));
     }
 
+    fn apply_changes(&mut self, runtime: Variables, env_changes: Variables) {
+        self.runtime.extend(runtime);
+        let Some(collection) = &mut self.collection else {
+            return;
+        };
+        let Some(environment) = self
+            .environment
+            .as_deref()
+            .and_then(|name| collection.environments.iter_mut().find(|e| e.name == name))
+            .filter(|_| !env_changes.is_empty())
+        else {
+            return;
+        };
+        for (name, value) in env_changes {
+            let value = Some(serde_json::Value::String(value));
+            match environment
+                .variables
+                .iter_mut()
+                .find(|v| v.name.as_deref() == Some(name.as_str()))
+            {
+                Some(variable) => variable.value = value,
+                None => environment.variables.push(Variable {
+                    secret: None,
+                    name: Some(name),
+                    value,
+                    disabled: None,
+                    other: Default::default(),
+                }),
+            }
+        }
+        if let Err(e) = save_environment(&collection.root, environment, self.secrets.0.as_ref()) {
+            self.error = Some(e.to_string());
+        }
+    }
+
     fn env_editor_window(&mut self, ctx: &egui::Context) {
         let (Some(editor), Some(collection)) = (&mut self.env_editor, &self.collection) else {
             return;
@@ -478,8 +517,12 @@ impl App {
             .show(ctx, |ui| runner::show(ui, runner))
             .and_then(|r| r.inner)
             .unwrap_or(false);
+        let changes = std::mem::take(&mut runner.changes);
         if close {
             self.runner = None;
+        }
+        for (runtime, env_changes) in changes {
+            self.apply_changes(runtime, env_changes);
         }
     }
 
@@ -517,7 +560,10 @@ impl App {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
-        self.tabs.iter_mut().for_each(RequestTab::poll);
+        let changes: Vec<_> = self.tabs.iter_mut().filter_map(RequestTab::poll).collect();
+        for (runtime, env_changes) in changes {
+            self.apply_changes(runtime, env_changes);
+        }
         let mut clicked = Clicked::default();
         let mut run = None;
         let save_key = ui.input_mut(|i| {
@@ -758,23 +804,18 @@ impl App {
                 tab.edit.settings = settings;
             }
             if send_clicked || (send_key && !busy) {
-                let mut sent = http.clone();
-                sent.auth = resolve(&http).0;
-                let options = Options::new(variables, tab.edit.settings.as_ref());
-                let assertions = tab
-                    .edit
-                    .runtime
-                    .as_ref()
-                    .map(|r| r.assertions.clone())
-                    .unwrap_or_default();
-                tab.in_flight = Some(spawn_send(
-                    sent,
-                    collection.root.clone(),
-                    options,
-                    assertions,
-                    ui.ctx().clone(),
-                ));
+                let mut file = tab.edit.clone();
+                file.http = Some(http.clone());
                 tab.response = None;
+                tab.in_flight = runner::prepare(
+                    collection,
+                    &tab.path,
+                    &file,
+                    environment.as_ref(),
+                    &self.runtime,
+                )
+                .ok()
+                .map(|prepared| spawn_send(prepared, collection.root.clone(), ui.ctx().clone()));
             }
             if http != original {
                 tab.edit.http = Some(http);
@@ -795,21 +836,10 @@ impl App {
     }
 }
 
-fn spawn_send(
-    http: HttpDetails,
-    base_dir: PathBuf,
-    options: Options,
-    assertions: Vec<Assertion>,
-    ctx: egui::Context,
-) -> Receiver<ResponseView> {
+fn spawn_send(prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> Receiver<Outcome> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let result = engine::send(&http, &base_dir, &options);
-        let tests = match &result {
-            Ok(response) => engine::check(&assertions, response, &options.variables),
-            Err(_) => Vec::new(),
-        };
-        let _ = sender.send(ResponseView::new(tests, result));
+        let _ = sender.send(pipeline::execute(&prepared, &base_dir));
         ctx.request_repaint();
     });
     receiver
@@ -1635,6 +1665,178 @@ mod tests {
         harness.state_mut().0.runtime.insert("a".into(), "b".into());
         harness.state_mut().0.open(dir.path());
         assert!(harness.state().0.runtime.is_empty());
+    }
+
+    fn chain(server: &MockServer, store: MemoryStore) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "opencollection.yml",
+            "login.yml",
+            "profile.yml",
+            "environments/local.yml",
+        ] {
+            let target = dir.path().join(name);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(fixture("chain").join(name), target).unwrap();
+        }
+        store
+            .set(&secret_key(dir.path(), "local", "password"), "pw")
+            .unwrap();
+        let mut app = App::with_store(Box::new(store));
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.runtime.insert("baseUrl".into(), server.base_url());
+        (dir, app)
+    }
+
+    fn chain_server() -> (
+        &'static MockServer,
+        httpmock::Mock<'static>,
+        httpmock::Mock<'static>,
+    ) {
+        let server = Box::leak(Box::new(MockServer::start()));
+        let login = server.mock(|when, then| {
+            when.method(POST)
+                .path("/login")
+                .header("x-client", "tern")
+                .json_body(serde_json::json!({"password": "pw"}));
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"token":"t1"}"#);
+        });
+        let profile = server.mock(|when, then| {
+            when.path("/profile").header("authorization", "Bearer t1");
+            then.status(200).body("{}");
+        });
+        (server, login, profile)
+    }
+
+    #[test]
+    fn chain_works_in_the_window() {
+        let (server, login, profile) = chain_server();
+        let (dir, mut app) = chain(server, MemoryStore::default());
+        app.select(dir.path().join("login.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        login.assert();
+        assert_eq!(
+            harness.state().0.runtime.get("token").map(String::as_str),
+            Some("t1")
+        );
+        harness.get_by_label("Console").click();
+        harness.run();
+        harness.get_by_label("login status 200");
+        harness.state_mut().0.select(dir.path().join("profile.yml"));
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        profile.assert();
+    }
+
+    #[test]
+    fn chain_works_in_the_runner() {
+        let (server, login, profile) = chain_server();
+        let (_dir, app) = chain(server, MemoryStore::default());
+        let mut harness = harness(app);
+        harness.get_by_label("Run collection").click();
+        harness.run();
+        wait_for_run(&mut harness);
+        login.assert();
+        profile.assert();
+        let runner = harness.state().0.runner.as_ref().unwrap();
+        assert_eq!(
+            runner
+                .rows
+                .iter()
+                .map(|r| r.status.as_str())
+                .collect::<Vec<_>>(),
+            ["200 OK", "200 OK"]
+        );
+        assert_eq!(
+            harness.state().0.runtime.get("token").map(String::as_str),
+            Some("t1")
+        );
+    }
+
+    #[test]
+    fn set_env_var_saves_the_file_and_the_store() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let store = MemoryStore::default();
+        let (dir, mut app) = with_secret(store.clone());
+        fs::write(
+            dir.path().join("r.yml"),
+            format!(
+                "info:\n  name: r\nhttp:\n  url: {}\nruntime:\n  scripts:\n    - type: after-response\n      code: bru.setEnvVar(\"lastId\", \"5\"); bru.setEnvVar(\"token\", \"new\"); bru.setEnvVar(\"host\", \"http://h2\");\n",
+                server.base_url()
+            ),
+        )
+        .unwrap();
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.select(dir.path().join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        let file = fs::read_to_string(dir.path().join("environments/local.yml")).unwrap();
+        assert!(
+            file.contains("lastId") && file.contains("http://h2"),
+            "{file}"
+        );
+        assert!(!file.contains("new"), "{file}");
+        assert_eq!(
+            store
+                .get(&secret_key(dir.path(), "local", "token"))
+                .as_deref(),
+            Some("new")
+        );
+        assert!(harness.state().0.error.is_none());
+    }
+
+    #[test]
+    fn env_changes_without_environment_or_with_store_error() {
+        let (_dir, mut app) = with_secret(MemoryStore::default());
+        app.environment = None;
+        app.apply_changes(
+            Variables::new(),
+            Variables::from([("a".into(), "b".into())]),
+        );
+        assert!(app.error.is_none());
+        struct Broken;
+        impl SecretStore for Broken {
+            fn get(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), String> {
+                Err("locked".into())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        assert_eq!(Broken.delete("k"), Ok(()));
+        let (dir, _) = with_secret(MemoryStore::default());
+        let mut app = App::with_store(Box::new(Broken));
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.apply_changes(
+            Variables::new(),
+            Variables::from([("token".into(), "x".into())]),
+        );
+        assert_eq!(
+            app.error.as_deref(),
+            Some("cannot save a secret value: locked")
+        );
+        let mut app = App::default();
+        app.apply_changes(
+            Variables::from([("a".into(), "b".into())]),
+            Variables::new(),
+        );
+        assert_eq!(app.runtime.get("a").map(String::as_str), Some("b"));
     }
 
     #[test]

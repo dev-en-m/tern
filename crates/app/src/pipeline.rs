@@ -1,0 +1,401 @@
+use std::path::Path;
+
+use collection::{Body, BodyField, HttpDetails, KeyValue, ScriptLevel};
+use engine::{EngineError, Variables};
+use script::{Context, ScriptError};
+
+use crate::response::ResponseView;
+use crate::runner::Prepared;
+
+pub struct Outcome {
+    pub view: ResponseView,
+    pub runtime: Variables,
+    pub env_changes: Variables,
+}
+
+fn text_body(http: &HttpDetails) -> Option<String> {
+    match &http.body {
+        Some(BodyField::Known(Body::Json { data } | Body::Text { data } | Body::Xml { data })) => {
+            Some(data.clone())
+        }
+        _ => None,
+    }
+}
+
+fn apply_body(http: &mut HttpDetails, before: Option<String>, after: Option<String>) {
+    let Some(text) = after.filter(|text| Some(text) != before.as_ref()) else {
+        return;
+    };
+    match &mut http.body {
+        Some(BodyField::Known(Body::Json { data } | Body::Text { data } | Body::Xml { data })) => {
+            *data = text
+        }
+        body => {
+            *body = Some(BodyField::Known(
+                if serde_json::from_str::<serde_json::Value>(&text).is_ok() {
+                    Body::Json { data: text }
+                } else {
+                    Body::Text { data: text }
+                },
+            ))
+        }
+    }
+}
+
+fn to_request(http: &HttpDetails) -> script::Request {
+    script::Request {
+        method: http.method.clone().unwrap_or_else(|| "GET".into()),
+        url: http.url.clone().unwrap_or_default(),
+        headers: http
+            .headers
+            .iter()
+            .filter(|h| h.disabled != Some(true))
+            .map(|h| (h.name.clone(), h.value.clone()))
+            .collect(),
+        body: text_body(http),
+    }
+}
+
+fn apply_request(http: &mut HttpDetails, request: script::Request) {
+    let before = text_body(http);
+    http.method = Some(request.method);
+    http.url = Some(request.url);
+    for (name, value) in request.headers {
+        match http
+            .headers
+            .iter_mut()
+            .find(|h| h.disabled != Some(true) && h.name.eq_ignore_ascii_case(&name))
+        {
+            Some(header) => header.value = value,
+            None => http.headers.push(KeyValue {
+                name,
+                value,
+                disabled: None,
+                other: Default::default(),
+            }),
+        }
+    }
+    apply_body(http, before, request.body);
+}
+
+fn to_response(response: &engine::Response) -> script::Response {
+    script::Response {
+        status: response.status,
+        headers: response.headers.clone(),
+        body: String::from_utf8_lossy(&response.body).into_owned(),
+        time_ms: response.duration.as_millis() as u64,
+    }
+}
+
+fn describe(level: &ScriptLevel, kind: &str, error: ScriptError) -> String {
+    let line = error
+        .line
+        .map(|n| format!(", line {n}"))
+        .unwrap_or_default();
+    format!("Script error ({level}, {kind}{line}): {}", error.message)
+}
+
+fn run_all(
+    scripts: &[(ScriptLevel, String)],
+    kind: &str,
+    context: &mut Context,
+) -> Result<(), String> {
+    for (level, code) in scripts {
+        script::run(code, context).map_err(|e| describe(level, kind, e))?;
+    }
+    Ok(())
+}
+
+pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
+    let mut context = Context {
+        request: to_request(&prepared.http),
+        runtime: prepared.runtime.clone(),
+        environment: prepared.environment.clone(),
+        process_env: prepared.process_env.clone(),
+        ..Default::default()
+    };
+    let before = run_all(&prepared.scripts.before, "before-request", &mut context);
+    let mut http = prepared.http.clone();
+    let mut options = prepared.options.clone();
+    let result = before.map_err(EngineError::Script).and_then(|()| {
+        apply_request(&mut http, context.request.clone());
+        for (name, value) in &context.env_changes {
+            let original = prepared.environment.as_ref().and_then(|e| e.get(name));
+            if options.variables.get(name) == original {
+                options.variables.insert(name.clone(), value.clone());
+            }
+        }
+        options.variables.extend(context.runtime.clone());
+        engine::send(&http, base_dir, &options)
+    });
+    let mut tests = Vec::new();
+    let mut script_error = None;
+    if let Ok(response) = &result {
+        tests = engine::check(&prepared.assertions, response, &options.variables);
+        context.response = Some(to_response(response));
+        script_error = run_all(&prepared.scripts.after, "after-response", &mut context).err();
+    }
+    let mut view = ResponseView::new(tests, result);
+    view.console = context.console;
+    view.script_error = script_error;
+    Outcome {
+        view,
+        runtime: context.runtime,
+        env_changes: context.env_changes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::prepare;
+    use collection::load_collection;
+    use httpmock::prelude::*;
+    use std::fs;
+
+    fn collection(request: &str, root_scripts: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("opencollection.yml"),
+            format!("info:\n  name: T\n{root_scripts}"),
+        )
+        .unwrap();
+        fs::create_dir(dir.path().join("environments")).unwrap();
+        fs::write(
+            dir.path().join("environments/local.yml"),
+            "name: local\nvariables:\n  - name: id\n    value: \"1\"\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("r.yml"), request).unwrap();
+        dir
+    }
+
+    fn run(dir: &tempfile::TempDir, runtime: &Variables) -> Outcome {
+        let collection = load_collection(dir.path()).unwrap();
+        let path = dir.path().join("r.yml");
+        let prepared = prepare(
+            &collection,
+            &path,
+            collection.find(&path).unwrap(),
+            collection.environment("local"),
+            runtime,
+        )
+        .unwrap();
+        execute(&prepared, dir.path())
+    }
+
+    fn request(url: &str, scripts: &[(&str, &str)]) -> String {
+        let scripts: String = scripts
+            .iter()
+            .map(|(kind, code)| {
+                let lines: String = code.lines().map(|l| format!("        {l}\n")).collect();
+                format!("    - type: {kind}\n      code: |-\n{lines}")
+            })
+            .collect();
+        format!(
+            "info:\n  name: r\nhttp:\n  method: POST\n  url: \"{url}\"\n  headers:\n    - name: X-Old\n      value: a\n  body:\n    type: text\n    data: hello\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n  scripts:\n{scripts}"
+        )
+    }
+
+    #[test]
+    fn before_scripts_change_the_request_and_set_variables() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(PUT)
+                .path("/users/7")
+                .header("x-old", "b")
+                .header("x-new", "c")
+                .body(r#"{"n":1}"#);
+            then.status(200).body("{}");
+        });
+        let dir = collection(
+            &request(
+                &server.url("/users/{{userId}}"),
+                &[(
+                    "before-request",
+                    r#"bru.setVar("userId", "7"); req.setMethod("put"); req.setHeader("x-old", "b"); req.setHeader("X-New", "c"); req.setBody({ n: 1 });"#,
+                )],
+            ),
+            "",
+        );
+        let outcome = run(&dir, &Variables::new());
+        mock.assert();
+        assert!(outcome.view.result.is_ok());
+        assert_eq!(outcome.runtime.get("userId").map(String::as_str), Some("7"));
+        assert_eq!(outcome.view.tests.len(), 1);
+    }
+
+    #[test]
+    fn after_scripts_read_the_response_in_sandwich_order() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/login");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"token":"t1"}"#);
+        });
+        let dir = collection(
+            &request(
+                &server.url("/login"),
+                &[(
+                    "after-response",
+                    r#"console.log("request"); bru.setVar("token", res.getBody().token); bru.setEnvVar("id", "2");"#,
+                )],
+            ),
+            "request:\n  scripts:\n    - type: after-response\n      code: console.warn(\"collection\")\n",
+        );
+        let outcome = run(&dir, &Variables::new());
+        assert_eq!(outcome.runtime.get("token").map(String::as_str), Some("t1"));
+        assert_eq!(outcome.env_changes.get("id").map(String::as_str), Some("2"));
+        let lines: Vec<&str> = outcome
+            .view
+            .console
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(lines, ["request", "collection"]);
+        assert_eq!(outcome.view.script_error, None);
+    }
+
+    #[test]
+    fn runtime_and_env_changes_are_used_by_the_same_request() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/a/9/b/5");
+            then.status(200);
+        });
+        let dir = collection(
+            &request(
+                &server.url("/a/{{id}}/b/{{old}}"),
+                &[(
+                    "before-request",
+                    r#"bru.setEnvVar("id", "9"); bru.setVar("old", bru.getVar("old") + "5")"#,
+                )],
+            ),
+            "",
+        );
+        let runtime = Variables::from([("old".to_string(), String::new())]);
+        let outcome = run(&dir, &runtime);
+        mock.assert();
+        assert!(
+            outcome.view.result.is_ok(),
+            "{:?}",
+            outcome.view.result.err()
+        );
+    }
+
+    #[test]
+    fn env_changes_do_not_replace_higher_levels() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/r");
+            then.status(200);
+        });
+        let dir = collection(
+            &request(
+                &server.url("/{{id}}"),
+                &[("before-request", r#"bru.setEnvVar("id", "9")"#)],
+            ),
+            "",
+        );
+        let outcome = run(
+            &dir,
+            &Variables::from([("id".to_string(), "r".to_string())]),
+        );
+        mock.assert();
+        assert_eq!(outcome.env_changes.get("id").map(String::as_str), Some("9"));
+    }
+
+    #[test]
+    fn before_script_error_stops_the_send() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let dir = collection(
+            &request(
+                &server.url("/x"),
+                &[(
+                    "before-request",
+                    "console.log(1);\nthrow new Error(\"no token\")",
+                )],
+            ),
+            "",
+        );
+        let outcome = run(&dir, &Variables::new());
+        mock.assert_calls(0);
+        assert_eq!(
+            outcome.view.result.unwrap_err().to_string(),
+            "Script error (request, before-request, line 2): Error: no token"
+        );
+        assert_eq!(outcome.view.console.len(), 1);
+    }
+
+    #[test]
+    fn after_script_error_keeps_the_response() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let dir = collection(
+            &request(&server.url("/x"), &[("after-response", "throw 'stop'")]),
+            "",
+        );
+        let outcome = run(&dir, &Variables::new());
+        assert!(outcome.view.result.is_ok());
+        assert_eq!(
+            outcome.view.script_error.as_deref(),
+            Some("Script error (request, after-response): stop")
+        );
+    }
+
+    #[test]
+    fn send_errors_skip_the_after_scripts() {
+        let dir = collection(
+            &request(
+                "http://127.0.0.1:1/x",
+                &[("after-response", "console.log(1)")],
+            ),
+            "",
+        );
+        let outcome = run(&dir, &Variables::new());
+        assert!(outcome.view.result.is_err());
+        assert!(outcome.view.console.is_empty());
+    }
+
+    #[test]
+    fn body_changes_for_other_body_kinds() {
+        let mut http = HttpDetails::default();
+        apply_body(&mut http, None, Some("{\"a\":1}".into()));
+        assert_eq!(
+            http.body,
+            Some(BodyField::Known(Body::Json {
+                data: "{\"a\":1}".into()
+            }))
+        );
+        apply_body(&mut http, Some("{\"a\":1}".into()), Some("plain".into()));
+        assert_eq!(
+            http.body,
+            Some(BodyField::Known(Body::Json {
+                data: "plain".into()
+            }))
+        );
+        http.body = Some(BodyField::Known(Body::FormUrlencoded { data: Vec::new() }));
+        apply_body(&mut http, None, Some("plain".into()));
+        assert_eq!(
+            http.body,
+            Some(BodyField::Known(Body::Text {
+                data: "plain".into()
+            }))
+        );
+        apply_body(&mut http, Some("plain".into()), Some("plain".into()));
+        assert_eq!(
+            http.body,
+            Some(BodyField::Known(Body::Text {
+                data: "plain".into()
+            }))
+        );
+    }
+}

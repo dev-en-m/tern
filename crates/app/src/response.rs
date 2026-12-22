@@ -3,6 +3,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32};
 use egui_extras::syntax_highlighting::{CodeTheme, code_view_ui};
 use engine::{AssertionResult, EngineError, Outcome, Response};
+use script::{ConsoleLine, Level};
 
 pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -104,6 +105,23 @@ fn outcome_label(ui: &mut egui::Ui, outcome: Outcome) {
     ui.colored_label(color, text);
 }
 
+fn console_view(ui: &mut egui::Ui, console: &[ConsoleLine]) {
+    if console.is_empty() {
+        ui.weak("No console output");
+    }
+    for line in console {
+        let color = match line.level {
+            Level::Log => ui.visuals().text_color(),
+            Level::Warn => ui.visuals().warn_fg_color,
+            Level::Error => ui.visuals().error_fg_color,
+        };
+        ui.add(
+            egui::Label::new(egui::RichText::new(&line.text).monospace().color(color))
+                .selectable(true),
+        );
+    }
+}
+
 fn tests_view(ui: &mut egui::Ui, tests: &[AssertionResult]) {
     ui.label(summary(tests));
     egui::Grid::new("response-tests")
@@ -129,6 +147,7 @@ pub enum Tab {
     Cookies,
     Raw,
     Tests,
+    Console,
 }
 
 pub struct ResponseView {
@@ -138,6 +157,8 @@ pub struct ResponseView {
     text: String,
     raw: String,
     pub tab: Tab,
+    pub console: Vec<ConsoleLine>,
+    pub script_error: Option<String>,
 }
 
 impl ResponseView {
@@ -157,6 +178,8 @@ impl ResponseView {
             text,
             raw,
             tab: Tab::Body,
+            console: Vec::new(),
+            script_error: None,
         }
     }
 }
@@ -169,23 +192,33 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
         text,
         raw,
         tab,
+        console,
+        script_error,
     } = view;
     let response = match result {
         Ok(response) => response,
         Err(error) => {
             ui.colored_label(status_color(0), error.to_string());
+            if !console.is_empty() {
+                ui.separator();
+                console_view(ui, console);
+            }
             return false;
         }
     };
     let large = response.body.len() > FORMAT_LIMIT;
     let mut save_clicked = false;
     ui.colored_label(status_color(response.status), status_line(response));
+    if let Some(error) = script_error {
+        ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+    }
     ui.horizontal(|ui| {
         ui.selectable_value(tab, Tab::Body, "Body");
         ui.selectable_value(tab, Tab::Headers, "Headers");
         ui.selectable_value(tab, Tab::Cookies, "Cookies");
         ui.selectable_value(tab, Tab::Raw, "Raw");
         ui.selectable_value(tab, Tab::Tests, "Tests");
+        ui.selectable_value(tab, Tab::Console, "Console");
         save_clicked = ui.button("Save response").clicked();
     });
     ui.separator();
@@ -247,6 +280,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
                     });
             }
             Tab::Tests => tests_view(ui, tests),
+            Tab::Console => console_view(ui, console),
             Tab::Raw => {
                 if large {
                     ui.weak("Showing the first 2 MB.");
@@ -286,6 +320,42 @@ mod tests {
         r.body = body.to_vec();
         r.size_bytes = body.len();
         r
+    }
+
+    fn line(level: Level, text: &str) -> ConsoleLine {
+        ConsoleLine {
+            level,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn console_tab_and_script_error() {
+        let mut view = ResponseView::new(Vec::new(), Ok(response(200, "OK")));
+        view.script_error = Some("Script error (request, after-response): stop".into());
+        let mut harness = harness(view);
+        harness.get_by_label("Script error (request, after-response): stop");
+        harness.get_by_label("Console").click();
+        harness.run();
+        harness.get_by_label("No console output");
+        harness.state_mut().0.console = vec![
+            line(Level::Log, "log line"),
+            line(Level::Warn, "warn line"),
+            line(Level::Error, "error line"),
+        ];
+        harness.run();
+        harness.get_by_label("log line");
+        harness.get_by_label("warn line");
+        harness.get_by_label("error line");
+    }
+
+    #[test]
+    fn console_shows_under_an_error() {
+        let mut view = ResponseView::new(Vec::new(), Err(EngineError::Script("bad".into())));
+        view.console = vec![line(Level::Log, "before the error")];
+        let harness = harness(view);
+        harness.get_by_label("bad");
+        harness.get_by_label("before the error");
     }
 
     fn harness(view: ResponseView) -> Harness<'static, (ResponseView, bool)> {

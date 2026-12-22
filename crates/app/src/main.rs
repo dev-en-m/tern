@@ -2,6 +2,7 @@ mod app;
 mod editor;
 mod env_editor;
 mod keychain;
+mod pipeline;
 mod response;
 mod runner;
 mod tree;
