@@ -1,5 +1,8 @@
 mod app;
 mod editor;
+mod env_editor;
+mod keychain;
+mod pipeline;
 mod response;
 mod runner;
 mod tree;
@@ -17,7 +20,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Tern",
         options(),
-        Box::new(|_| Ok(Box::new(app::App::default()))),
+        Box::new(|_| Ok(Box::new(app::App::with_store(Box::new(keychain::Keychain))))),
     )
 }
 

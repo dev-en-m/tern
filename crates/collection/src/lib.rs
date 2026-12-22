@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,6 +67,8 @@ pub struct Runtime {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<Script>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assertions: Vec<Assertion>,
     #[serde(flatten)]
     pub other: Other,
@@ -91,12 +94,74 @@ pub struct RequestDefaults {
     pub auth: Option<AuthField>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<Script>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Box<DefaultSettings>>,
     #[serde(flatten)]
     pub other: Other,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DefaultSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<Settings>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InheritedSettings {
+    pub settings: Settings,
+    pub sources: BTreeMap<&'static str, AuthSource>,
+}
+
+type SettingField = fn(&mut Settings) -> &mut Option<Value>;
+
+const SETTING_FIELDS: [(&str, SettingField); 4] = [
+    ("encodeUrl", |s| &mut s.encode_url),
+    ("timeout", |s| &mut s.timeout),
+    ("followRedirects", |s| &mut s.follow_redirects),
+    ("maxRedirects", |s| &mut s.max_redirects),
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Script {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptLevel {
+    Collection,
+    Folder(String),
+    Request,
+}
+
+impl std::fmt::Display for ScriptLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScriptLevel::Collection => write!(f, "collection"),
+            ScriptLevel::Folder(name) => write!(f, "folder {name}"),
+            ScriptLevel::Request => write!(f, "request"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptPlan {
+    pub before: Vec<(ScriptLevel, String)>,
+    pub after: Vec<(ScriptLevel, String)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Variable {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,8 +198,79 @@ pub struct Environment {
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
+    #[serde(skip)]
+    pub path: PathBuf,
     #[serde(flatten)]
     pub other: Other,
+}
+
+impl Variable {
+    fn is_secret(&self) -> bool {
+        self.secret == Some(true)
+    }
+}
+
+pub trait SecretStore {
+    fn get(&self, key: &str) -> Option<String>;
+    fn set(&self, key: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, key: &str) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MemoryStore(Arc<Mutex<BTreeMap<String, String>>>);
+
+impl SecretStore for MemoryStore {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.0.lock().unwrap().insert(key.into(), value.into());
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(key);
+        Ok(())
+    }
+}
+
+pub fn secret_key(root: &Path, environment: &str, name: &str) -> String {
+    format!("{}|{environment}|{name}", root.display())
+}
+
+pub fn save_environment(
+    root: &Path,
+    environment: &Environment,
+    store: &dyn SecretStore,
+) -> Result<(), SaveError> {
+    let key = |name: &str| secret_key(root, &environment.name, name);
+    let previous: Vec<String> = load_yaml::<Environment>(&environment.path)
+        .map(|old| {
+            old.variables
+                .into_iter()
+                .filter(Variable::is_secret)
+                .filter_map(|v| v.name)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut file = environment.clone();
+    for variable in file.variables.iter_mut().filter(|v| v.is_secret()) {
+        if let (Some(name), Some(text)) = (&variable.name, variable.text()) {
+            store.set(&key(name), &text).map_err(SaveError::Secret)?;
+        }
+        variable.value = None;
+    }
+    for name in previous {
+        let still_secret = file
+            .variables
+            .iter()
+            .any(|v| v.is_secret() && v.name.as_deref() == Some(name.as_str()));
+        if !still_secret {
+            store.delete(&key(&name)).map_err(SaveError::Secret)?;
+        }
+    }
+    save_file(&environment.path, &file)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,6 +421,92 @@ pub enum Auth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<Placement>,
     },
+    Oauth2(Box<OAuth2>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuth2 {
+    pub flow: OAuth2Flow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<Credentials>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_owner: Option<ResourceOwner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_config: Option<TokenConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<OAuth2Settings>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuth2Flow {
+    ClientCredentials,
+    ResourceOwnerPasswordCredentials,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Credentials {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<CredentialPlacement>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialPlacement {
+    BasicAuthHeader,
+    Body,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResourceOwner {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TokenConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<TokenPlacement>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenPlacement {
+    Header(String),
+    Query(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuth2Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_fetch_token: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_refresh_token: Option<bool>,
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,12 +547,77 @@ pub struct Collection {
     pub root_file: InfoFile,
     pub items: Vec<Item>,
     pub environments: Vec<Environment>,
+    pub process_env: BTreeMap<String, String>,
     pub errors: Vec<LoadError>,
 }
 
 impl Collection {
+    pub fn snapshot(&self) -> Collection {
+        Collection {
+            root: self.root.clone(),
+            root_file: self.root_file.clone(),
+            items: self.items.clone(),
+            environments: self.environments.clone(),
+            process_env: self.process_env.clone(),
+            errors: Vec::new(),
+        }
+    }
+
+    pub fn scripts(&self, path: &Path, request: &RequestFile) -> ScriptPlan {
+        let none = Vec::new();
+        let mut levels: Vec<(ScriptLevel, &Vec<Script>)> = vec![(
+            ScriptLevel::Collection,
+            self.root_file
+                .request
+                .as_ref()
+                .map_or(&none, |d| &d.scripts),
+        )];
+        for (name, defaults) in self.folders(path) {
+            levels.push((ScriptLevel::Folder(name.to_string()), &defaults.scripts));
+        }
+        levels.push((
+            ScriptLevel::Request,
+            request.runtime.as_ref().map_or(&none, |r| &r.scripts),
+        ));
+        let of = |kind: &str, levels: &mut dyn Iterator<Item = &(ScriptLevel, &Vec<Script>)>| {
+            levels
+                .flat_map(|(level, scripts)| {
+                    scripts
+                        .iter()
+                        .filter(|s| s.kind == kind)
+                        .map(|s| (level.clone(), s.code.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let sequential = self
+            .root_file
+            .other
+            .get("extensions")
+            .and_then(|e| e.pointer("/bruno/scripts/flow"))
+            == Some(&Value::String("sequential".into()));
+        let after = if sequential {
+            of("after-response", &mut levels.iter())
+        } else {
+            of("after-response", &mut levels.iter().rev())
+        };
+        ScriptPlan {
+            before: of("before-request", &mut levels.iter()),
+            after,
+        }
+    }
+
     pub fn name(&self) -> String {
         name_of(self.root_file.info.as_ref(), &self.root)
+    }
+
+    pub fn load_secrets(&mut self, store: &dyn SecretStore) {
+        for environment in &mut self.environments {
+            for variable in environment.variables.iter_mut().filter(|v| v.is_secret()) {
+                let name = variable.name.as_deref().unwrap_or_default();
+                let key = secret_key(&self.root, &environment.name, name);
+                variable.value = store.get(&key).map(Value::String);
+            }
+        }
     }
 
     pub fn environment(&self, name: &str) -> Option<&Environment> {
@@ -352,6 +639,49 @@ impl Collection {
             items = children;
         }
         folders
+    }
+
+    pub fn settings(&self, path: &Path, request: Option<&Settings>) -> InheritedSettings {
+        let http = |d: &RequestDefaults| {
+            d.settings
+                .as_ref()
+                .and_then(|s| s.http.clone())
+                .unwrap_or_default()
+        };
+        let mut levels = vec![(request.cloned().unwrap_or_default(), AuthSource::Request)];
+        levels.extend(
+            self.folders(path)
+                .into_iter()
+                .rev()
+                .map(|(name, d)| (http(d), AuthSource::Folder(name.to_string()))),
+        );
+        levels.push((
+            self.root_file
+                .request
+                .as_ref()
+                .map(http)
+                .unwrap_or_default(),
+            AuthSource::Collection,
+        ));
+        let mut result = InheritedSettings {
+            settings: Settings {
+                other: levels[0].0.other.clone(),
+                ..Settings::default()
+            },
+            sources: BTreeMap::new(),
+        };
+        for (name, field) in SETTING_FIELDS {
+            if let Some((value, source)) = levels.iter_mut().find_map(|(settings, source)| {
+                field(settings)
+                    .clone()
+                    .filter(|v| v != "inherit")
+                    .map(|v| (v, source.clone()))
+            }) {
+                *field(&mut result.settings) = Some(value);
+                result.sources.insert(name, source);
+            }
+        }
+        result
     }
 
     pub fn auth(
@@ -383,7 +713,11 @@ impl Collection {
         environment: Option<&Environment>,
         request: &RequestFile,
     ) -> BTreeMap<String, String> {
-        let mut variables = BTreeMap::new();
+        let mut variables: BTreeMap<String, String> = self
+            .process_env
+            .iter()
+            .map(|(name, value)| (format!("process.env.{name}"), value.clone()))
+            .collect();
         let mut add = |list: &[Variable]| {
             for v in list.iter().filter(|v| v.disabled != Some(true)) {
                 if let (Some(name), Some(text)) = (&v.name, v.text()) {
@@ -438,6 +772,8 @@ pub enum SaveError {
     },
     #[error(transparent)]
     Load(#[from] LoadError),
+    #[error("cannot save a secret value: {0}")]
+    Secret(String),
 }
 
 pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
@@ -461,7 +797,7 @@ fn save_file<T: Serialize>(path: &Path, file: &T) -> Result<(), SaveError> {
         })
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Item {
     pub path: PathBuf,
     pub name: String,
@@ -469,7 +805,7 @@ pub struct Item {
     pub kind: ItemKind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ItemKind {
     Folder(Vec<Item>, RequestDefaults),
     Request(Box<RequestFile>),
@@ -511,13 +847,30 @@ pub fn load_collection(root: &Path) -> Result<Collection, LoadError> {
     let mut errors = Vec::new();
     let items = load_dir(root, &skip, &mut errors);
     let environments = load_environments(&root.join("environments"), &mut errors);
+    let process_env = load_dot_env(&root.join(".env"), &mut errors);
     Ok(Collection {
         root: path,
         root_file,
         items,
         environments,
+        process_env,
         errors,
     })
+}
+
+fn load_dot_env(path: &Path, errors: &mut Vec<LoadError>) -> BTreeMap<String, String> {
+    if !path.exists() {
+        return BTreeMap::new();
+    }
+    dotenvy::from_path_iter(path)
+        .and_then(|pairs| pairs.collect::<Result<BTreeMap<_, _>, _>>())
+        .unwrap_or_else(|e| {
+            errors.push(LoadError::Parse {
+                path: path.to_path_buf(),
+                message: e.to_string(),
+            });
+            BTreeMap::new()
+        })
 }
 
 fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment> {
@@ -528,7 +881,15 @@ fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "yml"))
-        .filter_map(|p| load_yaml(&p).map_err(|e| errors.push(e)).ok())
+        .filter_map(|p| {
+            load_yaml::<Environment>(&p)
+                .map(|environment| Environment {
+                    path: p,
+                    ..environment
+                })
+                .map_err(|e| errors.push(e))
+                .ok()
+        })
         .collect();
     environments.sort_by(|a, b| a.name.cmp(&b.name));
     environments

@@ -633,9 +633,8 @@ Tools for the media: macOS screenshot (`Command + Shift + 5`) and Kap or a simil
 
 ## 10. Ideas for version 2 (do not build now)
 
-Version 1.1 (section 11) does environments, `{{variables}}` and `auth: inherit`. These ideas stay open:
+Version 1.1 (section 11) does environments, `{{variables}}` and `auth: inherit`. Version 1.2 (section 12) does secrets in the macOS keychain, scripts and OAuth 2. These ideas stay open:
 
-- Secrets in the macOS keychain (`keyring` crate).
 - Request history.
 - A command-line runner that uses the same `engine` crate.
 - Windows and Linux builds.
@@ -802,5 +801,259 @@ Open items after version 1.1:
 
 ### 11.10 After version 1.1
 
-- [ ] The top bar shows the Tern logo (`crates/app/assets/icon.png`) at the left of the toolbar. It has the alt text "Tern logo".
-- [ ] The README has a GIF of the main flow (section 8.1, item 2): select a request, select an environment, send, see formatted JSON.
+- [x] The top bar shows the Tern logo (`crates/app/assets/icon.png`) at the left of the toolbar, on a light tile. It has the alt text "Tern logo".
+- [x] The README has a GIF of the main flow (section 7.3, item 2): select a request, select an environment, send, see formatted JSON.
+
+---
+
+## 12. Version 1.2
+
+Version 1.1 made Tern useful for collections without secrets or scripts. Version 1.2 makes Tern useful for typical real collections: a request gets a token with a secret or a script, keeps the token in a variable, and the next requests use it.
+
+### 12.1 Scope changes
+
+| Item | Version 1.1 | Version 1.2 |
+|---|---|---|
+| Secret variables | Shown as missing. | The value is in the macOS keychain (target 1). |
+| Environment editing | Not supported. | An environment editor (target 1). |
+| `{{process.env.NAME}}` | Missing. | Read from `.env` in the collection folder (target 2). |
+| Dynamic variables (`{{$guid}}`) | Missing. | The variables that need no data set (target 2). |
+| Runtime variables | Not supported. | Kept in memory for each open collection. Highest precedence (target 2). |
+| Scripts | Kept, not run. | `before-request` and `after-response` scripts run at the collection, folder and request levels (target 3). |
+| OAuth 2 | Kept, not sent. | Client credentials and password flows (target 4). |
+| Folder and collection settings | Not used. | Used when a request setting is missing or `inherit`. `encodeUrl` is used (target 5). |
+
+These items stay out of scope: GraphQL, gRPC, WebSocket, a command-line interface, Windows and Linux, import and export, test scripts (`type: tests`) and Chai tests, `runtime.actions`, Digest, NTLM, Amazon Web Services Signature 4, WSSE, OAuth 1, `.bru` collections, global environments, external secret providers and environment `extends`. Tern loads files with these items and keeps them when it saves.
+
+### 12.2 File format additions
+
+Sources: `opencollection-dev/opencollection`, `packages/oc-types/src` (files `common/variables.ts`, `common/scripts.ts`, `common/auth-oauth2.ts`, `common/request-defaults.ts`, `requests/http.ts`, `config/environments.ts`), and docs.usebruno.com (variables, secrets management, script flow, JavaScript reference).
+
+| Data | Where |
+|---|---|
+| Secret variable | Environment file: `secret: true`, `name`, optional `disabled`. No `value` key. |
+| Process environment | `<collection>/.env`. `KEY=value`, `#` comments, double quotes for values with `#` or new lines. Use `{{process.env.KEY}}`. |
+| Dynamic variable | `{{$guid}}`, `{{$timestamp}}` (seconds) and others (section 12.5). |
+| Request scripts | Request file: `runtime.scripts`: a list of `{ type, code }`. |
+| Folder and collection scripts | `folder.yml` and `opencollection.yml`: `request.scripts`. |
+| Script type | `before-request`, `after-response`. Tern keeps `tests` and `hooks`, and does not run them. |
+| Script flow | `opencollection.yml`: `extensions.bruno.scripts.flow`: `sandwich` (default) or `sequential`. |
+| Actions | Request file: `runtime.actions`. Kept, not run. |
+| OAuth 2 | `auth: { type: oauth2, flow, accessTokenUrl, refreshTokenUrl, credentials, resourceOwner, scope, tokenConfig, settings }`. |
+| OAuth 2 flows | `client_credentials`, `resource_owner_password_credentials` (Bruno calls it "password"), `authorization_code`, `implicit`. |
+| OAuth 2 credentials | `credentials: { clientId, clientSecret, placement }`. `placement` is `basic_auth_header` or `body`. |
+| OAuth 2 resource owner | `resourceOwner: { username, password }`. |
+| OAuth 2 token | `tokenConfig: { placement: { header: <prefix> } }` or `{ query: <parameter name> }`. |
+| OAuth 2 settings | `settings: { autoFetchToken, autoRefreshToken }`. |
+| Folder and collection settings | `folder.yml` and `opencollection.yml`: `request.settings.http`: the same keys as the request `settings`. |
+
+Example login request with a script:
+
+```yaml
+info:
+  name: Login
+  type: http
+http:
+  method: POST
+  url: "{{baseUrl}}/login"
+  body:
+    type: json
+    data: '{ "password": "{{password}}" }'
+runtime:
+  scripts:
+    - type: after-response
+      code: bru.setVar("token", res.getBody().token);
+```
+
+Example OAuth 2 authentication:
+
+```yaml
+auth:
+  type: oauth2
+  flow: client_credentials
+  accessTokenUrl: "{{baseUrl}}/oauth/token"
+  credentials:
+    clientId: tern
+    clientSecret: "{{clientSecret}}"
+    placement: basic_auth_header
+  tokenConfig:
+    placement:
+      header: Bearer
+  settings:
+    autoFetchToken: true
+    autoRefreshToken: true
+```
+
+### 12.3 Schedule
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 0 | `feature/plan-1.2` | This section. `PLAN.md` is restored (it was removed in pull request #33). | Done |
+| 1 | `feature/secrets` | Secret values and environment editing. | Done |
+| 2 | `feature/variable-types` | Process environment, dynamic and runtime variables. | Done |
+| 3 | `feature/scripts` | Scripts. | Done |
+| 4 | `feature/oauth2` | OAuth 2. | Done. PKCE and the implicit flow are cut. |
+| 5 | `feature/inherited-settings` | Folder and collection settings. | Done |
+| 6 | `release/1.2.0` | README, demo collection, version 1.2.0. Merge into `main` and `develop`. Tag `v1.2.0`. | Done |
+
+Cut list, in this order: the authorization code flow with PKCE, target 5, dynamic variables that need data sets, the runtime variables panel (keep the variables).
+
+### 12.4 Target 1: secret values and environment editing
+
+Design:
+
+- `collection`: a trait `SecretStore` with `get`, `set` and `delete`. A `MemoryStore` for tests. The key of a secret is the collection folder (the full path), the environment name and the variable name.
+- `app`: a `Keychain` type that uses the `keyring` crate (the macOS keychain). Service name: `Tern`. Account: `<collection folder>|<environment>|<variable>`. Only `main` creates it. The tests use `MemoryStore`.
+- `collection`: `Variable` gets a `secret` field. `Environment` gets the path of its file (not saved in the file).
+- `collection`: `save_environment(path, environment)` uses the same safe save as `save_request`. A secret variable is saved with no `value`, always.
+- `collection`: `Collection::variables` gets the secret values from the `SecretStore`.
+- `app`: an environment editor window. It opens from an "Edit environment" button next to the environment selector. Each row: enabled, name, value, secret, remove. "Add variable". A secret value shows as dots, with a "Show" button. "Save" writes the file and the keychain. Rename the environment is out of scope: the file name stays.
+- `app`: when a variable becomes secret, its value goes to the keychain and leaves the file. When a secret becomes a normal variable, its value goes back into the file and leaves the keychain.
+- `app`: the missing-variables warning names a secret with no value, and has an "Edit environment" button.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `secret_variable_round_trip` | `secret: true` with no value loads and saves with no lost data. |
+| `memory_store_set_get_delete` | The test store works. |
+| `secret_values_come_from_store` | `Collection::variables` uses the store for a secret variable. |
+| `save_environment_never_writes_secret_values` | A secret with a value in memory is saved with no `value` key. |
+| `save_environment_keeps_unknown_fields` | Round trip of an edited environment. |
+| App tests | The editor adds, removes, renames, turns off and changes variables. A secret shows dots, and "Show" shows the value. Save writes the file and the store. Marking a variable secret moves the value to the store. The warning has an "Edit environment" button. |
+
+### 12.5 Target 2: more variable types
+
+Design:
+
+- `collection`: `load_collection` reads `<collection>/.env` with the `dotenvy` parser into `Collection::process_env`. Bruno reads only the `.env` file at the root of the collection folder. Tern does the same. Tern never writes `.env` values to a file.
+- `engine`: `{{process.env.NAME}}` and `{{process.env['NAME']}}` use the process environment. These variables are not in the precedence list.
+- `engine`: dynamic variables. A new value for each use. Supported: `$guid`, `$randomUUID`, `$timestamp` (seconds), `$isoTimestamp`, `$randomInt` (0 to 1000), `$randomBoolean`, `$randomAlphaNumeric`, `$randomNanoId`, `$randomHexColor`, `$randomIP`, `$randomIPV4`, `$randomIPV6`, `$randomMACAddress`, `$randomSemver`, `$randomLatitude`, `$randomLongitude`, `$randomPassword`, `$randomBankAccount`, `$randomPrice`. The other Bruno dynamic variables need the faker.js data sets. They are not supported, and the missing-variables warning names them.
+- `engine`: `interpolate` and `missing_variables` take a `Resolver` with the variables, the process environment and the dynamic variables.
+- `app`: runtime variables. A map for each open collection, in memory only. They are first in the order of precedence, as in Bruno: runtime, request, folder, environment, collection.
+- `app`: a "Runtime variables" panel lists the runtime variables, with a "Clear" button.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `loads_dot_env` | Quotes, comments and `export` lines. No `.env` file is not an error. |
+| `process_env_variables` | Both notations. A missing name is in the missing list. |
+| `dynamic_variables_have_the_right_format` | Each supported name. Two uses give two values. |
+| `unsupported_dynamic_variable_is_missing` | `{{$randomFirstName}}` stays and is in the missing list. |
+| `runtime_variables_come_first` | Runtime over request over folder over environment over collection. |
+| App tests | The panel lists runtime variables. "Clear" removes them. |
+
+### 12.6 Target 3: scripts
+
+Design:
+
+- JavaScript engine: decision in section 12.10.
+- A new crate `crates/script`. It depends on `collection` and the JavaScript engine. It knows nothing about HTTP.
+- `script::run(code, context) -> Result<(), ScriptError>`. The context has the request (method, URL, headers, body), the response (after the request), the runtime variables, the environment variables, the process environment and the console lines. The script changes the context. The caller uses the changes.
+- Interface (a subset of Bruno):
+  - `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`.
+  - `req.getUrl`, `req.setUrl`, `req.getMethod`, `req.setMethod`, `req.getHeader`, `req.setHeader`, `req.getBody`, `req.setBody`. Header names are not case-sensitive. `req.getBody` parses a JSON body. `req.setBody` with an object writes JSON.
+  - `res.getStatus`, `res.getHeader`, `res.getHeaders`, `res.getBody`, `res.getResponseTime`, and the properties `res.status`, `res.headers`, `res.body`, `res.responseTime`. `res.getBody` parses a JSON body. Header names are lowercase.
+  - `console.log`, `console.warn`, `console.error`.
+- Isolation: no file system, no network, no timers, no modules. Each script has a time limit of 5 seconds (the interrupt handler of the engine). A script cannot crash Tern.
+- Order of execution, from the Bruno documentation (script flow):
+  - `before-request`: collection, then each folder from the outside in, then the request.
+  - `after-response`, flow `sandwich` (the default): request, then each folder from the inside out, then the collection.
+  - `after-response`, flow `sequential`: collection, then each folder from the outside in, then the request.
+- The pipeline of a send: (1) resolve the variables, (2) run the `before-request` scripts on the request before interpolation, (3) interpolate with the variables, which now include the runtime variables that the scripts set, (4) send, (5) run the `after-response` scripts.
+- A script error has the level (collection, folder name, or request), the script type, the line and the message. An error in a `before-request` script stops the send. The response panel shows the error.
+- `bru.setEnvVar` decision: as in Bruno 4, the value is saved in the environment file of the selected environment. If the variable is secret, the value goes to the keychain, not to the file. A new variable is added as a normal variable. With no selected environment, `bru.setEnvVar` is an error.
+- The response gets a "Console" tab with the console lines of all scripts of the send, with the level of each line.
+- The runner runs the scripts. Runtime variables stay set between the requests of one run, so request chaining works.
+- `tests` and `hooks` scripts and `runtime.actions` are kept in the file and not run.
+- Fixture: `fixtures/collections/chain`. A login request sets `token` with a script. The next request uses `{{token}}`. The collection also has a secret variable and an OAuth 2 request (target 4).
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `scripts_round_trip` | Scripts at all levels and the `flow` setting keep all data. |
+| `bru_variables` | `getVar`, `setVar`, `getEnvVar`, `setEnvVar`, `getProcessEnv`. |
+| `req_interface` | Each `req` function, also for a JSON body. |
+| `res_interface` | Each `res` function and property, also for a JSON body. |
+| `console_lines` | The three levels and the order. |
+| `script_error_has_line` | A thrown error and a syntax error give the line and the message. |
+| `endless_script_stops` | `while (true) {}` stops after the time limit. |
+| `no_file_or_network_access` | `require`, `fetch` and `import` are not defined. |
+| `sandwich_and_sequential_order` | The order of the levels for both flows. |
+| `before_request_error_stops_send` | The mock server gets no request. |
+| `set_env_var_saves_file_and_keychain` | A normal variable goes to the file. A secret goes to the store. |
+| `chain_fixture` | Login, then the next request sends the token (window and runner, mock server). |
+
+### 12.7 Target 4: OAuth 2
+
+Design:
+
+- `collection`: `Auth::Oauth2` with the keys of section 12.2. Each part has an `other` map.
+- `engine`: `oauth2::fetch_token(auth, variables) -> Token`. A form `POST` to `accessTokenUrl` with `grant_type` `client_credentials` or `password`, and `scope`. The client credentials go in a Basic authentication header (`basic_auth_header`, the default) or in the body (`body`). A token has the access token, the refresh token and the time when it expires.
+- `engine`: `oauth2::refresh_token(auth, token, variables)`. `grant_type=refresh_token`, to `refreshTokenUrl`, or to `accessTokenUrl` when it is empty.
+- `engine`: the token goes in the header `Authorization: <prefix> <token>` (prefix `Bearer` if not set), or in the query parameter that `tokenConfig.placement.query` names.
+- `app`: tokens are in memory for each collection. The key is the token address, the client identifier, the flow and the user name, after interpolation.
+- `app`: before a send, if `autoFetchToken` is not false and there is no token, Tern gets a token. If the token has expired and `autoRefreshToken` is not false, Tern uses the refresh token, or gets a new token when there is no refresh token.
+- `app`: the Auth tab shows the OAuth 2 fields and the token state: "No token", "Valid until <time>" or "Expired". Buttons: "Get token", "Clear token".
+- OAuth 2 works with `auth: inherit` and with `{{variables}}` in all fields.
+- The authorization code flow with PKCE and the implicit flow: first in the cut list. If they are cut, the Auth tab says "This OAuth 2 flow is not supported".
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `oauth2_round_trip` | All flows and keys keep all data. |
+| `client_credentials_token` | Basic header and body placement. Scope. Mock server. |
+| `password_token` | User name and password in the form. |
+| `token_placement` | Header with prefix, query parameter. |
+| `refresh_token` | An expired token is refreshed. |
+| `token_error` | A 401 from the token address shows the error, and Tern does not send the request. |
+| App tests | Auto fetch before a send, inherited OAuth 2, the token state, "Get token" and "Clear token". |
+
+### 12.8 Target 5: folder and collection settings
+
+Design:
+
+- `collection`: `RequestDefaults` gets `settings` (the `http` part of `request.settings`).
+- `collection`: `Collection::settings(path, request_settings)` gives each setting and its source, with the same lookup as `Collection::auth`: the request, then the nearest folder, then the collection. A missing value and `inherit` go to the next level.
+- `app`: the Settings tab shows the source of each value that the request does not set, for example "Inherited from folder Users".
+- `engine`: `encodeUrl`. When it is true, the query parameter names and values are percent-encoded as a component (so `&`, `=` and `+` in a value stay part of the value). When it is false or missing, Tern sends the address as it is written. The address must still be a valid URL.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `settings_defaults_round_trip` | `request.settings` keeps all data. |
+| `inherited_settings` | Request, folder, collection, `inherit`, and missing values. |
+| `encode_url` | True and false give the expected address on the mock server. |
+| App tests | The Settings tab shows the source. |
+
+### 12.9 Definition of done (version 1.2)
+
+- [x] This section has a status for each item.
+- [x] All checks pass. All code except `main`, the native file dialogs and the keychain calls has 100% coverage.
+- [x] The kumo collection still loads, sends and saves back with no change.
+- [x] The `chain` fixture (a secret, a login script, request chaining and OAuth 2 client credentials) works in the window and in the runner, with a mock server.
+- [x] The demo collection has at least one script and one secret.
+- [x] The README "Features", "Not supported" and "Security" sections are correct for version 1.2.
+- [x] `release/1.2.0` is merged into `main` and `develop`. Tag `v1.2.0` is on `main`.
+
+### 12.10 Decisions
+
+| Decision | Reason |
+|---|---|
+| Restore `PLAN.md` | Pull request #33 removed it. The version 1.2 handoff asks for section 12 in `PLAN.md`. |
+| JavaScript engine: `rquickjs` 0.15 (QuickJS) | Measured on this Mac, a small program that runs a JSON loop 1,000 times. `rquickjs`: release build 9 s, binary 1.6 MB, run 0.19 s. `boa_engine` 0.22: release build 35 s, binary 12.9 MB, run 2.77 s. QuickJS has an interrupt handler for the time limit, and no file system or network functions unless the program adds them. It is a C library, but `cc` builds it with no other tools. |
+| `bru.setEnvVar` saves to the environment file, secrets to the keychain | Bruno 4 saves all environment writes to disk. Tern must never write a secret value into a file. |
+| Scripts run before interpolation | A `before-request` script can set a variable that the same request uses. `req.getUrl` gives the address with `{{variables}}`, as the Bruno documentation says. |
+| Only the root `.env` file | The Bruno documentation names only the `.env` file at the root of the collection folder. |
+| No faker.js data sets | They are large. The dynamic variables without data sets cover IDs, times and numbers. |
+| OAuth 2 tokens only in memory | A token is a secret. Tern gets a new token after a restart. |
+| OAuth 2 tokens in one store in `engine` | The window and the runner use the same tokens with no extra code. The limit: two open collections with the same token address, client identifier, flow and user name share a token. Give each collection its own store if Tern opens more than one window. |
+| OAuth 2 flows that are not supported load as unsupported auth | The `flow` enum has only `client_credentials` and `resource_owner_password_credentials`. Other flows fail to parse as known auth, so Tern keeps them unchanged and does not send them. The Auth tab shows the message for an auth type that is not supported. |
+| Token state labels: "Token: none", "Token: valid", "Token: expired" | The labels are short. The expiry time is not shown. |
+| A failed refresh shows the error | Tern does not get a new token after a failed refresh. Select "Clear token", then "Get token". |
+| `encodeUrl` false or missing sends the query as it is written | Version 1.1 always form-encoded the query parameters. Now `encodeUrl: true` percent-encodes each name and value, and other values keep `&`, `=` and `+` as they are. The URL parser still encodes spaces and other characters that are not valid in a URL. |
+| Folder settings are boxed in `RequestDefaults` | Clippy found that the folder variant of the tree item became too large. |

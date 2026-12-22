@@ -13,8 +13,12 @@ fn walk(collection: &Collection, items: &[Item], requests: &mut Vec<PathBuf>) {
                     let variables = collection.variables(&item.path, Some(environment), file);
                     for used in text.split("{{").skip(1) {
                         let name = used.split("}}").next().unwrap();
+                        let secret = environment
+                            .variables
+                            .iter()
+                            .any(|v| v.secret == Some(true) && v.name.as_deref() == Some(name));
                         assert!(
-                            variables.contains_key(name),
+                            secret || variables.contains_key(name),
                             "{name} in {} has no value in {}",
                             item.path.display(),
                             environment.name
@@ -39,7 +43,10 @@ fn demo_example_loads_cleanly() {
     assert!(collection.errors.is_empty(), "{:?}", collection.errors);
     assert_eq!(collection.name(), "Tern Demo");
     let folders: Vec<_> = collection.items.iter().map(|i| i.name.as_str()).collect();
-    assert_eq!(folders, ["Basics", "Bodies", "Auth", "Responses"]);
+    assert_eq!(
+        folders,
+        ["Basics", "Bodies", "Auth", "Responses", "Scripts"]
+    );
     let environments: Vec<_> = collection
         .environments
         .iter()
@@ -48,5 +55,5 @@ fn demo_example_loads_cleanly() {
     assert_eq!(environments, ["httpbin", "local"]);
     let mut requests = Vec::new();
     walk(&collection, &collection.items, &mut requests);
-    assert_eq!(requests.len(), 15);
+    assert_eq!(requests.len(), 17);
 }

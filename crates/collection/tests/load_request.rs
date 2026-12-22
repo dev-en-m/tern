@@ -2,8 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use collection::{
-    Auth, AuthField, Body, BodyField, LoadError, MultipartKind, MultipartValue, ParamKind,
-    Placement, RequestFile, load_request,
+    Auth, AuthField, Body, BodyField, CredentialPlacement, LoadError, MultipartKind,
+    MultipartValue, OAuth2Flow, ParamKind, Placement, RequestFile, TokenPlacement, load_request,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -131,10 +131,54 @@ fn loads_each_auth_type() {
 
 #[test]
 fn unknown_auth_does_not_fail() {
-    match auth("oauth2-auth.yml") {
-        AuthField::Unsupported(value) => assert_eq!(value["type"], "oauth2"),
+    match auth("oauth2-implicit.yml") {
+        AuthField::Unsupported(value) => assert_eq!(value["flow"], "implicit"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn oauth2_client_credentials_loads() {
+    let AuthField::Known(Auth::Oauth2(config)) = auth("oauth2-auth.yml") else {
+        panic!("not oauth2");
+    };
+    assert_eq!(config.flow, OAuth2Flow::ClientCredentials);
+    assert_eq!(
+        config.access_token_url.as_deref(),
+        Some("https://auth.example.com/token")
+    );
+    let credentials = config.credentials.unwrap();
+    assert_eq!(credentials.client_id.as_deref(), Some("id"));
+    assert_eq!(credentials.client_secret.as_deref(), Some("secret"));
+    assert_eq!(credentials.placement, None);
+    assert_eq!(config.settings.unwrap().auto_fetch_token, Some(true));
+}
+
+#[test]
+fn oauth2_password_loads() {
+    let AuthField::Known(Auth::Oauth2(config)) = auth("oauth2-password.yml") else {
+        panic!("not oauth2");
+    };
+    assert_eq!(config.flow, OAuth2Flow::ResourceOwnerPasswordCredentials);
+    assert_eq!(
+        config.refresh_token_url.as_deref(),
+        Some("https://auth.example.com/refresh")
+    );
+    assert_eq!(
+        config.credentials.unwrap().placement,
+        Some(CredentialPlacement::Body)
+    );
+    let owner = config.resource_owner.unwrap();
+    assert_eq!(owner.username.as_deref(), Some("ada"));
+    assert_eq!(owner.password.as_deref(), Some("pw"));
+    assert_eq!(config.scope.as_deref(), Some("read write"));
+    assert_eq!(
+        config.token_config.unwrap().placement,
+        Some(TokenPlacement::Query("token".into()))
+    );
+    let settings = config.settings.unwrap();
+    assert_eq!(settings.auto_fetch_token, Some(false));
+    assert_eq!(settings.auto_refresh_token, Some(true));
 }
 
 #[test]
@@ -169,7 +213,7 @@ fn round_trip_keeps_unknown_fields() {
         assert_eq!(original, saved, "{}\n{yaml}", path.display());
         count += 1;
     }
-    assert_eq!(count, 9);
+    assert_eq!(count, 11);
 }
 
 #[test]

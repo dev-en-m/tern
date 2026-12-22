@@ -27,8 +27,8 @@ fn save_keeps_every_fixture_unchanged() {
         );
         count += 1;
     }
-    assert_eq!(count, 9);
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 9);
+    assert_eq!(count, 11);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 11);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn save_writes_an_edit() {
         again.http.unwrap().url.as_deref(),
         Some("https://changed.example.com")
     );
-    assert!(again.runtime.unwrap().other.contains_key("scripts"));
+    assert_eq!(again.runtime.unwrap().scripts.len(), 1);
 }
 
 #[test]

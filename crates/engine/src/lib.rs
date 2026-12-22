@@ -13,6 +13,12 @@ use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::CONTENT_TYPE;
 use serde_json::Value;
 
+mod dynamic;
+mod oauth2;
+
+pub use dynamic::iso_timestamp;
+pub use oauth2::{TokenState, clear_token, get_token, token_state};
+
 pub type Variables = BTreeMap<String, String>;
 
 const NESTING: usize = 5;
@@ -23,6 +29,7 @@ pub struct Options {
     pub timeout: Duration,
     pub follow_redirects: bool,
     pub max_redirects: usize,
+    pub encode_url: bool,
 }
 
 impl Default for Options {
@@ -32,6 +39,7 @@ impl Default for Options {
             timeout: Duration::from_secs(30),
             follow_redirects: true,
             max_redirects: 5,
+            encode_url: false,
         }
     }
 }
@@ -51,6 +59,7 @@ impl Options {
             max_redirects: settings
                 .max_redirects()
                 .map_or(default.max_redirects, |n| n as usize),
+            encode_url: settings.encode_url().unwrap_or(default.encode_url),
         }
     }
 
@@ -63,6 +72,14 @@ impl Options {
     }
 }
 
+fn variable_name(text: &str) -> String {
+    let name = text.trim();
+    name.strip_prefix("process.env[")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .map(|key| format!("process.env.{}", key.trim_matches(['\'', '"'])))
+        .unwrap_or_else(|| name.to_string())
+}
+
 fn replace(text: &str, variables: &Variables, depth: usize) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -72,9 +89,13 @@ fn replace(text: &str, variables: &Variables, depth: usize) -> String {
         };
         let end = start + length + 4;
         out.push_str(&rest[..start]);
-        match variables.get(rest[start + 2..end - 2].trim()) {
+        let name = variable_name(&rest[start + 2..end - 2]);
+        match variables.get(&name) {
             Some(value) if depth > 0 => out.push_str(&replace(value, variables, depth - 1)),
-            _ => out.push_str(&rest[start..end]),
+            _ => match dynamic::value(&name) {
+                Some(value) => out.push_str(&value),
+                None => out.push_str(&rest[start..end]),
+            },
         }
         rest = &rest[end..];
     }
@@ -108,7 +129,7 @@ pub fn missing_variables(http: &HttpDetails, variables: &Variables) -> Vec<Strin
         while let Some(start) = rest.find("{{")
             && let Some(length) = rest[start + 2..].find("}}")
         {
-            missing.insert(rest[start + 2..start + 2 + length].trim().to_string());
+            missing.insert(variable_name(&rest[start + 2..start + 2 + length]));
             rest = &rest[start + length + 4..];
         }
     });
@@ -184,6 +205,10 @@ pub enum EngineError {
     InvalidJson(String),
     #[error("The file was not found: {0}")]
     FileNotFound(PathBuf),
+    #[error("{0}")]
+    Script(String),
+    #[error("OAuth 2: {0}")]
+    OAuth2(String),
 }
 
 enum Payload {
@@ -257,7 +282,19 @@ fn enabled(disabled: Option<bool>) -> bool {
     disabled != Some(true)
 }
 
-fn build_url(http: &HttpDetails) -> Result<Url, EngineError> {
+fn component(text: &str) -> String {
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
     let raw = http.url.as_deref().unwrap_or_default().trim();
     if raw.is_empty() {
         return Err(EngineError::EmptyUrl);
@@ -291,11 +328,19 @@ fn build_url(http: &HttpDetails) -> Result<Url, EngineError> {
         .filter(|p| p.kind == ParamKind::Query)
         .collect();
     if !query.is_empty() {
-        url.set_query(None);
-        let mut pairs = url.query_pairs_mut();
-        for p in query.into_iter().filter(|p| enabled(p.disabled)) {
-            pairs.append_pair(&p.name, &p.value);
-        }
+        let part = |text: &str| {
+            if encode {
+                component(text)
+            } else {
+                text.to_string()
+            }
+        };
+        let text: Vec<String> = query
+            .into_iter()
+            .filter(|p| enabled(p.disabled))
+            .map(|p| format!("{}={}", part(&p.name), part(&p.value)))
+            .collect();
+        url.set_query(Some(&text.join("&")));
     }
 
     if let Some(AuthField::Known(Auth::Apikey {
@@ -318,8 +363,10 @@ pub fn send(
     base_dir: &Path,
     options: &Options,
 ) -> Result<Response, EngineError> {
-    let http = &interpolate(http, &options.variables);
-    let url = build_url(http)?;
+    let mut http = interpolate(http, &options.variables);
+    oauth2::authorize(&mut http, options.timeout)?;
+    let http = &http;
+    let url = build_url(http, options.encode_url)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
         .map_err(|_| EngineError::BadMethod(method_text.clone()))?;
@@ -360,15 +407,7 @@ pub fn send(
             let body = response.bytes()?.to_vec();
             Ok((status, headers, body, start.elapsed()))
         });
-    let (status, headers, body, duration) = result.map_err(|e| {
-        if e.is_timeout() {
-            EngineError::Timeout
-        } else if e.is_connect() {
-            EngineError::Connect(describe(&e))
-        } else {
-            EngineError::Request(describe(&e))
-        }
-    })?;
+    let (status, headers, body, duration) = result.map_err(request_error)?;
 
     Ok(Response {
         status: status.as_u16(),
@@ -383,6 +422,16 @@ pub fn send(
         headers,
         body,
     })
+}
+
+fn request_error(e: reqwest::Error) -> EngineError {
+    if e.is_timeout() {
+        EngineError::Timeout
+    } else if e.is_connect() {
+        EngineError::Connect(describe(&e))
+    } else {
+        EngineError::Request(describe(&e))
+    }
 }
 
 fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> RequestBuilder {
@@ -400,7 +449,7 @@ fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> Req
                 value,
                 placement: None | Some(Placement::Header),
             } => request.header(key, value.as_deref().unwrap_or_default()),
-            Auth::Apikey { .. } => request,
+            Auth::Apikey { .. } | Auth::Oauth2(_) => request,
         };
     }
     request

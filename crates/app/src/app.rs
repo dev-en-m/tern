@@ -3,15 +3,19 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
+use collection::OAuth2;
 use collection::{
-    Assertion, AuthField, AuthSource, Collection, HttpDetails, RequestFile, load_collection,
+    AuthField, AuthSource, Collection, HttpDetails, MemoryStore, RequestFile, SecretStore,
+    Variable, load_collection, save_environment,
 };
 use eframe::egui;
-use engine::{EngineError, Options, Response, Variables};
+use engine::{EngineError, Response, TokenState, Variables};
 
 use crate::editor;
+use crate::env_editor::{self, EnvEditor};
+use crate::pipeline::{self, Outcome};
 use crate::response::{self, ResponseView};
-use crate::runner::{self, Runner};
+use crate::runner::{self, Prepared, Runner};
 use crate::tree::{self, Action};
 
 pub struct RequestTab {
@@ -19,7 +23,14 @@ pub struct RequestTab {
     edit: RequestFile,
     editor_tab: editor::Tab,
     response: Option<ResponseView>,
-    in_flight: Option<Receiver<ResponseView>>,
+    in_flight: Option<Receiver<Outcome>>,
+    token: TokenJob,
+}
+
+#[derive(Default)]
+struct TokenJob {
+    receiver: Option<Receiver<Result<(), EngineError>>>,
+    error: Option<String>,
 }
 
 impl RequestTab {
@@ -37,19 +48,22 @@ impl RequestTab {
             })
     }
 
-    fn poll(&mut self) {
-        let Some(receiver) = &self.in_flight else {
-            return;
-        };
-        self.response = Some(match receiver.try_recv() {
-            Ok(view) => view,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => ResponseView::new(
-                Vec::new(),
-                Err(EngineError::Request("The request stopped.".into())),
+    fn poll(&mut self) -> Option<(Variables, Variables)> {
+        let receiver = self.in_flight.as_ref()?;
+        let (view, changes) = match receiver.try_recv() {
+            Ok(outcome) => (outcome.view, Some((outcome.runtime, outcome.env_changes))),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => (
+                ResponseView::new(
+                    Vec::new(),
+                    Err(EngineError::Request("The request stopped.".into())),
+                ),
+                None,
             ),
-        });
+        };
+        self.response = Some(view);
         self.in_flight = None;
+        changes
     }
 }
 
@@ -67,8 +81,18 @@ fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
     ctx.load_texture("logo", image, options)
 }
 
+pub struct Store(Box<dyn SecretStore>);
+
+impl Default for Store {
+    fn default() -> Self {
+        Self(Box::new(MemoryStore::default()))
+    }
+}
+
 #[derive(Default)]
 pub struct App {
+    secrets: Store,
+    env_editor: Option<EnvEditor>,
     logo: Option<egui::TextureHandle>,
     collection: Option<Collection>,
     error: Option<String>,
@@ -78,6 +102,7 @@ pub struct App {
     deleting: Option<PathBuf>,
     naming: Option<Naming>,
     environment: Option<String>,
+    runtime: Variables,
     runner: Option<Runner>,
 }
 
@@ -102,9 +127,19 @@ pub struct Naming {
 }
 
 impl App {
+    pub fn with_store(store: Box<dyn SecretStore>) -> Self {
+        Self {
+            secrets: Store(store),
+            ..Self::default()
+        }
+    }
+
     pub fn open(&mut self, dir: &Path) {
         match load_collection(dir) {
-            Ok(collection) => {
+            Ok(mut collection) => {
+                collection.load_secrets(self.secrets.0.as_ref());
+                self.env_editor = None;
+                self.runtime.clear();
                 self.environment = self
                     .environment
                     .take()
@@ -125,7 +160,10 @@ impl App {
             return;
         };
         match load_collection(&root) {
-            Ok(collection) => self.collection = Some(collection),
+            Ok(mut collection) => {
+                collection.load_secrets(self.secrets.0.as_ref());
+                self.collection = Some(collection);
+            }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
@@ -145,7 +183,9 @@ impl App {
                     .environment
                     .as_deref()
                     .and_then(|name| collection.environment(name));
-                collection.variables(&tab.path, environment, &tab.edit)
+                let mut variables = collection.variables(&tab.path, environment, &tab.edit);
+                variables.extend(self.runtime.clone());
+                variables
             }
             _ => Variables::new(),
         }
@@ -192,6 +232,7 @@ impl App {
             editor_tab: editor::Tab::default(),
             response: None,
             in_flight: None,
+            token: TokenJob::default(),
         });
         self.active = self.tabs.len() - 1;
     }
@@ -399,13 +440,81 @@ impl App {
             .environment
             .as_deref()
             .and_then(|name| collection.environment(name));
-        let jobs = runner::jobs(collection, &scope, environment);
+        let jobs = runner::jobs(collection, &scope, environment, &self.runtime);
         self.runner = Some(Runner::start(
             title,
             jobs,
             collection.root.clone(),
             ctx.clone(),
         ));
+    }
+
+    fn apply_changes(&mut self, runtime: Variables, env_changes: Variables) {
+        self.runtime.extend(runtime);
+        let Some(collection) = &mut self.collection else {
+            return;
+        };
+        let Some(environment) = self
+            .environment
+            .as_deref()
+            .and_then(|name| collection.environments.iter_mut().find(|e| e.name == name))
+            .filter(|_| !env_changes.is_empty())
+        else {
+            return;
+        };
+        for (name, value) in env_changes {
+            let value = Some(serde_json::Value::String(value));
+            match environment
+                .variables
+                .iter_mut()
+                .find(|v| v.name.as_deref() == Some(name.as_str()))
+            {
+                Some(variable) => variable.value = value,
+                None => environment.variables.push(Variable {
+                    secret: None,
+                    name: Some(name),
+                    value,
+                    disabled: None,
+                    other: Default::default(),
+                }),
+            }
+        }
+        if let Err(e) = save_environment(&collection.root, environment, self.secrets.0.as_ref()) {
+            self.error = Some(e.to_string());
+        }
+    }
+
+    fn env_editor_window(&mut self, ctx: &egui::Context) {
+        let (Some(editor), Some(collection)) = (&mut self.env_editor, &self.collection) else {
+            return;
+        };
+        let action = egui::Window::new("Environment editor")
+            .show(ctx, |ui| env_editor::show(ui, editor))
+            .and_then(|r| r.inner)
+            .flatten();
+        match action {
+            Some(env_editor::Action::Save) => {
+                let name = editor.environment.name.clone();
+                match save_environment(
+                    &collection.root,
+                    &editor.environment,
+                    self.secrets.0.as_ref(),
+                ) {
+                    Ok(()) => {
+                        self.reload();
+                        self.env_editor = self
+                            .collection
+                            .as_ref()
+                            .and_then(|c| c.environment(&name))
+                            .cloned()
+                            .map(EnvEditor::new);
+                    }
+                    Err(e) => editor.error = Some(e.to_string()),
+                }
+            }
+            Some(env_editor::Action::Close) => self.env_editor = None,
+            None => {}
+        }
     }
 
     fn runner_window(&mut self, ctx: &egui::Context) {
@@ -417,8 +526,12 @@ impl App {
             .show(ctx, |ui| runner::show(ui, runner))
             .and_then(|r| r.inner)
             .unwrap_or(false);
+        let changes = std::mem::take(&mut runner.changes);
         if close {
             self.runner = None;
+        }
+        for (runtime, env_changes) in changes {
+            self.apply_changes(runtime, env_changes);
         }
     }
 
@@ -456,7 +569,10 @@ impl App {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
-        self.tabs.iter_mut().for_each(RequestTab::poll);
+        let changes: Vec<_> = self.tabs.iter_mut().filter_map(RequestTab::poll).collect();
+        for (runtime, env_changes) in changes {
+            self.apply_changes(runtime, env_changes);
+        }
         let mut clicked = Clicked::default();
         let mut run = None;
         let save_key = ui.input_mut(|i| {
@@ -474,7 +590,16 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let logo = self.logo.get_or_insert_with(|| load_logo(ui.ctx()));
-                ui.add(egui::Image::new((logo.id(), egui::vec2(20.0, 20.0))).alt_text("Tern logo"));
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(0xF4, 0xEE, 0xE6))
+                    .corner_radius(5)
+                    .inner_margin(1)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Image::new((logo.id(), egui::vec2(20.0, 20.0)))
+                                .alt_text("Tern logo"),
+                        );
+                    });
                 clicked.open = ui.button("Open collection").clicked();
                 let mut new = None;
                 if ui.button("New collection").clicked() {
@@ -501,6 +626,14 @@ impl App {
                 }
                 if let Some(collection) = &self.collection {
                     environment_selector(ui, collection, &mut self.environment);
+                    if let Some(environment) = self
+                        .environment
+                        .as_deref()
+                        .and_then(|name| collection.environment(name))
+                        && ui.button("Edit environment").clicked()
+                    {
+                        self.env_editor = Some(EnvEditor::new(environment.clone()));
+                    }
                 }
                 if ui
                     .add_enabled(can_add, egui::Button::new("Run collection"))
@@ -519,6 +652,7 @@ impl App {
         }
         let variables = self.variables();
         let mut action = None;
+        let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
             None => {
                 ui.weak("No collection open");
@@ -527,6 +661,8 @@ impl App {
                 ui.heading(collection.name());
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     action = tree::show(ui, &collection.items, self.selected());
+                    ui.separator();
+                    runtime_panel(ui, &mut runtime);
                     if !collection.errors.is_empty() {
                         ui.separator();
                         ui.colored_label(
@@ -540,6 +676,7 @@ impl App {
                 });
             }
         });
+        self.runtime = runtime;
         match action {
             Some(Action::Open(path)) => self.select(path),
             Some(Action::Rename(path, name)) => {
@@ -566,10 +703,18 @@ impl App {
                     if let Some(view) = &mut tab.response {
                         clicked.save_response = response::show(ui, view);
                     } else {
+                        ui.set_min_height(ui.available_height());
                         ui.spinner();
                     }
                 });
         }
+        let environment = self
+            .collection
+            .as_ref()
+            .zip(self.environment.as_deref())
+            .and_then(|(c, name)| c.environment(name))
+            .cloned();
+        let mut open_editor = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -632,16 +777,33 @@ impl App {
             }
             let missing = engine::missing_variables(&sent, &variables);
             if !missing.is_empty() {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!(
-                        "Missing variables: {}. Tern sends them as {{{{name}}}}.",
-                        missing.join(", ")
-                    ),
-                );
+                let secret = environment.as_ref().filter(|e| {
+                    e.variables.iter().any(|v| {
+                        v.secret == Some(true)
+                            && v.name.as_ref().is_some_and(|n| missing.contains(n))
+                    })
+                });
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!(
+                            "Missing variables: {}. Tern sends them as {{{{name}}}}.",
+                            missing.join(", ")
+                        ),
+                    );
+                    if let Some(environment) = secret
+                        && ui.button("Edit secrets").clicked()
+                    {
+                        open_editor = Some(EnvEditor::new(environment.clone()));
+                    }
+                });
             }
             ui.separator();
             let mut settings = tab.edit.settings.clone();
+            let token_config = (tab.editor_tab == editor::Tab::Auth)
+                .then(|| engine::interpolate(&sent, &variables).auth)
+                .flatten();
+            let inherited_settings = collection.settings(&tab.path, settings.as_ref());
             egui::ScrollArea::vertical().show(ui, |ui| {
                 editor::show(
                     ui,
@@ -649,29 +811,28 @@ impl App {
                     &mut settings,
                     &mut tab.editor_tab,
                     &inherited,
+                    &inherited_settings,
                 );
+                if let Some(config) = editor::oauth2_config(token_config.as_ref()) {
+                    token_row(ui, config, &mut tab.token);
+                }
             });
             if settings != tab.edit.settings {
                 tab.edit.settings = settings;
             }
             if send_clicked || (send_key && !busy) {
-                let mut sent = http.clone();
-                sent.auth = resolve(&http).0;
-                let options = Options::new(variables, tab.edit.settings.as_ref());
-                let assertions = tab
-                    .edit
-                    .runtime
-                    .as_ref()
-                    .map(|r| r.assertions.clone())
-                    .unwrap_or_default();
-                tab.in_flight = Some(spawn_send(
-                    sent,
-                    collection.root.clone(),
-                    options,
-                    assertions,
-                    ui.ctx().clone(),
-                ));
+                let mut file = tab.edit.clone();
+                file.http = Some(http.clone());
                 tab.response = None;
+                tab.in_flight = runner::prepare(
+                    collection,
+                    &tab.path,
+                    &file,
+                    environment.as_ref(),
+                    &self.runtime,
+                )
+                .ok()
+                .map(|prepared| spawn_send(prepared, collection.root.clone(), ui.ctx().clone()));
             }
             if http != original {
                 tab.edit.http = Some(http);
@@ -680,7 +841,11 @@ impl App {
                 self.save(self.active);
             }
         });
+        if open_editor.is_some() {
+            self.env_editor = open_editor;
+        }
         self.runner_window(ui.ctx());
+        self.env_editor_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
@@ -688,24 +853,85 @@ impl App {
     }
 }
 
-fn spawn_send(
-    http: HttpDetails,
-    base_dir: PathBuf,
-    options: Options,
-    assertions: Vec<Assertion>,
-    ctx: egui::Context,
-) -> Receiver<ResponseView> {
+fn spawn_send(prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> Receiver<Outcome> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let result = engine::send(&http, &base_dir, &options);
-        let tests = match &result {
-            Ok(response) => engine::check(&assertions, response, &options.variables),
-            Err(_) => Vec::new(),
-        };
-        let _ = sender.send(ResponseView::new(tests, result));
+        let _ = sender.send(pipeline::execute(&prepared, &base_dir));
         ctx.request_repaint();
     });
     receiver
+}
+
+fn token_label(state: TokenState) -> &'static str {
+    match state {
+        TokenState::Missing => "Token: none",
+        TokenState::Valid => "Token: valid",
+        TokenState::Expired => "Token: expired",
+    }
+}
+
+fn token_row(ui: &mut egui::Ui, config: &OAuth2, job: &mut TokenJob) {
+    if let Some(result) = job.receiver.as_ref().and_then(|r| r.try_recv().ok()) {
+        job.error = result.err().map(|e| e.to_string());
+        job.receiver = None;
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        let busy = job.receiver.is_some();
+        ui.label(token_label(engine::token_state(config)));
+        if ui
+            .add_enabled(!busy, egui::Button::new("Get token"))
+            .clicked()
+        {
+            let (sender, receiver) = mpsc::channel();
+            let config = config.clone();
+            let ctx = ui.ctx().clone();
+            thread::spawn(move || {
+                let _ = sender.send(engine::get_token(
+                    &config,
+                    engine::Options::default().timeout,
+                ));
+                ctx.request_repaint();
+            });
+            job.receiver = Some(receiver);
+            job.error = None;
+        }
+        if ui
+            .add_enabled(!busy, egui::Button::new("Clear token"))
+            .clicked()
+        {
+            engine::clear_token(config);
+            job.error = None;
+        }
+        if busy {
+            ui.spinner();
+        }
+    });
+    if let Some(error) = &job.error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+}
+
+fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Variables) {
+    egui::CollapsingHeader::new(format!("Runtime variables ({})", runtime.len()))
+        .id_salt("runtime-variables")
+        .show(ui, |ui| {
+            if runtime.is_empty() {
+                ui.weak("Scripts set runtime variables. They are kept until Tern closes.");
+            }
+            for (name, value) in runtime.iter() {
+                ui.label(format!("{name} = {value}"));
+            }
+            if ui
+                .add_enabled(
+                    !runtime.is_empty(),
+                    egui::Button::new("Clear runtime variables"),
+                )
+                .clicked()
+            {
+                runtime.clear();
+            }
+        });
 }
 
 fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &mut Option<String>) {
@@ -765,6 +991,7 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use collection::secret_key;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use httpmock::prelude::*;
@@ -815,21 +1042,22 @@ mod tests {
         (dir, app)
     }
 
-    fn wait_for_response(harness: &mut Harness<'static, (App, Clicked)>) {
-        for _ in 0..200 {
+    fn wait_until(harness: &mut Harness<'static, (App, Clicked)>, done: impl Fn(&App) -> bool) {
+        for _ in 0..300 {
             harness.step();
-            if harness
-                .state()
-                .0
-                .tab()
-                .is_some_and(|t| t.response.is_some())
-            {
+            if done(&harness.state().0) {
                 harness.run();
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        panic!("no response");
+        panic!("the wait did not end");
+    }
+
+    fn wait_for_response(harness: &mut Harness<'static, (App, Clicked)>) {
+        wait_until(harness, |app| {
+            app.tab().is_some_and(|t| t.response.is_some())
+        });
     }
 
     #[test]
@@ -845,6 +1073,24 @@ mod tests {
         let harness = harness(App::default());
         let logo = harness.get_by_label("Tern logo");
         assert!(logo.rect().width() > 0.0);
+    }
+
+    #[test]
+    fn response_panel_keeps_size_after_slow_send() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/slow");
+            then.status(200)
+                .delay(Duration::from_millis(300))
+                .body("ok");
+        });
+        let (_dir, app) = with_request(&server.url("/slow"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        harness.run_steps(3);
+        wait_for_response(&mut harness);
+        let body = harness.get_by_label("Save response").rect();
+        assert!(body.top() < 600.0 - 200.0, "{body:?}");
     }
 
     #[test]
@@ -1343,6 +1589,417 @@ mod tests {
         app
     }
 
+    fn with_secret(store: MemoryStore) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        fs::create_dir(dir.path().join("environments")).unwrap();
+        fs::write(
+            dir.path().join("environments/local.yml"),
+            "name: local\nvariables:\n  - name: host\n    value: http://h\n  - secret: true\n    name: token\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("r.yml"),
+            "info:\n  name: r\nhttp:\n  url: \"{{host}}/{{token}}\"\n",
+        )
+        .unwrap();
+        let mut app = App::with_store(Box::new(store));
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.select(dir.path().join("r.yml"));
+        (dir, app)
+    }
+
+    #[test]
+    fn secret_values_load_from_the_store() {
+        let store = MemoryStore::default();
+        let (dir, app) = with_secret(store.clone());
+        store
+            .set(&secret_key(dir.path(), "local", "token"), "s3cret")
+            .unwrap();
+        let mut app = app;
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.select(dir.path().join("r.yml"));
+        let harness = harness(app);
+        assert!(
+            harness
+                .query_by_label_contains("Missing variables")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn missing_secret_links_to_the_editor() {
+        let (_dir, app) = with_secret(MemoryStore::default());
+        let mut harness = harness(app);
+        harness.get_by_label("Missing variables: token. Tern sends them as {{name}}.");
+        harness.get_by_label("Edit secrets").click();
+        harness.run();
+        harness.get_by_label("Environment: local");
+    }
+
+    #[test]
+    fn edit_environment_saves_the_file_and_the_store() {
+        let store = MemoryStore::default();
+        let (dir, app) = with_secret(store.clone());
+        let mut harness = harness(app);
+        harness.get_by_label("Edit environment").click();
+        harness.run();
+        let value = harness
+            .get_all_by_label("Variable value")
+            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+            .nth(1)
+            .unwrap();
+        value.focus();
+        harness.run();
+        harness
+            .get_all_by_label("Variable value")
+            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+            .nth(1)
+            .unwrap()
+            .type_text("s3cret");
+        harness.run();
+        harness.get_by_label("Save environment").click();
+        harness.run();
+        let file = fs::read_to_string(dir.path().join("environments/local.yml")).unwrap();
+        assert!(!file.contains("s3cret"), "{file}");
+        assert_eq!(
+            store
+                .get(&secret_key(dir.path(), "local", "token"))
+                .as_deref(),
+            Some("s3cret")
+        );
+        assert!(
+            harness
+                .query_by_label_contains("Missing variables")
+                .is_none()
+        );
+        harness.get_by_label("Environment: local");
+        harness.get_by_label("Close").click();
+        harness.run();
+        assert!(harness.query_by_label("Environment: local").is_none());
+    }
+
+    #[test]
+    fn environment_save_error_is_shown() {
+        struct Broken;
+        impl SecretStore for Broken {
+            fn get(&self, _: &str) -> Option<String> {
+                Some("x".into())
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), String> {
+                Err("keychain is locked".into())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        assert_eq!(Broken.delete("k"), Ok(()));
+        let (dir, _) = with_secret(MemoryStore::default());
+        let mut app = App::with_store(Box::new(Broken));
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        let mut harness = harness(app);
+        harness.get_by_label("Edit environment").click();
+        harness.run();
+        harness.get_by_label("Save environment").click();
+        harness.run();
+        harness.get_by_label("cannot save a secret value: keychain is locked");
+    }
+
+    #[test]
+    fn no_edit_button_without_environment() {
+        let harness = harness(shop());
+        assert!(harness.query_by_label("Edit environment").is_none());
+    }
+
+    #[test]
+    fn runtime_variables_come_first_and_can_be_cleared() {
+        let (dir, mut app) = with_secret(MemoryStore::default());
+        app.runtime.insert("host".into(), "http://runtime".into());
+        assert_eq!(
+            app.variables().get("host").map(String::as_str),
+            Some("http://runtime")
+        );
+        let mut harness = harness(app);
+        harness.get_by_label("Runtime variables (1)").click();
+        harness.run();
+        harness.get_by_label("host = http://runtime");
+        harness.get_by_label("Clear runtime variables").click();
+        harness.run();
+        assert!(harness.state().0.runtime.is_empty());
+        harness.get_by_label("Scripts set runtime variables. They are kept until Tern closes.");
+        harness.state_mut().0.runtime.insert("a".into(), "b".into());
+        harness.state_mut().0.open(dir.path());
+        assert!(harness.state().0.runtime.is_empty());
+    }
+
+    fn chain(server: &MockServer, store: MemoryStore) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "opencollection.yml",
+            "login.yml",
+            "profile.yml",
+            "orders/folder.yml",
+            "orders/list.yml",
+            "environments/local.yml",
+        ] {
+            let target = dir.path().join(name);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(fixture("chain").join(name), target).unwrap();
+        }
+        store
+            .set(&secret_key(dir.path(), "local", "password"), "pw")
+            .unwrap();
+        let mut app = App::with_store(Box::new(store));
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.runtime.insert("baseUrl".into(), server.base_url());
+        (dir, app)
+    }
+
+    struct ChainServer {
+        server: &'static MockServer,
+        login: httpmock::Mock<'static>,
+        profile: httpmock::Mock<'static>,
+        token: httpmock::Mock<'static>,
+        orders: httpmock::Mock<'static>,
+    }
+
+    fn chain_server() -> ChainServer {
+        let server = Box::leak(Box::new(MockServer::start()));
+        let login = server.mock(|when, then| {
+            when.method(POST)
+                .path("/login")
+                .header("x-client", "tern")
+                .json_body(serde_json::json!({"password": "pw"}));
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"token":"t1"}"#);
+        });
+        let profile = server.mock(|when, then| {
+            when.path("/profile").header("authorization", "Bearer t1");
+            then.status(200).body("{}");
+        });
+        let token = server.mock(|when, then| {
+            when.method(POST)
+                .path("/token")
+                .header("authorization", "Basic dGVybjpwdw==")
+                .body_includes("grant_type=client_credentials")
+                .body_includes("scope=orders");
+            then.status(200)
+                .body(r#"{"access_token":"o1","expires_in":3600}"#);
+        });
+        let orders = server.mock(|when, then| {
+            when.path("/orders").header("authorization", "Bearer o1");
+            then.status(200).body("[]");
+        });
+        ChainServer {
+            server,
+            login,
+            profile,
+            token,
+            orders,
+        }
+    }
+
+    #[test]
+    fn chain_works_in_the_window() {
+        let ChainServer {
+            server,
+            login,
+            profile,
+            token,
+            orders,
+        } = chain_server();
+        let (dir, mut app) = chain(server, MemoryStore::default());
+        app.select(dir.path().join("login.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        login.assert();
+        assert_eq!(
+            harness.state().0.runtime.get("token").map(String::as_str),
+            Some("t1")
+        );
+        harness.get_by_label("Console").click();
+        harness.run();
+        harness.get_by_label("login status 200");
+        harness.state_mut().0.select(dir.path().join("profile.yml"));
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        profile.assert();
+        harness
+            .state_mut()
+            .0
+            .select(dir.path().join("orders/list.yml"));
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        token.assert();
+        orders.assert();
+    }
+
+    #[test]
+    fn chain_works_in_the_runner() {
+        let ChainServer {
+            server,
+            login,
+            profile,
+            token,
+            orders,
+        } = chain_server();
+        let (_dir, app) = chain(server, MemoryStore::default());
+        let mut harness = harness(app);
+        harness.get_by_label("Run collection").click();
+        harness.run();
+        wait_for_run(&mut harness);
+        login.assert();
+        profile.assert();
+        token.assert();
+        orders.assert();
+        let runner = harness.state().0.runner.as_ref().unwrap();
+        assert_eq!(
+            runner
+                .rows
+                .iter()
+                .map(|r| r.status.as_str())
+                .collect::<Vec<_>>(),
+            ["200 OK", "200 OK", "200 OK"]
+        );
+        assert_eq!(
+            harness.state().0.runtime.get("token").map(String::as_str),
+            Some("t1")
+        );
+    }
+
+    fn wait_for_token(harness: &mut Harness<'static, (App, Clicked)>) {
+        wait_until(harness, |app| app.tabs[0].token.receiver.is_none());
+    }
+
+    fn orders_auth_tab(server: &'static MockServer) -> Harness<'static, (App, Clicked)> {
+        let (dir, mut app) = chain(server, MemoryStore::default());
+        app.select(dir.path().join("orders/list.yml"));
+        app.tabs[0].editor_tab = editor::Tab::Auth;
+        std::mem::forget(dir);
+        harness(app)
+    }
+
+    #[test]
+    fn token_can_be_fetched_and_cleared() {
+        let chain = chain_server();
+        let mut harness = orders_auth_tab(chain.server);
+        harness.get_by_label("Inherited from folder Orders: OAuth 2.");
+        harness.get_by_label("Token: none");
+        harness.get_by_label("Get token").click();
+        harness.step();
+        wait_for_token(&mut harness);
+        chain.token.assert();
+        harness.get_by_label("Token: valid");
+        harness.get_by_label("Clear token").click();
+        harness.run();
+        harness.get_by_label("Token: none");
+    }
+
+    #[test]
+    fn token_error_is_shown() {
+        let server = Box::leak(Box::new(MockServer::start()));
+        let mut harness = orders_auth_tab(server);
+        harness.get_by_label("Get token").click();
+        harness.step();
+        wait_for_token(&mut harness);
+        harness.get_by_label_contains("OAuth 2: The token request failed with status 404");
+    }
+
+    #[test]
+    fn token_labels() {
+        assert_eq!(token_label(TokenState::Missing), "Token: none");
+        assert_eq!(token_label(TokenState::Valid), "Token: valid");
+        assert_eq!(token_label(TokenState::Expired), "Token: expired");
+    }
+
+    #[test]
+    fn set_env_var_saves_the_file_and_the_store() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let store = MemoryStore::default();
+        let (dir, mut app) = with_secret(store.clone());
+        fs::write(
+            dir.path().join("r.yml"),
+            format!(
+                "info:\n  name: r\nhttp:\n  url: {}\nruntime:\n  scripts:\n    - type: after-response\n      code: bru.setEnvVar(\"lastId\", \"5\"); bru.setEnvVar(\"token\", \"new\"); bru.setEnvVar(\"host\", \"http://h2\");\n",
+                server.base_url()
+            ),
+        )
+        .unwrap();
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.select(dir.path().join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        let file = fs::read_to_string(dir.path().join("environments/local.yml")).unwrap();
+        assert!(
+            file.contains("lastId") && file.contains("http://h2"),
+            "{file}"
+        );
+        assert!(!file.contains("new"), "{file}");
+        assert_eq!(
+            store
+                .get(&secret_key(dir.path(), "local", "token"))
+                .as_deref(),
+            Some("new")
+        );
+        assert!(harness.state().0.error.is_none());
+    }
+
+    #[test]
+    fn env_changes_without_environment_or_with_store_error() {
+        let (_dir, mut app) = with_secret(MemoryStore::default());
+        app.environment = None;
+        app.apply_changes(
+            Variables::new(),
+            Variables::from([("a".into(), "b".into())]),
+        );
+        assert!(app.error.is_none());
+        struct Broken;
+        impl SecretStore for Broken {
+            fn get(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), String> {
+                Err("locked".into())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        assert_eq!(Broken.delete("k"), Ok(()));
+        let (dir, _) = with_secret(MemoryStore::default());
+        let mut app = App::with_store(Box::new(Broken));
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.apply_changes(
+            Variables::new(),
+            Variables::from([("token".into(), "x".into())]),
+        );
+        assert_eq!(
+            app.error.as_deref(),
+            Some("cannot save a secret value: locked")
+        );
+        let mut app = App::default();
+        app.apply_changes(
+            Variables::from([("a".into(), "b".into())]),
+            Variables::new(),
+        );
+        assert_eq!(app.runtime.get("a").map(String::as_str), Some("b"));
+    }
+
     #[test]
     fn environment_selector_lists_environments() {
         let mut harness = harness(shop());
@@ -1575,21 +2232,9 @@ mod tests {
     }
 
     fn wait_for_run(harness: &mut Harness<'static, (App, Clicked)>) {
-        for _ in 0..300 {
-            harness.step();
-            if harness
-                .state()
-                .0
-                .runner
-                .as_ref()
-                .is_some_and(|r| !r.running)
-            {
-                harness.run();
-                return;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the run did not end");
+        wait_until(harness, |app| {
+            app.runner.as_ref().is_some_and(|r| !r.running)
+        });
     }
 
     #[test]
@@ -1640,6 +2285,21 @@ mod tests {
         let harness = harness(app);
         harness.get_by_label("Inherited from folder Admin: Basic.");
         assert!(!harness.get_by_label("Send").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn inherited_settings_sources_are_shown() {
+        let mut app = opened(&fixture("bruno-env"));
+        app.select(fixture("bruno-env/admin/reports/daily.yml"));
+        app.tabs[0].editor_tab = editor::Tab::Settings;
+        let harness = harness(app);
+        harness.get_by_label("Inherited from folder Admin: Timeout 20000.");
+        harness.get_by_label("Inherited from the collection: Max redirects 4.");
+        assert!(
+            harness
+                .query_by_label_contains("Follow redirects true")
+                .is_none()
+        );
     }
 
     #[test]
