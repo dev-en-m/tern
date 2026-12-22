@@ -306,3 +306,37 @@ fn reads_set_cookie_headers() {
         ]
     );
 }
+
+#[test]
+fn encode_url_keeps_special_characters_in_a_value() {
+    let server = MockServer::start();
+    let encoded = server.mock(|when, then| {
+        when.path("/s").query_param("q", "x&y=1 +");
+        then.status(200);
+    });
+    let raw = server.mock(|when, then| {
+        when.path("/s")
+            .query_param("q", "x")
+            .query_param_exists("y");
+        then.status(200);
+    });
+    let http = details(&format!(
+        "url: {}/s\nparams:\n  - name: q\n    value: x&y=1 +\n    type: query\n",
+        server.base_url()
+    ));
+    let encode = |encode_url| Options {
+        encode_url,
+        ..timeout(TIMEOUT)
+    };
+    send(&http, Path::new("."), &encode(true)).unwrap();
+    encoded.assert();
+    send(&http, Path::new("."), &encode(false)).unwrap();
+    raw.assert();
+}
+
+#[test]
+fn encode_url_comes_from_the_settings() {
+    let settings: collection::Settings = serde_saphyr::from_str("encodeUrl: true\n").unwrap();
+    assert!(Options::new(Default::default(), Some(&settings)).encode_url);
+    assert!(!Options::new(Default::default(), None).encode_url);
+}

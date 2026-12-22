@@ -7,3 +7,7 @@ request:
     type: basic
     username: "{{adminUser}}"
     password: secret
+  settings:
+    http:
+      timeout: 20000
+      maxRedirects: inherit

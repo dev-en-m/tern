@@ -803,6 +803,7 @@ impl App {
             let token_config = (tab.editor_tab == editor::Tab::Auth)
                 .then(|| engine::interpolate(&sent, &variables).auth)
                 .flatten();
+            let inherited_settings = collection.settings(&tab.path, settings.as_ref());
             egui::ScrollArea::vertical().show(ui, |ui| {
                 editor::show(
                     ui,
@@ -810,6 +811,7 @@ impl App {
                     &mut settings,
                     &mut tab.editor_tab,
                     &inherited,
+                    &inherited_settings,
                 );
                 if let Some(config) = editor::oauth2_config(token_config.as_ref()) {
                     token_row(ui, config, &mut tab.token);
@@ -1892,7 +1894,7 @@ mod tests {
         harness.get_by_label("Inherited from folder Orders: OAuth 2.");
         harness.get_by_label("Token: none");
         harness.get_by_label("Get token").click();
-        harness.run();
+        harness.step();
         wait_for_token(&mut harness);
         chain.token.assert();
         harness.get_by_label("Token: valid");
@@ -1906,7 +1908,7 @@ mod tests {
         let server = Box::leak(Box::new(MockServer::start()));
         let mut harness = orders_auth_tab(server);
         harness.get_by_label("Get token").click();
-        harness.run();
+        harness.step();
         wait_for_token(&mut harness);
         harness.get_by_label_contains("OAuth 2: The token request failed with status 404");
     }
@@ -2283,6 +2285,21 @@ mod tests {
         let harness = harness(app);
         harness.get_by_label("Inherited from folder Admin: Basic.");
         assert!(!harness.get_by_label("Send").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn inherited_settings_sources_are_shown() {
+        let mut app = opened(&fixture("bruno-env"));
+        app.select(fixture("bruno-env/admin/reports/daily.yml"));
+        app.tabs[0].editor_tab = editor::Tab::Settings;
+        let harness = harness(app);
+        harness.get_by_label("Inherited from folder Admin: Timeout 20000.");
+        harness.get_by_label("Inherited from the collection: Max redirects 4.");
+        assert!(
+            harness
+                .query_by_label_contains("Follow redirects true")
+                .is_none()
+        );
     }
 
     #[test]
