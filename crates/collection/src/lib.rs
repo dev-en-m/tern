@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -98,6 +99,8 @@ pub struct RequestDefaults {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Variable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
@@ -133,8 +136,79 @@ pub struct Environment {
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
+    #[serde(skip)]
+    pub path: PathBuf,
     #[serde(flatten)]
     pub other: Other,
+}
+
+impl Variable {
+    fn is_secret(&self) -> bool {
+        self.secret == Some(true)
+    }
+}
+
+pub trait SecretStore {
+    fn get(&self, key: &str) -> Option<String>;
+    fn set(&self, key: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, key: &str) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MemoryStore(Arc<Mutex<BTreeMap<String, String>>>);
+
+impl SecretStore for MemoryStore {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.0.lock().unwrap().insert(key.into(), value.into());
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(key);
+        Ok(())
+    }
+}
+
+pub fn secret_key(root: &Path, environment: &str, name: &str) -> String {
+    format!("{}|{environment}|{name}", root.display())
+}
+
+pub fn save_environment(
+    root: &Path,
+    environment: &Environment,
+    store: &dyn SecretStore,
+) -> Result<(), SaveError> {
+    let key = |name: &str| secret_key(root, &environment.name, name);
+    let previous: Vec<String> = load_yaml::<Environment>(&environment.path)
+        .map(|old| {
+            old.variables
+                .into_iter()
+                .filter(Variable::is_secret)
+                .filter_map(|v| v.name)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut file = environment.clone();
+    for variable in file.variables.iter_mut().filter(|v| v.is_secret()) {
+        if let (Some(name), Some(text)) = (&variable.name, variable.text()) {
+            store.set(&key(name), &text).map_err(SaveError::Secret)?;
+        }
+        variable.value = None;
+    }
+    for name in previous {
+        let still_secret = file
+            .variables
+            .iter()
+            .any(|v| v.is_secret() && v.name.as_deref() == Some(name.as_str()));
+        if !still_secret {
+            store.delete(&key(&name)).map_err(SaveError::Secret)?;
+        }
+    }
+    save_file(&environment.path, &file)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -333,6 +407,16 @@ impl Collection {
         name_of(self.root_file.info.as_ref(), &self.root)
     }
 
+    pub fn load_secrets(&mut self, store: &dyn SecretStore) {
+        for environment in &mut self.environments {
+            for variable in environment.variables.iter_mut().filter(|v| v.is_secret()) {
+                let name = variable.name.as_deref().unwrap_or_default();
+                let key = secret_key(&self.root, &environment.name, name);
+                variable.value = store.get(&key).map(Value::String);
+            }
+        }
+    }
+
     pub fn environment(&self, name: &str) -> Option<&Environment> {
         self.environments.iter().find(|e| e.name == name)
     }
@@ -438,6 +522,8 @@ pub enum SaveError {
     },
     #[error(transparent)]
     Load(#[from] LoadError),
+    #[error("cannot save a secret value: {0}")]
+    Secret(String),
 }
 
 pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
@@ -528,7 +614,15 @@ fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "yml"))
-        .filter_map(|p| load_yaml(&p).map_err(|e| errors.push(e)).ok())
+        .filter_map(|p| {
+            load_yaml::<Environment>(&p)
+                .map(|environment| Environment {
+                    path: p,
+                    ..environment
+                })
+                .map_err(|e| errors.push(e))
+                .ok()
+        })
         .collect();
     environments.sort_by(|a, b| a.name.cmp(&b.name));
     environments

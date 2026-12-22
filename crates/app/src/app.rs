@@ -4,12 +4,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use collection::{
-    Assertion, AuthField, AuthSource, Collection, HttpDetails, RequestFile, load_collection,
+    Assertion, AuthField, AuthSource, Collection, HttpDetails, MemoryStore, RequestFile,
+    SecretStore, load_collection, save_environment,
 };
 use eframe::egui;
 use engine::{EngineError, Options, Response, Variables};
 
 use crate::editor;
+use crate::env_editor::{self, EnvEditor};
 use crate::response::{self, ResponseView};
 use crate::runner::{self, Runner};
 use crate::tree::{self, Action};
@@ -67,8 +69,18 @@ fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
     ctx.load_texture("logo", image, options)
 }
 
+pub struct Store(Box<dyn SecretStore>);
+
+impl Default for Store {
+    fn default() -> Self {
+        Self(Box::new(MemoryStore::default()))
+    }
+}
+
 #[derive(Default)]
 pub struct App {
+    secrets: Store,
+    env_editor: Option<EnvEditor>,
     logo: Option<egui::TextureHandle>,
     collection: Option<Collection>,
     error: Option<String>,
@@ -102,9 +114,18 @@ pub struct Naming {
 }
 
 impl App {
+    pub fn with_store(store: Box<dyn SecretStore>) -> Self {
+        Self {
+            secrets: Store(store),
+            ..Self::default()
+        }
+    }
+
     pub fn open(&mut self, dir: &Path) {
         match load_collection(dir) {
-            Ok(collection) => {
+            Ok(mut collection) => {
+                collection.load_secrets(self.secrets.0.as_ref());
+                self.env_editor = None;
                 self.environment = self
                     .environment
                     .take()
@@ -125,7 +146,10 @@ impl App {
             return;
         };
         match load_collection(&root) {
-            Ok(collection) => self.collection = Some(collection),
+            Ok(mut collection) => {
+                collection.load_secrets(self.secrets.0.as_ref());
+                self.collection = Some(collection);
+            }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
@@ -408,6 +432,39 @@ impl App {
         ));
     }
 
+    fn env_editor_window(&mut self, ctx: &egui::Context) {
+        let (Some(editor), Some(collection)) = (&mut self.env_editor, &self.collection) else {
+            return;
+        };
+        let action = egui::Window::new("Environment editor")
+            .show(ctx, |ui| env_editor::show(ui, editor))
+            .and_then(|r| r.inner)
+            .flatten();
+        match action {
+            Some(env_editor::Action::Save) => {
+                let name = editor.environment.name.clone();
+                match save_environment(
+                    &collection.root,
+                    &editor.environment,
+                    self.secrets.0.as_ref(),
+                ) {
+                    Ok(()) => {
+                        self.reload();
+                        self.env_editor = self
+                            .collection
+                            .as_ref()
+                            .and_then(|c| c.environment(&name))
+                            .cloned()
+                            .map(EnvEditor::new);
+                    }
+                    Err(e) => editor.error = Some(e.to_string()),
+                }
+            }
+            Some(env_editor::Action::Close) => self.env_editor = None,
+            None => {}
+        }
+    }
+
     fn runner_window(&mut self, ctx: &egui::Context) {
         let Some(runner) = &mut self.runner else {
             return;
@@ -510,6 +567,14 @@ impl App {
                 }
                 if let Some(collection) = &self.collection {
                     environment_selector(ui, collection, &mut self.environment);
+                    if let Some(environment) = self
+                        .environment
+                        .as_deref()
+                        .and_then(|name| collection.environment(name))
+                        && ui.button("Edit environment").clicked()
+                    {
+                        self.env_editor = Some(EnvEditor::new(environment.clone()));
+                    }
                 }
                 if ui
                     .add_enabled(can_add, egui::Button::new("Run collection"))
@@ -580,6 +645,13 @@ impl App {
                     }
                 });
         }
+        let environment = self
+            .collection
+            .as_ref()
+            .zip(self.environment.as_deref())
+            .and_then(|(c, name)| c.environment(name))
+            .cloned();
+        let mut open_editor = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -642,13 +714,26 @@ impl App {
             }
             let missing = engine::missing_variables(&sent, &variables);
             if !missing.is_empty() {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!(
-                        "Missing variables: {}. Tern sends them as {{{{name}}}}.",
-                        missing.join(", ")
-                    ),
-                );
+                let secret = environment.as_ref().filter(|e| {
+                    e.variables.iter().any(|v| {
+                        v.secret == Some(true)
+                            && v.name.as_ref().is_some_and(|n| missing.contains(n))
+                    })
+                });
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!(
+                            "Missing variables: {}. Tern sends them as {{{{name}}}}.",
+                            missing.join(", ")
+                        ),
+                    );
+                    if let Some(environment) = secret
+                        && ui.button("Edit secrets").clicked()
+                    {
+                        open_editor = Some(EnvEditor::new(environment.clone()));
+                    }
+                });
             }
             ui.separator();
             let mut settings = tab.edit.settings.clone();
@@ -690,7 +775,11 @@ impl App {
                 self.save(self.active);
             }
         });
+        if open_editor.is_some() {
+            self.env_editor = open_editor;
+        }
         self.runner_window(ui.ctx());
+        self.env_editor_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
@@ -775,6 +864,7 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use collection::secret_key;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use httpmock::prelude::*;
@@ -1369,6 +1459,131 @@ mod tests {
         let mut app = opened(&fixture("bruno-env"));
         app.select(fixture("bruno-env/users/get-user.yml"));
         app
+    }
+
+    fn with_secret(store: MemoryStore) -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        fs::create_dir(dir.path().join("environments")).unwrap();
+        fs::write(
+            dir.path().join("environments/local.yml"),
+            "name: local\nvariables:\n  - name: host\n    value: http://h\n  - secret: true\n    name: token\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("r.yml"),
+            "info:\n  name: r\nhttp:\n  url: \"{{host}}/{{token}}\"\n",
+        )
+        .unwrap();
+        let mut app = App::with_store(Box::new(store));
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.select(dir.path().join("r.yml"));
+        (dir, app)
+    }
+
+    #[test]
+    fn secret_values_load_from_the_store() {
+        let store = MemoryStore::default();
+        let (dir, app) = with_secret(store.clone());
+        store
+            .set(&secret_key(dir.path(), "local", "token"), "s3cret")
+            .unwrap();
+        let mut app = app;
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.select(dir.path().join("r.yml"));
+        let harness = harness(app);
+        assert!(
+            harness
+                .query_by_label_contains("Missing variables")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn missing_secret_links_to_the_editor() {
+        let (_dir, app) = with_secret(MemoryStore::default());
+        let mut harness = harness(app);
+        harness.get_by_label("Missing variables: token. Tern sends them as {{name}}.");
+        harness.get_by_label("Edit secrets").click();
+        harness.run();
+        harness.get_by_label("Environment: local");
+    }
+
+    #[test]
+    fn edit_environment_saves_the_file_and_the_store() {
+        let store = MemoryStore::default();
+        let (dir, app) = with_secret(store.clone());
+        let mut harness = harness(app);
+        harness.get_by_label("Edit environment").click();
+        harness.run();
+        let value = harness
+            .get_all_by_label("Variable value")
+            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+            .nth(1)
+            .unwrap();
+        value.focus();
+        harness.run();
+        harness
+            .get_all_by_label("Variable value")
+            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+            .nth(1)
+            .unwrap()
+            .type_text("s3cret");
+        harness.run();
+        harness.get_by_label("Save environment").click();
+        harness.run();
+        let file = fs::read_to_string(dir.path().join("environments/local.yml")).unwrap();
+        assert!(!file.contains("s3cret"), "{file}");
+        assert_eq!(
+            store
+                .get(&secret_key(dir.path(), "local", "token"))
+                .as_deref(),
+            Some("s3cret")
+        );
+        assert!(
+            harness
+                .query_by_label_contains("Missing variables")
+                .is_none()
+        );
+        harness.get_by_label("Environment: local");
+        harness.get_by_label("Close").click();
+        harness.run();
+        assert!(harness.query_by_label("Environment: local").is_none());
+    }
+
+    #[test]
+    fn environment_save_error_is_shown() {
+        struct Broken;
+        impl SecretStore for Broken {
+            fn get(&self, _: &str) -> Option<String> {
+                Some("x".into())
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), String> {
+                Err("keychain is locked".into())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        assert_eq!(Broken.delete("k"), Ok(()));
+        let (dir, _) = with_secret(MemoryStore::default());
+        let mut app = App::with_store(Box::new(Broken));
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        let mut harness = harness(app);
+        harness.get_by_label("Edit environment").click();
+        harness.run();
+        harness.get_by_label("Save environment").click();
+        harness.run();
+        harness.get_by_label("cannot save a secret value: keychain is locked");
+    }
+
+    #[test]
+    fn no_edit_button_without_environment() {
+        let harness = harness(shop());
+        assert!(harness.query_by_label("Edit environment").is_none());
     }
 
     #[test]
