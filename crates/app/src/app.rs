@@ -90,6 +90,7 @@ pub struct App {
     deleting: Option<PathBuf>,
     naming: Option<Naming>,
     environment: Option<String>,
+    runtime: Variables,
     runner: Option<Runner>,
 }
 
@@ -126,6 +127,7 @@ impl App {
             Ok(mut collection) => {
                 collection.load_secrets(self.secrets.0.as_ref());
                 self.env_editor = None;
+                self.runtime.clear();
                 self.environment = self
                     .environment
                     .take()
@@ -169,7 +171,9 @@ impl App {
                     .environment
                     .as_deref()
                     .and_then(|name| collection.environment(name));
-                collection.variables(&tab.path, environment, &tab.edit)
+                let mut variables = collection.variables(&tab.path, environment, &tab.edit);
+                variables.extend(self.runtime.clone());
+                variables
             }
             _ => Variables::new(),
         }
@@ -423,7 +427,7 @@ impl App {
             .environment
             .as_deref()
             .and_then(|name| collection.environment(name));
-        let jobs = runner::jobs(collection, &scope, environment);
+        let jobs = runner::jobs(collection, &scope, environment, &self.runtime);
         self.runner = Some(Runner::start(
             title,
             jobs,
@@ -593,6 +597,7 @@ impl App {
         }
         let variables = self.variables();
         let mut action = None;
+        let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| match &self.collection {
             None => {
                 ui.weak("No collection open");
@@ -601,6 +606,8 @@ impl App {
                 ui.heading(collection.name());
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     action = tree::show(ui, &collection.items, self.selected());
+                    ui.separator();
+                    runtime_panel(ui, &mut runtime);
                     if !collection.errors.is_empty() {
                         ui.separator();
                         ui.colored_label(
@@ -614,6 +621,7 @@ impl App {
                 });
             }
         });
+        self.runtime = runtime;
         match action {
             Some(Action::Open(path)) => self.select(path),
             Some(Action::Rename(path, name)) => {
@@ -805,6 +813,28 @@ fn spawn_send(
         ctx.request_repaint();
     });
     receiver
+}
+
+fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Variables) {
+    egui::CollapsingHeader::new(format!("Runtime variables ({})", runtime.len()))
+        .id_salt("runtime-variables")
+        .show(ui, |ui| {
+            if runtime.is_empty() {
+                ui.weak("Scripts set runtime variables. They are kept until Tern closes.");
+            }
+            for (name, value) in runtime.iter() {
+                ui.label(format!("{name} = {value}"));
+            }
+            if ui
+                .add_enabled(
+                    !runtime.is_empty(),
+                    egui::Button::new("Clear runtime variables"),
+                )
+                .clicked()
+            {
+                runtime.clear();
+            }
+        });
 }
 
 fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &mut Option<String>) {
@@ -1584,6 +1614,27 @@ mod tests {
     fn no_edit_button_without_environment() {
         let harness = harness(shop());
         assert!(harness.query_by_label("Edit environment").is_none());
+    }
+
+    #[test]
+    fn runtime_variables_come_first_and_can_be_cleared() {
+        let (dir, mut app) = with_secret(MemoryStore::default());
+        app.runtime.insert("host".into(), "http://runtime".into());
+        assert_eq!(
+            app.variables().get("host").map(String::as_str),
+            Some("http://runtime")
+        );
+        let mut harness = harness(app);
+        harness.get_by_label("Runtime variables (1)").click();
+        harness.run();
+        harness.get_by_label("host = http://runtime");
+        harness.get_by_label("Clear runtime variables").click();
+        harness.run();
+        assert!(harness.state().0.runtime.is_empty());
+        harness.get_by_label("Scripts set runtime variables. They are kept until Tern closes.");
+        harness.state_mut().0.runtime.insert("a".into(), "b".into());
+        harness.state_mut().0.open(dir.path());
+        assert!(harness.state().0.runtime.is_empty());
     }
 
     #[test]

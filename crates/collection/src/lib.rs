@@ -399,6 +399,7 @@ pub struct Collection {
     pub root_file: InfoFile,
     pub items: Vec<Item>,
     pub environments: Vec<Environment>,
+    pub process_env: BTreeMap<String, String>,
     pub errors: Vec<LoadError>,
 }
 
@@ -467,7 +468,11 @@ impl Collection {
         environment: Option<&Environment>,
         request: &RequestFile,
     ) -> BTreeMap<String, String> {
-        let mut variables = BTreeMap::new();
+        let mut variables: BTreeMap<String, String> = self
+            .process_env
+            .iter()
+            .map(|(name, value)| (format!("process.env.{name}"), value.clone()))
+            .collect();
         let mut add = |list: &[Variable]| {
             for v in list.iter().filter(|v| v.disabled != Some(true)) {
                 if let (Some(name), Some(text)) = (&v.name, v.text()) {
@@ -597,13 +602,30 @@ pub fn load_collection(root: &Path) -> Result<Collection, LoadError> {
     let mut errors = Vec::new();
     let items = load_dir(root, &skip, &mut errors);
     let environments = load_environments(&root.join("environments"), &mut errors);
+    let process_env = load_dot_env(&root.join(".env"), &mut errors);
     Ok(Collection {
         root: path,
         root_file,
         items,
         environments,
+        process_env,
         errors,
     })
+}
+
+fn load_dot_env(path: &Path, errors: &mut Vec<LoadError>) -> BTreeMap<String, String> {
+    if !path.exists() {
+        return BTreeMap::new();
+    }
+    dotenvy::from_path_iter(path)
+        .and_then(|pairs| pairs.collect::<Result<BTreeMap<_, _>, _>>())
+        .unwrap_or_else(|e| {
+            errors.push(LoadError::Parse {
+                path: path.to_path_buf(),
+                message: e.to_string(),
+            });
+            BTreeMap::new()
+        })
 }
 
 fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment> {
