@@ -894,7 +894,7 @@ auth:
 | 3 | `feature/scripts` | Scripts. | Done |
 | 4 | `feature/oauth2` | OAuth 2. | Done. PKCE and the implicit flow are cut. |
 | 5 | `feature/inherited-settings` | Folder and collection settings. | Done |
-| 6 | `release/1.2.0` | README, demo collection, version 1.2.0. Merge into `main` and `develop`. Tag `v1.2.0`. | Open |
+| 6 | `release/1.2.0` | README, demo collection, version 1.2.0. Merge into `main` and `develop`. Tag `v1.2.0`. | Done |
 
 Cut list, in this order: the authorization code flow with PKCE, target 5, dynamic variables that need data sets, the runtime variables panel (keep the variables).
 
@@ -1032,13 +1032,13 @@ Tests:
 
 ### 12.9 Definition of done (version 1.2)
 
-- [ ] This section has a status for each item.
-- [ ] All checks pass. All code except `main`, the native file dialogs and the keychain calls has 100% coverage.
-- [ ] The kumo collection still loads, sends and saves back with no change.
-- [ ] The `chain` fixture (a secret, a login script, request chaining and OAuth 2 client credentials) works in the window and in the runner, with a mock server.
-- [ ] The demo collection has at least one script and one secret.
-- [ ] The README "Features", "Not supported" and "Security" sections are correct for version 1.2.
-- [ ] `release/1.2.0` is merged into `main` and `develop`. Tag `v1.2.0` is on `main`.
+- [x] This section has a status for each item.
+- [x] All checks pass. All code except `main`, the native file dialogs and the keychain calls has 100% coverage.
+- [x] The kumo collection still loads, sends and saves back with no change.
+- [x] The `chain` fixture (a secret, a login script, request chaining and OAuth 2 client credentials) works in the window and in the runner, with a mock server.
+- [x] The demo collection has at least one script and one secret.
+- [x] The README "Features", "Not supported" and "Security" sections are correct for version 1.2.
+- [x] `release/1.2.0` is merged into `main` and `develop`. Tag `v1.2.0` is on `main`.
 
 ### 12.10 Decisions
 

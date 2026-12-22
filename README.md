@@ -16,30 +16,38 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Create collections, folders, and requests. File names are slugs of the name (`Create User` → `create-user.yml`).
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
 - Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
-- Authentication: Basic, Bearer, and API key (in a header or in the query string).
+- Authentication: Basic, Bearer, API key (in a header or in the query string), and OAuth 2.
+- OAuth 2 with the client credentials flow and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
-- `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: request, folder, environment, collection. A warning names the variables that have no value.
-- Request settings in a Settings tab: timeout, follow redirects, and maximum number of redirects. Tern uses them when it sends. "Encode URL" is kept in the file, but Tern always encodes the URL.
+- Environment editor: **Edit environment** in the toolbar. Add, change, disable, and remove variables, and mark a variable as secret.
+- Secret variables: Tern keeps their values in the macOS keychain, not in the `.yml` file.
+- `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: runtime, request, folder, environment, collection. A warning names the variables that have no value.
+- Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
+- Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomUUID}}`.
+- Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
+- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
+- Request settings in a Settings tab: timeout, follow redirects, maximum number of redirects, and "Encode URL". A request without a value uses the value of the nearest folder, then of the collection. The tab shows the source of each inherited value.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
 - Assertions from `runtime.assertions`: `res.status`, `res.body` with a path (`res.body.items[0].id`), and `res.headers.<name>`, with the operators `eq`, `neq`, `contains`, `gt`, `gte`, `lt`, `lte`, and `isDefined`. The results show in the Tests tab of the response.
-- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and assertion results. **Stop** ends the run after the current request.
+- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and assertion results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.1
+## Not supported in v1.2
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
-- Values of secret variables. Bruno keeps them outside the files, so Tern shows them as missing.
-- Editing environments in Tern. Edit the files in Bruno or in a text editor.
-- Runtime, global, process environment (`{{process.env.NAME}}`) and dynamic (`{{$guid}}`) variables.
+- Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
+- Global environments, external secret providers, and environment `extends`.
+- Dynamic variables that need faker data sets, for example `{{$randomFirstName}}`.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
-- OAuth 1, OAuth 2, Digest, NTLM, AWS Signature 4, and WSSE.
-- Scripts, actions, and tests (`runtime.scripts`, `runtime.actions`). Tern keeps them in the file and does not run them.
+- The OAuth 2 authorization code flow (with or without PKCE) and the implicit flow.
+- OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
+- Test scripts (`type: tests`), Chai `expect` tests, `bru.runRequest`, `bru.sendRequest`, `require`, and actions (`runtime.actions`). Tern keeps them in the file and does not run them.
 - Other assertion operators (for example `matches` or `isEmpty`) and other left sides (for example `res.responseTime`). They show as "Not supported".
 - GraphQL, gRPC, and WebSocket requests.
 - Body variants (a list of bodies), and the `file` and `sparql` body types.
@@ -49,7 +57,13 @@ Tern opens files with these items without an error and keeps them when it saves.
 ## Security
 
 > [!WARNING]
-> Tern keeps passwords and tokens as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
+> Tern keeps the values of variables that are not secret, and the auth fields of requests, as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
+
+- Mark a variable as **Secret** in the environment editor. Tern keeps its value in the macOS keychain (service `Tern`) and removes the value from the file.
+- `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
+- OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
+- Scripts run in an embedded JavaScript engine (QuickJS) with no access to the file system or the network. A script stops after 5 seconds and can use at most 64 MB of memory.
+- A script can read and change the request, the variables, and the environment. Open only collections that you trust.
 
 ## Build
 
@@ -59,7 +73,9 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 cargo run -p app --release
 ```
 
-To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 15 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
+To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 17 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
+
+The **Scripts** folder shows a secret and two scripts. **Log in with a secret** sends the secret variable `password`: click **Edit secrets** and enter a value one time. Its script sets the runtime variable `token`. **Use the token** adds the token in a header with a script.
 
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
@@ -87,7 +103,8 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 | Crate | Purpose |
 |---|---|
 | `crates/collection` | Data model. Reads, writes, and creates the `.yml` files. Unknown fields go into `other` maps and are written back. |
-| `crates/engine` | Builds and sends one request with the blocking `reqwest` client. No async runtime. |
+| `crates/engine` | Builds and sends one request with the blocking `reqwest` client. No async runtime. Dynamic variables and OAuth 2 tokens. |
+| `crates/script` | Runs one script with QuickJS (`rquickjs`), with a time limit and a memory limit. |
 | `crates/app` | The `egui` desktop application. Tested with `egui_kittest`. |
 
 ## Compatibility
@@ -99,7 +116,10 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 
 - YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
 - In the URL, the query string is replaced by the query parameters when the request has any.
-- Folder and collection settings are not used. A request setting with the value `inherit` gives the default (30 seconds, follow up to 5 redirects).
+- When "Encode URL" is off or not set, Tern sends the query parameters as they are written. Only characters that are not valid in a URL, for example spaces, are encoded.
+- A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
+- Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
+- OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.
 
 ## Contributing
 

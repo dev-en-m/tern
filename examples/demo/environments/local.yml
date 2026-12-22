@@ -4,3 +4,5 @@ variables:
     value: http://localhost:8080
   - name: userId
     value: "7"
+  - name: password
+    secret: true

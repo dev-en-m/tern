@@ -4,3 +4,5 @@ variables:
     value: https://httpbin.org
   - name: userId
     value: "42"
+  - name: password
+    secret: true
