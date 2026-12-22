@@ -168,6 +168,10 @@ fn field_widths(ui: &Ui, reserved: f32) -> (f32, f32) {
     (name, free - name)
 }
 
+fn combo_reserve(ui: &Ui) -> f32 {
+    ui.spacing().combo_width + ui.spacing().item_spacing.x
+}
+
 /// Adds a text field that is exactly `width` wide.
 ///
 /// A grid cell caps `TextEdit::desired_width` at the width of the previous frame,
@@ -249,7 +253,7 @@ fn key_values(ui: &mut Ui, id: &str, entries: &mut Vec<KeyValue>, add_label: &st
 
 /// Shows the query and path parameters of a request.
 fn params(ui: &mut Ui, params: &mut Vec<Param>) {
-    let (name_width, value_width) = field_widths(ui, 70.0);
+    let (name_width, value_width) = field_widths(ui, combo_reserve(ui));
     rows(
         ui,
         "params",
@@ -297,7 +301,9 @@ const MULTIPART_TYPE_WIDTH: f32 = 120.0;
 
 /// Shows the fields of a multipart form body.
 fn multipart(ui: &mut Ui, entries: &mut Vec<MultipartEntry>) {
-    let (name_width, value_width) = field_widths(ui, 70.0 + MULTIPART_TYPE_WIDTH);
+    let gap = ui.spacing().item_spacing.x;
+    let (name_width, value_width) =
+        field_widths(ui, combo_reserve(ui) + MULTIPART_TYPE_WIDTH + gap);
     rows(
         ui,
         "multipart",
@@ -713,19 +719,24 @@ mod tests {
         );
     }
 
+    type WidthState = (HttpDetails, Tab, Option<Settings>, f32, f32);
+
     fn used_width(tab: Tab, steps: &[&str]) -> f32 {
         let mut harness = Harness::new_ui_state(
-            |ui, (http, tab, settings, width): &mut (HttpDetails, Tab, Option<Settings>, f32)| {
+            |ui, (http, tab, settings, used, free): &mut WidthState| {
+                *free = ui.available_width();
                 show(ui, http, settings, tab, "");
-                *width = ui.min_rect().width();
+                *used = ui.min_rect().width();
             },
-            (HttpDetails::default(), tab, None, 0.0),
+            (HttpDetails::default(), tab, None, 0.0, 0.0),
         );
         for step in steps {
             harness.get_by_label(step).click();
             harness.run();
         }
-        harness.state().3
+        let (.., used, free) = *harness.state();
+        assert!(used <= free, "rows use {used} of {free}");
+        used
     }
 
     #[test]
