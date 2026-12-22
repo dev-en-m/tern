@@ -1854,7 +1854,7 @@ mod tests {
         let (_dir, app) = chain(server, MemoryStore::default());
         let mut harness = harness(app);
         harness.get_by_label("Run collection").click();
-        harness.run();
+        harness.step();
         wait_for_run(&mut harness);
         login.assert();
         profile.assert();

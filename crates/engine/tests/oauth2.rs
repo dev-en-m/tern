@@ -122,7 +122,7 @@ fn expired_token_is_refreshed() {
         then.status(200);
     });
     let http = details(&format!(
-        "url: {0}/me\nauth:\n  type: oauth2\n  flow: client_credentials\n  accessTokenUrl: {0}/token\n  refreshTokenUrl: {0}/refresh\n  tokenConfig:\n    placement:\n      header: Token\n",
+        "url: {0}/me\nauth:\n  type: oauth2\n  flow: client_credentials\n  accessTokenUrl: {0}/token\n  refreshTokenUrl: {0}/refresh\n  credentials:\n    clientId: refresh\n  tokenConfig:\n    placement:\n      header: Token\n",
         server.base_url()
     ));
     send_http(&http).unwrap();
@@ -147,7 +147,7 @@ fn expired_token_without_auto_refresh_is_fetched_again() {
         then.status(200);
     });
     let http = details(&format!(
-        "url: {0}/me\nauth:\n  type: oauth2\n  flow: client_credentials\n  accessTokenUrl: {0}/token\n  tokenConfig:\n    placement:\n      header: \"\"\n  settings:\n    autoRefreshToken: false\n",
+        "url: {0}/me\nauth:\n  type: oauth2\n  flow: client_credentials\n  accessTokenUrl: {0}/token\n  credentials:\n    clientId: no-auto-refresh\n  tokenConfig:\n    placement:\n      header: \"\"\n  settings:\n    autoRefreshToken: false\n",
         server.base_url()
     ));
     send_http(&http).unwrap();
@@ -168,7 +168,7 @@ fn without_auto_fetch_the_token_comes_from_get_token() {
         then.status(200);
     });
     let http = details(&format!(
-        "url: {0}/me\nauth:\n  type: oauth2\n  flow: client_credentials\n  accessTokenUrl: {0}/token\n  settings:\n    autoFetchToken: false\n",
+        "url: {0}/me\nauth:\n  type: oauth2\n  flow: client_credentials\n  accessTokenUrl: {0}/token\n  credentials:\n    clientId: no-auto-fetch\n  settings:\n    autoFetchToken: false\n",
         server.base_url()
     ));
     let error = send_http(&http).unwrap_err();
@@ -199,7 +199,7 @@ fn token_errors_are_shown() {
     });
     let error = |url: &str| {
         let http = details(&format!(
-            "url: {0}/me\nauth:\n  type: oauth2\n  flow: client_credentials\n  accessTokenUrl: \"{url}\"\n",
+            "url: {0}/me\nauth:\n  type: oauth2\n  flow: client_credentials\n  accessTokenUrl: \"{url}\"\n  credentials:\n    clientId: errors\n",
             server.base_url()
         ));
         send_http(&http).unwrap_err().to_string()
