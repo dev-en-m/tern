@@ -27,8 +27,8 @@ fn save_keeps_every_fixture_unchanged() {
         );
         count += 1;
     }
-    assert_eq!(count, 9);
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 9);
+    assert_eq!(count, 11);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 11);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use collection::{
     Auth, AuthField, AuthSource, Body, BodyField, HttpDetails, KeyValue, MultipartEntry,
-    MultipartKind, MultipartValue, Param, ParamKind, Placement, Settings,
+    MultipartKind, MultipartValue, OAuth2, OAuth2Flow, Param, ParamKind, Placement, Settings,
 };
 use eframe::egui::{self, TextEdit, Ui};
 use serde_json::Value;
@@ -44,16 +44,30 @@ pub enum AuthKind {
     Basic,
     Bearer,
     Apikey,
+    OAuth2,
     Unsupported,
 }
 
-const AUTH_KINDS: [(AuthKind, &str); 5] = [
+const AUTH_KINDS: [(AuthKind, &str); 6] = [
     (AuthKind::None, "No auth"),
     (AuthKind::Inherit, "Inherit"),
     (AuthKind::Basic, "Basic"),
     (AuthKind::Bearer, "Bearer"),
     (AuthKind::Apikey, "API key"),
+    (AuthKind::OAuth2, "OAuth 2"),
 ];
+
+const FLOWS: [(OAuth2Flow, &str); 2] = [
+    (OAuth2Flow::ClientCredentials, "Client credentials"),
+    (OAuth2Flow::ResourceOwnerPasswordCredentials, "Password"),
+];
+
+pub fn oauth2_config(auth: Option<&AuthField>) -> Option<&OAuth2> {
+    match auth {
+        Some(AuthField::Known(Auth::Oauth2(config))) => Some(config),
+        _ => None,
+    }
+}
 
 pub fn body_kind(body: &Option<BodyField>) -> BodyKind {
     match body {
@@ -92,6 +106,7 @@ pub fn auth_kind(auth: &Option<AuthField>) -> AuthKind {
         Some(AuthField::Known(Auth::Basic { .. })) => AuthKind::Basic,
         Some(AuthField::Known(Auth::Bearer { .. })) => AuthKind::Bearer,
         Some(AuthField::Known(Auth::Apikey { .. })) => AuthKind::Apikey,
+        Some(AuthField::Known(Auth::Oauth2(_))) => AuthKind::OAuth2,
         Some(AuthField::Keyword(_) | AuthField::Unsupported(_)) => AuthKind::Unsupported,
     }
 }
@@ -101,6 +116,7 @@ pub fn auth_name(auth: &AuthField) -> &str {
         AuthField::Known(Auth::Basic { .. }) => "Basic",
         AuthField::Known(Auth::Bearer { .. }) => "Bearer",
         AuthField::Known(Auth::Apikey { .. }) => "API key",
+        AuthField::Known(Auth::Oauth2(_)) => "OAuth 2",
         AuthField::Keyword(word) => word,
         AuthField::Unsupported(value) => value
             .get("type")
@@ -134,6 +150,17 @@ pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
             value: None,
             placement: None,
         },
+        AuthKind::OAuth2 => Auth::Oauth2(Box::new(OAuth2 {
+            flow: OAuth2Flow::ClientCredentials,
+            access_token_url: None,
+            refresh_token_url: None,
+            credentials: None,
+            resource_owner: None,
+            scope: None,
+            token_config: None,
+            settings: None,
+            other: Default::default(),
+        })),
     };
     Some(AuthField::Known(auth))
 }
@@ -488,9 +515,70 @@ fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
                         .accessible_name("Add API key to");
                     ui.end_row();
                 }
+                Auth::Oauth2(config) => oauth2_fields(ui, config, width),
             });
         }
     }
+}
+
+fn oauth2_fields(ui: &mut Ui, config: &mut OAuth2, width: f32) {
+    ui.label("Grant type");
+    let selected = FLOWS
+        .iter()
+        .find(|(flow, _)| *flow == config.flow)
+        .map_or("", |(_, label)| label);
+    egui::ComboBox::from_id_salt("grant-type")
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            for (option, label) in FLOWS {
+                if ui.selectable_label(option == config.flow, label).clicked() {
+                    config.flow = option;
+                }
+            }
+        })
+        .response
+        .accessible_name("OAuth 2 grant type");
+    ui.end_row();
+    ui.label("Access token URL");
+    text_option(
+        ui,
+        &mut config.access_token_url,
+        "Access token URL",
+        false,
+        width,
+    );
+    ui.end_row();
+    let mut credentials = config.credentials.clone().unwrap_or_default();
+    ui.label("Client ID");
+    text_option(ui, &mut credentials.client_id, "Client ID", false, width);
+    ui.end_row();
+    ui.label("Client secret");
+    text_option(
+        ui,
+        &mut credentials.client_secret,
+        "Client secret",
+        true,
+        width,
+    );
+    ui.end_row();
+    if credentials != config.credentials.clone().unwrap_or_default() {
+        config.credentials = Some(credentials);
+    }
+    if config.flow == OAuth2Flow::ResourceOwnerPasswordCredentials {
+        let mut owner = config.resource_owner.clone().unwrap_or_default();
+        ui.label("Username");
+        text_option(ui, &mut owner.username, "Username", false, width);
+        ui.end_row();
+        ui.label("Password");
+        text_option(ui, &mut owner.password, "Password", true, width);
+        ui.end_row();
+        if owner != config.resource_owner.clone().unwrap_or_default() {
+            config.resource_owner = Some(owner);
+        }
+    }
+    ui.label("Scope");
+    text_option(ui, &mut config.scope, "Scope", false, width);
+    ui.end_row();
 }
 
 fn number_field(ui: &mut Ui, value: &mut Option<Value>, label: &str) {
@@ -622,6 +710,11 @@ mod tests {
             },
             (http, tab, settings),
         )
+    }
+
+    fn oauth2(harness: &Harness<'static, State>) -> OAuth2 {
+        let http = http(harness);
+        oauth2_config(http.auth.as_ref()).cloned().unwrap()
     }
 
     fn click(harness: &mut Harness<'static, State>, label: &str) {
@@ -885,6 +978,41 @@ mod tests {
     }
 
     #[test]
+    fn auth_oauth2_fields() {
+        let mut harness = harness("{}\n", Tab::Auth);
+        pick(&mut harness, "Auth type", "OAuth 2");
+        type_into(&mut harness, "Access token URL", 0, "https://a/token");
+        type_into(&mut harness, "Client ID", 0, "id");
+        type_into(&mut harness, "Client secret", 0, "s");
+        type_into(&mut harness, "Scope", 0, "read");
+        pick(&mut harness, "OAuth 2 grant type", "Password");
+        type_into(&mut harness, "Username", 0, "ada");
+        type_into(&mut harness, "Password", 0, "pw");
+        let config = oauth2(&harness);
+        assert_eq!(config.flow, OAuth2Flow::ResourceOwnerPasswordCredentials);
+        assert_eq!(config.access_token_url.as_deref(), Some("https://a/token"));
+        let credentials = config.credentials.unwrap();
+        assert_eq!(credentials.client_id.as_deref(), Some("id"));
+        assert_eq!(credentials.client_secret.as_deref(), Some("s"));
+        let owner = config.resource_owner.unwrap();
+        assert_eq!(owner.username.as_deref(), Some("ada"));
+        assert_eq!(owner.password.as_deref(), Some("pw"));
+        assert_eq!(config.scope.as_deref(), Some("read"));
+        pick(&mut harness, "OAuth 2 grant type", "Client credentials");
+        assert_eq!(oauth2(&harness).flow, OAuth2Flow::ClientCredentials);
+        assert!(harness.query_by_label("Username").is_none());
+        assert_eq!(auth_kind(&http(&harness).auth), AuthKind::OAuth2);
+    }
+
+    #[test]
+    fn untouched_oauth2_auth_does_not_change() {
+        let yaml = "auth:\n  type: oauth2\n  flow: resource_owner_password_credentials\n";
+        let harness = harness(yaml, Tab::Auth);
+        let original: HttpDetails = serde_saphyr::from_str(yaml).unwrap();
+        assert_eq!(http(&harness).auth, original.auth);
+    }
+
+    #[test]
     fn auth_inherit_and_unsupported() {
         let mut harness = harness("auth: inherit\n", Tab::Auth);
         harness.get_by_label("Inherited from the collection: no auth.");
@@ -921,6 +1049,10 @@ mod tests {
         assert_eq!(
             label("type: oauth2", &folder),
             "Inherited from folder Admin: oauth2."
+        );
+        assert_eq!(
+            label("type: oauth2\nflow: client_credentials", &folder),
+            "Inherited from folder Admin: OAuth 2."
         );
         assert_eq!(
             label("token: x", &folder),

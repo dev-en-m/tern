@@ -5,6 +5,6 @@ info:
 request:
   auth:
     type: oauth2
-    flow: client_credentials
+    flow: authorization_code
     accessTokenUrl: "{{baseUrl}}/token"
     clientId: shop

@@ -14,8 +14,10 @@ use reqwest::header::CONTENT_TYPE;
 use serde_json::Value;
 
 mod dynamic;
+mod oauth2;
 
 pub use dynamic::iso_timestamp;
+pub use oauth2::{TokenState, clear_token, get_token, token_state};
 
 pub type Variables = BTreeMap<String, String>;
 
@@ -202,6 +204,8 @@ pub enum EngineError {
     FileNotFound(PathBuf),
     #[error("{0}")]
     Script(String),
+    #[error("OAuth 2: {0}")]
+    OAuth2(String),
 }
 
 enum Payload {
@@ -336,7 +340,9 @@ pub fn send(
     base_dir: &Path,
     options: &Options,
 ) -> Result<Response, EngineError> {
-    let http = &interpolate(http, &options.variables);
+    let mut http = interpolate(http, &options.variables);
+    oauth2::authorize(&mut http, options.timeout)?;
+    let http = &http;
     let url = build_url(http)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
@@ -378,15 +384,7 @@ pub fn send(
             let body = response.bytes()?.to_vec();
             Ok((status, headers, body, start.elapsed()))
         });
-    let (status, headers, body, duration) = result.map_err(|e| {
-        if e.is_timeout() {
-            EngineError::Timeout
-        } else if e.is_connect() {
-            EngineError::Connect(describe(&e))
-        } else {
-            EngineError::Request(describe(&e))
-        }
-    })?;
+    let (status, headers, body, duration) = result.map_err(request_error)?;
 
     Ok(Response {
         status: status.as_u16(),
@@ -401,6 +399,16 @@ pub fn send(
         headers,
         body,
     })
+}
+
+fn request_error(e: reqwest::Error) -> EngineError {
+    if e.is_timeout() {
+        EngineError::Timeout
+    } else if e.is_connect() {
+        EngineError::Connect(describe(&e))
+    } else {
+        EngineError::Request(describe(&e))
+    }
 }
 
 fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> RequestBuilder {
@@ -418,7 +426,7 @@ fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> Req
                 value,
                 placement: None | Some(Placement::Header),
             } => request.header(key, value.as_deref().unwrap_or_default()),
-            Auth::Apikey { .. } => request,
+            Auth::Apikey { .. } | Auth::Oauth2(_) => request,
         };
     }
     request
