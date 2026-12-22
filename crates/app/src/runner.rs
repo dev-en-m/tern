@@ -6,18 +6,22 @@ use std::thread;
 
 use collection::{
     Assertion, AuthField, AuthSource, Collection, Environment, HttpDetails, Item, ItemKind,
-    RequestFile,
+    RequestFile, ScriptPlan,
 };
 use eframe::egui;
 use engine::{AssertionResult, Options, Outcome, Variables};
 
 use crate::app::unsupported_kind;
-use crate::{editor, response};
+use crate::{editor, pipeline, response};
 
 pub struct Prepared {
     pub http: HttpDetails,
     pub options: Options,
     pub assertions: Vec<Assertion>,
+    pub scripts: ScriptPlan,
+    pub environment: Option<Variables>,
+    pub process_env: Variables,
+    pub runtime: Variables,
 }
 
 pub struct Job {
@@ -31,6 +35,14 @@ pub struct Row {
     pub status: String,
     pub time: String,
     pub tests: Vec<AssertionResult>,
+    pub runtime: Variables,
+    pub env_changes: Variables,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RunState {
+    pub runtime: Variables,
+    pub env_changes: Variables,
 }
 
 pub fn prepare(
@@ -61,6 +73,16 @@ pub fn prepare(
     Ok(Prepared {
         http,
         options: Options::new(variables, file.settings.as_ref()),
+        scripts: collection.scripts(path, file),
+        environment: environment.map(|e| {
+            e.variables
+                .iter()
+                .filter(|v| v.disabled != Some(true))
+                .filter_map(|v| Some((v.name.clone()?, v.text()?)))
+                .collect()
+        }),
+        process_env: collection.process_env.clone(),
+        runtime: runtime.clone(),
         assertions: file
             .runtime
             .as_ref()
@@ -95,23 +117,55 @@ pub fn jobs(
         .collect()
 }
 
-pub fn run_job(job: Job, base_dir: &Path) -> Row {
-    let (status, time, tests) = match job.prepared {
-        Err(reason) => (format!("Skipped: {reason}"), String::new(), Vec::new()),
-        Ok(prepared) => match engine::send(&prepared.http, base_dir, &prepared.options) {
-            Ok(r) => (
-                format!("{} {}", r.status, r.status_text).trim().to_string(),
-                response::format_duration(r.duration),
-                engine::check(&prepared.assertions, &r, &prepared.options.variables),
-            ),
-            Err(e) => (e.to_string(), String::new(), Vec::new()),
-        },
+pub fn run_job(job: Job, base_dir: &Path, state: &mut RunState) -> Row {
+    let mut prepared = match job.prepared {
+        Ok(prepared) => prepared,
+        Err(reason) => {
+            return Row {
+                name: job.name,
+                status: format!("Skipped: {reason}"),
+                time: String::new(),
+                tests: Vec::new(),
+                runtime: Variables::new(),
+                env_changes: Variables::new(),
+            };
+        }
     };
+    for (name, value) in &state.env_changes {
+        let original = prepared.environment.as_ref().and_then(|e| e.get(name));
+        if prepared.options.variables.get(name) == original {
+            prepared
+                .options
+                .variables
+                .insert(name.clone(), value.clone());
+        }
+        if let Some(environment) = &mut prepared.environment {
+            environment.insert(name.clone(), value.clone());
+        }
+    }
+    prepared.runtime.extend(state.runtime.clone());
+    prepared.options.variables.extend(state.runtime.clone());
+    let outcome = pipeline::execute(&prepared, base_dir);
+    state.runtime.extend(outcome.runtime.clone());
+    state.env_changes.extend(outcome.env_changes.clone());
+    let view = outcome.view;
+    let (mut status, time) = match &view.result {
+        Ok(r) => (
+            format!("{} {}", r.status, r.status_text).trim().to_string(),
+            response::format_duration(r.duration),
+        ),
+        Err(e) => (e.to_string(), String::new()),
+    };
+    if let Some(error) = &view.script_error {
+        status = format!("{status}. {error}");
+    }
     Row {
         name: job.name,
         status,
         time,
-        tests,
+        tests: view.tests,
+        runtime: outcome.runtime,
+        env_changes: outcome.env_changes,
     }
 }
 
@@ -120,6 +174,7 @@ pub struct Runner {
     pub total: usize,
     pub rows: Vec<Row>,
     pub running: bool,
+    pub changes: Vec<(Variables, Variables)>,
     receiver: Receiver<Row>,
     stop: Arc<AtomicBool>,
 }
@@ -131,11 +186,12 @@ impl Runner {
         let total = jobs.len();
         let stopped = stop.clone();
         thread::spawn(move || {
+            let mut state = RunState::default();
             for job in jobs {
                 if stopped.load(Ordering::Relaxed) {
                     break;
                 }
-                let _ = sender.send(run_job(job, &base_dir));
+                let _ = sender.send(run_job(job, &base_dir, &mut state));
                 ctx.request_repaint();
             }
         });
@@ -144,6 +200,7 @@ impl Runner {
             total,
             rows: Vec::new(),
             running: true,
+            changes: Vec::new(),
             receiver,
             stop,
         }
@@ -152,7 +209,11 @@ impl Runner {
     pub fn poll(&mut self) {
         loop {
             match self.receiver.try_recv() {
-                Ok(row) => self.rows.push(row),
+                Ok(row) => {
+                    self.changes
+                        .push((row.runtime.clone(), row.env_changes.clone()));
+                    self.rows.push(row);
+                }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
                     self.running = false;
@@ -242,6 +303,74 @@ mod tests {
 
     fn names(jobs: &[Job]) -> Vec<&str> {
         jobs.iter().map(|j| j.name.as_str()).collect()
+    }
+
+    #[test]
+    fn env_changes_carry_to_the_next_request() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/9");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        std::fs::create_dir(dir.path().join("environments")).unwrap();
+        std::fs::write(
+            dir.path().join("environments/local.yml"),
+            "name: local\nvariables:\n  - name: id\n    value: \"1\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("r.yml"),
+            format!(
+                "info:\n  name: r\nhttp:\n  url: \"{}/{{{{id}}}}\"\n",
+                server.base_url()
+            ),
+        )
+        .unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let all = jobs(
+            &collection,
+            dir.path(),
+            collection.environment("local"),
+            &Variables::new(),
+        );
+        let mut state = RunState {
+            env_changes: Variables::from([("id".to_string(), "9".to_string())]),
+            ..Default::default()
+        };
+        let row = run_job(all.into_iter().next().unwrap(), dir.path(), &mut state);
+        mock.assert();
+        assert_eq!(row.status, "200 OK");
+    }
+
+    #[test]
+    fn env_changes_keep_runtime_values_without_environment() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/2");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        std::fs::write(
+            dir.path().join("r.yml"),
+            format!(
+                "info:\n  name: r\nhttp:\n  url: \"{}/{{{{id}}}}\"\n",
+                server.base_url()
+            ),
+        )
+        .unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let runtime = Variables::from([("id".to_string(), "2".to_string())]);
+        let all = jobs(&collection, dir.path(), None, &runtime);
+        let mut state = RunState {
+            env_changes: Variables::from([("id".to_string(), "9".to_string())]),
+            ..Default::default()
+        };
+        let row = run_job(all.into_iter().next().unwrap(), dir.path(), &mut state);
+        mock.assert();
+        assert_eq!(row.status, "200 OK");
     }
 
     #[test]
@@ -412,6 +541,7 @@ mod tests {
                 prepared: Ok(prepared),
             },
             &collection.root,
+            &mut RunState::default(),
         );
         mock.assert();
         assert_eq!(row.status, "200 OK");

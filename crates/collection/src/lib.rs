@@ -67,6 +67,8 @@ pub struct Runtime {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<Script>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assertions: Vec<Assertion>,
     #[serde(flatten)]
     pub other: Other,
@@ -92,8 +94,43 @@ pub struct RequestDefaults {
     pub auth: Option<AuthField>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<Script>,
     #[serde(flatten)]
     pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Script {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptLevel {
+    Collection,
+    Folder(String),
+    Request,
+}
+
+impl std::fmt::Display for ScriptLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScriptLevel::Collection => write!(f, "collection"),
+            ScriptLevel::Folder(name) => write!(f, "folder {name}"),
+            ScriptLevel::Request => write!(f, "request"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptPlan {
+    pub before: Vec<(ScriptLevel, String)>,
+    pub after: Vec<(ScriptLevel, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -404,6 +441,60 @@ pub struct Collection {
 }
 
 impl Collection {
+    pub fn snapshot(&self) -> Collection {
+        Collection {
+            root: self.root.clone(),
+            root_file: self.root_file.clone(),
+            items: self.items.clone(),
+            environments: self.environments.clone(),
+            process_env: self.process_env.clone(),
+            errors: Vec::new(),
+        }
+    }
+
+    pub fn scripts(&self, path: &Path, request: &RequestFile) -> ScriptPlan {
+        let none = Vec::new();
+        let mut levels: Vec<(ScriptLevel, &Vec<Script>)> = vec![(
+            ScriptLevel::Collection,
+            self.root_file
+                .request
+                .as_ref()
+                .map_or(&none, |d| &d.scripts),
+        )];
+        for (name, defaults) in self.folders(path) {
+            levels.push((ScriptLevel::Folder(name.to_string()), &defaults.scripts));
+        }
+        levels.push((
+            ScriptLevel::Request,
+            request.runtime.as_ref().map_or(&none, |r| &r.scripts),
+        ));
+        let of = |kind: &str, levels: &mut dyn Iterator<Item = &(ScriptLevel, &Vec<Script>)>| {
+            levels
+                .flat_map(|(level, scripts)| {
+                    scripts
+                        .iter()
+                        .filter(|s| s.kind == kind)
+                        .map(|s| (level.clone(), s.code.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let sequential = self
+            .root_file
+            .other
+            .get("extensions")
+            .and_then(|e| e.pointer("/bruno/scripts/flow"))
+            == Some(&Value::String("sequential".into()));
+        let after = if sequential {
+            of("after-response", &mut levels.iter())
+        } else {
+            of("after-response", &mut levels.iter().rev())
+        };
+        ScriptPlan {
+            before: of("before-request", &mut levels.iter()),
+            after,
+        }
+    }
+
     pub fn name(&self) -> String {
         name_of(self.root_file.info.as_ref(), &self.root)
     }
@@ -552,7 +643,7 @@ fn save_file<T: Serialize>(path: &Path, file: &T) -> Result<(), SaveError> {
         })
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Item {
     pub path: PathBuf,
     pub name: String,
@@ -560,7 +651,7 @@ pub struct Item {
     pub kind: ItemKind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ItemKind {
     Folder(Vec<Item>, RequestDefaults),
     Request(Box<RequestFile>),
