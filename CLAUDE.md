@@ -1,6 +1,6 @@
 # Tern
 
-A macOS desktop HTTP client for OpenCollection YAML collections (Bruno 3.1 and later). Portfolio project.
+A macOS desktop HTTP client for OpenCollection YAML collections (Bruno 3.1 and later). Portfolio project. The full plan is in `PLAN.md`.
 
 ## Stack
 
@@ -17,6 +17,7 @@ A macOS desktop HTTP client for OpenCollection YAML collections (Bruno 3.1 and l
 
 ## Rules
 
+- Follow `PLAN.md`. Scope changes go into `PLAN.md` first.
 - Use TDD. Write the test first.
 - No comments in code.
 - Use YAML through `serde-saphyr`. Do not use `serde_yaml` or `serde_yml`.
