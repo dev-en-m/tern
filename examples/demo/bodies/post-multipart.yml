@@ -14,5 +14,6 @@ http:
         value: My upload
       - name: document
         type: file
-        value: bodies/hello.txt
+        value:
+          - bodies/hello.txt
         contentType: text/plain

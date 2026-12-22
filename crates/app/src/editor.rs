@@ -376,17 +376,32 @@ fn multipart(ui: &mut Ui, entries: &mut Vec<MultipartEntry>) {
                 })
                 .response
                 .accessible_name("Field type");
-            match &mut entry.value {
-                MultipartValue::One(value) => {
+            match &entry.value {
+                MultipartValue::Many(values) if values.len() > 1 => {
+                    ui.label(format!("{} files", values.len()));
+                }
+                value => {
+                    let mut text = match value {
+                        MultipartValue::One(text) => text.clone(),
+                        MultipartValue::Many(values) => values.concat(),
+                    };
                     let hint = match entry.kind {
                         MultipartKind::Text => "Value",
                         MultipartKind::File => "File path",
                     };
-                    add_field(ui, value_width, TextEdit::singleline(value).hint_text(hint))
-                        .accessible_name(hint);
-                }
-                MultipartValue::Many(values) => {
-                    ui.label(format!("{} files", values.len()));
+                    if add_field(
+                        ui,
+                        value_width,
+                        TextEdit::singleline(&mut text).hint_text(hint),
+                    )
+                    .accessible_name(hint)
+                    .changed()
+                    {
+                        entry.value = match entry.kind {
+                            MultipartKind::Text => MultipartValue::One(text),
+                            MultipartKind::File => MultipartValue::Many(vec![text]),
+                        };
+                    }
                 }
             }
             text_option(
@@ -914,28 +929,37 @@ mod tests {
     #[test]
     fn multipart_body_rows() {
         let mut harness = harness(
-            "body:\n  type: multipart-form\n  data:\n    - name: many\n      type: file\n      value: [a.txt, b.txt]\n",
+            "body:\n  type: multipart-form\n  data:\n    - name: many\n      type: file\n      value: [a.txt, b.txt]\n    - name: one\n      type: file\n      value: [c.txt]\n    - name: old\n      type: file\n      value: d.txt\n",
             Tab::Body,
         );
         harness.get_by_label("2 files");
+        type_into(&mut harness, "File path", 0, "2");
+        type_into(&mut harness, "File path", 1, "2");
         click(&mut harness, "Add field");
-        type_into(&mut harness, "Name", 1, "avatar");
+        type_into(&mut harness, "Name", 3, "avatar");
         harness
             .get_all_by_label("Field type")
-            .nth(1)
+            .nth(3)
             .unwrap()
             .click();
         harness.run();
         click(&mut harness, "file");
-        type_into(&mut harness, "File path", 0, "files/a.png");
-        type_into(&mut harness, "Content type", 1, "image/png");
+        type_into(&mut harness, "File path", 2, "files/a.png");
+        type_into(&mut harness, "Content type", 3, "image/png");
         let Some(BodyField::Known(Body::MultipartForm { data })) = &http(&harness).body else {
             panic!("not a multipart body");
         };
-        assert_eq!(data[1].name, "avatar");
-        assert_eq!(data[1].kind, MultipartKind::File);
-        assert_eq!(data[1].value, MultipartValue::One("files/a.png".into()));
-        assert_eq!(data[1].content_type.as_deref(), Some("image/png"));
+        let many = |path: &str| MultipartValue::Many(vec![path.into()]);
+        assert_eq!(data[1].value, many("c.txt2"));
+        assert_eq!(data[2].value, many("d.txt2"));
+        assert_eq!(data[3].name, "avatar");
+        assert_eq!(data[3].kind, MultipartKind::File);
+        assert_eq!(data[3].value, many("files/a.png"));
+        assert_eq!(data[3].content_type.as_deref(), Some("image/png"));
+        click(&mut harness, "Add field");
+        type_into(&mut harness, "Value", 0, "hi");
+        let body = serde_json::to_value(&http(&harness).body).unwrap();
+        assert_eq!(body["data"][4]["value"], "hi");
     }
 
     #[test]
