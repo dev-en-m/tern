@@ -29,6 +29,7 @@ pub struct Options {
     pub timeout: Duration,
     pub follow_redirects: bool,
     pub max_redirects: usize,
+    pub encode_url: bool,
 }
 
 impl Default for Options {
@@ -38,6 +39,7 @@ impl Default for Options {
             timeout: Duration::from_secs(30),
             follow_redirects: true,
             max_redirects: 5,
+            encode_url: false,
         }
     }
 }
@@ -57,6 +59,7 @@ impl Options {
             max_redirects: settings
                 .max_redirects()
                 .map_or(default.max_redirects, |n| n as usize),
+            encode_url: settings.encode_url().unwrap_or(default.encode_url),
         }
     }
 
@@ -279,7 +282,19 @@ fn enabled(disabled: Option<bool>) -> bool {
     disabled != Some(true)
 }
 
-fn build_url(http: &HttpDetails) -> Result<Url, EngineError> {
+fn component(text: &str) -> String {
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
     let raw = http.url.as_deref().unwrap_or_default().trim();
     if raw.is_empty() {
         return Err(EngineError::EmptyUrl);
@@ -313,11 +328,19 @@ fn build_url(http: &HttpDetails) -> Result<Url, EngineError> {
         .filter(|p| p.kind == ParamKind::Query)
         .collect();
     if !query.is_empty() {
-        url.set_query(None);
-        let mut pairs = url.query_pairs_mut();
-        for p in query.into_iter().filter(|p| enabled(p.disabled)) {
-            pairs.append_pair(&p.name, &p.value);
-        }
+        let part = |text: &str| {
+            if encode {
+                component(text)
+            } else {
+                text.to_string()
+            }
+        };
+        let text: Vec<String> = query
+            .into_iter()
+            .filter(|p| enabled(p.disabled))
+            .map(|p| format!("{}={}", part(&p.name), part(&p.value)))
+            .collect();
+        url.set_query(Some(&text.join("&")));
     }
 
     if let Some(AuthField::Known(Auth::Apikey {
@@ -343,7 +366,7 @@ pub fn send(
     let mut http = interpolate(http, &options.variables);
     oauth2::authorize(&mut http, options.timeout)?;
     let http = &http;
-    let url = build_url(http)?;
+    let url = build_url(http, options.encode_url)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
         .map_err(|_| EngineError::BadMethod(method_text.clone()))?;

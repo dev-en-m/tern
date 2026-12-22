@@ -22,6 +22,12 @@ request:
   scripts:
     - type: before-request
       code: "bru.setVar('x', 1);"
+  settings:
+    http:
+      timeout: 10000
+      maxRedirects: 4
+      extra: kept
+    extra: kept
 bundled: false
 extensions:
   bruno:

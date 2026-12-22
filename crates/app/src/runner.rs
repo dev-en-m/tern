@@ -72,7 +72,10 @@ pub fn prepare(
     variables.extend(runtime.clone());
     Ok(Prepared {
         http,
-        options: Options::new(variables, file.settings.as_ref()),
+        options: Options::new(
+            variables,
+            Some(&collection.settings(path, file.settings.as_ref()).settings),
+        ),
         scripts: collection.scripts(path, file),
         environment: environment.map(|e| {
             e.variables
@@ -403,6 +406,8 @@ mod tests {
             all[3].prepared.as_ref().err().map(String::as_str),
             Some("The inherited auth type oauth2 is not supported.")
         );
+        let daily = all[2].prepared.as_ref().ok().unwrap();
+        assert_eq!(daily.options.timeout, std::time::Duration::from_secs(20));
         let stats = all[1].prepared.as_ref().ok().unwrap();
         assert_eq!(stats.options.variables["adminUser"], "root");
         assert!(matches!(

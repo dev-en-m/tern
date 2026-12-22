@@ -7,3 +7,6 @@ http:
   method: GET
   url: "{{baseUrl}}/admin/reports/daily"
   auth: inherit
+settings:
+  timeout: inherit
+  followRedirects: true

@@ -893,7 +893,7 @@ auth:
 | 2 | `feature/variable-types` | Process environment, dynamic and runtime variables. | Done |
 | 3 | `feature/scripts` | Scripts. | Done |
 | 4 | `feature/oauth2` | OAuth 2. | Done. PKCE and the implicit flow are cut. |
-| 5 | `feature/inherited-settings` | Folder and collection settings. | Open |
+| 5 | `feature/inherited-settings` | Folder and collection settings. | Done |
 | 6 | `release/1.2.0` | README, demo collection, version 1.2.0. Merge into `main` and `develop`. Tag `v1.2.0`. | Open |
 
 Cut list, in this order: the authorization code flow with PKCE, target 5, dynamic variables that need data sets, the runtime variables panel (keep the variables).
@@ -1055,3 +1055,5 @@ Tests:
 | OAuth 2 flows that are not supported load as unsupported auth | The `flow` enum has only `client_credentials` and `resource_owner_password_credentials`. Other flows fail to parse as known auth, so Tern keeps them unchanged and does not send them. The Auth tab shows the message for an auth type that is not supported. |
 | Token state labels: "Token: none", "Token: valid", "Token: expired" | The labels are short. The expiry time is not shown. |
 | A failed refresh shows the error | Tern does not get a new token after a failed refresh. Select "Clear token", then "Get token". |
+| `encodeUrl` false or missing sends the query as it is written | Version 1.1 always form-encoded the query parameters. Now `encodeUrl: true` percent-encodes each name and value, and other values keep `&`, `=` and `+` as they are. The URL parser still encodes spaces and other characters that are not valid in a URL. |
+| Folder settings are boxed in `RequestDefaults` | Clippy found that the folder variant of the tree item became too large. |

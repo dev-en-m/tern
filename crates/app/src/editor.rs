@@ -1,6 +1,7 @@
 use collection::{
-    Auth, AuthField, AuthSource, Body, BodyField, HttpDetails, KeyValue, MultipartEntry,
-    MultipartKind, MultipartValue, OAuth2, OAuth2Flow, Param, ParamKind, Placement, Settings,
+    Auth, AuthField, AuthSource, Body, BodyField, HttpDetails, InheritedSettings, KeyValue,
+    MultipartEntry, MultipartKind, MultipartValue, OAuth2, OAuth2Flow, Param, ParamKind, Placement,
+    Settings,
 };
 use eframe::egui::{self, TextEdit, Ui};
 use serde_json::Value;
@@ -125,16 +126,27 @@ pub fn auth_name(auth: &AuthField) -> &str {
     }
 }
 
-pub fn inherited_label(auth: Option<&AuthField>, source: &AuthSource) -> String {
-    let from = match source {
+fn source_name(source: &AuthSource) -> String {
+    match source {
         AuthSource::Folder(name) => format!("folder {name}"),
         _ => "the collection".to_string(),
-    };
+    }
+}
+
+pub fn inherited_label(auth: Option<&AuthField>, source: &AuthSource) -> String {
     format!(
-        "Inherited from {from}: {}.",
+        "Inherited from {}: {}.",
+        source_name(source),
         auth.map_or("no auth", auth_name)
     )
 }
+
+const SETTING_LABELS: [(&str, &str); 4] = [
+    ("encodeUrl", "Encode URL"),
+    ("timeout", "Timeout"),
+    ("followRedirects", "Follow redirects"),
+    ("maxRedirects", "Max redirects"),
+];
 
 pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
     let auth = match to {
@@ -600,7 +612,7 @@ fn number_field(ui: &mut Ui, value: &mut Option<Value>, label: &str) {
     }
 }
 
-fn settings(ui: &mut Ui, settings: &mut Option<Settings>) {
+fn settings(ui: &mut Ui, settings: &mut Option<Settings>, inherited: &InheritedSettings) {
     let before = settings.clone().unwrap_or_default();
     let mut current = before.clone();
     egui::Grid::new("settings").show(ui, |ui| {
@@ -618,13 +630,27 @@ fn settings(ui: &mut Ui, settings: &mut Option<Settings>) {
     let mut encode = current.encode_url().unwrap_or(false);
     if ui
         .checkbox(&mut encode, "Encode URL")
-        .on_hover_text("Tern keeps this value in the file. Tern always encodes the URL.")
+        .on_hover_text("Percent-encode the names and values of the query parameters.")
         .changed()
     {
         current.encode_url = Some(encode.into());
     }
     if current != before {
         *settings = Some(current);
+    }
+    let values = serde_json::to_value(&inherited.settings).unwrap_or_default();
+    for (name, label) in SETTING_LABELS {
+        if let Some(source) = inherited
+            .sources
+            .get(name)
+            .filter(|s| **s != AuthSource::Request)
+        {
+            ui.weak(format!(
+                "Inherited from {}: {label} {}.",
+                source_name(source),
+                values[name]
+            ));
+        }
     }
 }
 
@@ -660,6 +686,7 @@ pub fn show(
     request_settings: &mut Option<Settings>,
     tab: &mut Tab,
     inherited: &str,
+    inherited_settings: &InheritedSettings,
 ) {
     ui.horizontal(|ui| {
         ui.selectable_value(tab, Tab::Params, "Params");
@@ -674,7 +701,7 @@ pub fn show(
         Tab::Headers => key_values(ui, "headers", &mut http.headers, "Add header"),
         Tab::Body => body(ui, &mut http.body),
         Tab::Auth => auth(ui, &mut http.auth, inherited),
-        Tab::Settings => settings(ui, request_settings),
+        Tab::Settings => settings(ui, request_settings, inherited_settings),
     }
 }
 
@@ -706,6 +733,7 @@ mod tests {
                     settings,
                     tab,
                     "Inherited from the collection: no auth.",
+                    &InheritedSettings::default(),
                 );
             },
             (http, tab, settings),
@@ -818,7 +846,7 @@ mod tests {
         let mut harness = Harness::new_ui_state(
             |ui, (http, tab, settings, used, free): &mut WidthState| {
                 *free = ui.available_width();
-                show(ui, http, settings, tab, "");
+                show(ui, http, settings, tab, "", &InheritedSettings::default());
                 *used = ui.min_rect().width();
             },
             (HttpDetails::default(), tab, None, 0.0, 0.0),

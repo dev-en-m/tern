@@ -96,9 +96,34 @@ pub struct RequestDefaults {
     pub variables: Vec<Variable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Script>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Box<DefaultSettings>>,
     #[serde(flatten)]
     pub other: Other,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DefaultSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<Settings>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InheritedSettings {
+    pub settings: Settings,
+    pub sources: BTreeMap<&'static str, AuthSource>,
+}
+
+type SettingField = fn(&mut Settings) -> &mut Option<Value>;
+
+const SETTING_FIELDS: [(&str, SettingField); 4] = [
+    ("encodeUrl", |s| &mut s.encode_url),
+    ("timeout", |s| &mut s.timeout),
+    ("followRedirects", |s| &mut s.follow_redirects),
+    ("maxRedirects", |s| &mut s.max_redirects),
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Script {
@@ -614,6 +639,49 @@ impl Collection {
             items = children;
         }
         folders
+    }
+
+    pub fn settings(&self, path: &Path, request: Option<&Settings>) -> InheritedSettings {
+        let http = |d: &RequestDefaults| {
+            d.settings
+                .as_ref()
+                .and_then(|s| s.http.clone())
+                .unwrap_or_default()
+        };
+        let mut levels = vec![(request.cloned().unwrap_or_default(), AuthSource::Request)];
+        levels.extend(
+            self.folders(path)
+                .into_iter()
+                .rev()
+                .map(|(name, d)| (http(d), AuthSource::Folder(name.to_string()))),
+        );
+        levels.push((
+            self.root_file
+                .request
+                .as_ref()
+                .map(http)
+                .unwrap_or_default(),
+            AuthSource::Collection,
+        ));
+        let mut result = InheritedSettings {
+            settings: Settings {
+                other: levels[0].0.other.clone(),
+                ..Settings::default()
+            },
+            sources: BTreeMap::new(),
+        };
+        for (name, field) in SETTING_FIELDS {
+            if let Some((value, source)) = levels.iter_mut().find_map(|(settings, source)| {
+                field(settings)
+                    .clone()
+                    .filter(|v| v != "inherit")
+                    .map(|v| (v, source.clone()))
+            }) {
+                *field(&mut result.settings) = Some(value);
+                result.sources.insert(name, source);
+            }
+        }
+        result
     }
 
     pub fn auth(
