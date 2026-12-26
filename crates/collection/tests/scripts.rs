@@ -48,7 +48,7 @@ fn collection(flow: Option<&str>) -> tempfile::TempDir {
         "outer/inner/folder.yml",
         &format!(
             "info:\n  name: Inner\nrequest:\n  scripts:\n{}",
-            scripts(&[("after-response", "i2"), ("hooks", "i3")])
+            scripts(&[("after-response", "i2"), ("hooks", "i4"), ("tests", "i3")])
         ),
     );
     write(
@@ -56,7 +56,11 @@ fn collection(flow: Option<&str>) -> tempfile::TempDir {
         "outer/inner/r.yml",
         &format!(
             "info:\n  name: r\nhttp:\n  url: http://x\nruntime:\n  scripts:\n{}",
-            scripts(&[("before-request", "r1"), ("after-response", "r2")])
+            scripts(&[
+                ("before-request", "r1"),
+                ("after-response", "r2"),
+                ("tests", "r3")
+            ])
         ),
     );
     dir
@@ -110,6 +114,26 @@ fn sequential_order() {
     assert_eq!(
         after,
         expected(&[("c", "c2"), ("Outer", "o2"), ("Inner", "i2"), ("r", "r2")])
+    );
+}
+
+#[test]
+fn test_script_order() {
+    let tests = |flow| {
+        let dir = collection(flow);
+        let collection = load_collection(dir.path()).unwrap();
+        let path = dir.path().join("outer/inner/r.yml");
+        collection
+            .scripts(&path, collection.find(&path).unwrap())
+            .tests
+    };
+    assert_eq!(
+        tests(None),
+        expected(&[("r", "r3"), ("Inner", "i3"), ("c", "c3")])
+    );
+    assert_eq!(
+        tests(Some("sequential")),
+        expected(&[("c", "c3"), ("Inner", "i3"), ("r", "r3")])
     );
 }
 

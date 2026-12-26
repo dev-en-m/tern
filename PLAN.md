@@ -1093,7 +1093,7 @@ Environments can also have `clientCertificates`. Version 1.3 keeps that key and 
 | No | Branch | Target | Status |
 |---|---|---|---|
 | 0 | `feature/plan-1.3` | This section. | Done |
-| 1 | `feature/tests` | Assertion operators and test scripts. | Open |
+| 1 | `feature/tests` | Assertion operators and test scripts. | Done |
 | 2 | `feature/cli` | The `runner` and `cli` crates. | Open |
 | 3 | `feature/curl` | cURL import and copy. | Open |
 | 4 | `feature/network` | Proxy and certificates. | Open |
@@ -1108,19 +1108,20 @@ Cut list, in this order: target 5, PKCS 12 certificates, the JSON report, "Copy 
 
 Design:
 
-- `engine`: add the operators `notContains`, `startsWith`, `endsWith`, `matches`, `notMatches`, `isNull`, `isEmpty`, `isNotEmpty`, `isUndefined`, `isTruthy`, `isFalsy`, `isNumber`, `isString`, `isBoolean`, `isArray`, `isJson`, `in`, `notIn`, `between` and `length`.
-- `engine`: add the left side `res.responseTime`, in milliseconds.
+- `script`: `check(assertions, context)` runs each left side as JavaScript in the sandbox and compares with Chai, as Bruno does. This replaces the comparison code in `engine`.
+- An unknown operator gives "Not supported". A left side that reads a property of `undefined` gives `undefined`. Any other error fails the assertion.
 - `collection`: `ScriptPlan` gets `tests`. Sandwich order: request, folders from the inside out, collection. Sequential order: collection, folders, request.
-- `script`: add `test(name, fn)` and `expect`. A failed `expect` fails its test only, and the next test runs. An error outside `test()` is a script error.
-- `script`: a test function can be `async`, so the engine runs the pending jobs before it reads the results. The time limit covers these jobs.
-- `script`: `expect` comes from the Chai library, as one file in the repository. Tern loads it only for test scripts.
-- `app`: the Tests tab shows assertions first, then the tests by level. The runner counts both.
+- `script`: `test(name, fn)`, `expect` and `assert` work in all scripts. A failed test does not stop the next test. An error outside `test()` is a script error.
+- `script`: all scripts can use `await`. The engine runs the pending jobs before it reads the results, inside the time limit.
+- `script`: Chai 4.5.0 is one file in `crates/script/vendor`. Tern loads it only when a script first uses `expect` or `assert`.
+- Order after the response, as in Bruno: after-response scripts, assertions, test scripts. An error in one step does not stop the next step.
+- `app`: the Tests tab and the runner show assertions and tests in one list.
 
 Tests:
 
 | Test | What it checks |
 |---|---|
-| `every_operator` | One pass and one failure for each operator, and a value of the wrong type. |
+| `every_operator_passes`, `every_operator_fails` | Each operator, and values of the wrong type. |
 | `test_script_order` | Sandwich and sequential order, with a folder in a folder. |
 | `test_results` | Pass, fail with the Chai message, `async`, and an error outside `test()`. |
 | `endless_async_test_stops` | The time limit also stops pending jobs. |
@@ -1235,6 +1236,8 @@ Tests:
 
 | Decision | Reason |
 |---|---|
+| Assertions run as JavaScript | Bruno does the same. All operators and all left sides work, and the results are the same. A strict comparison is a change: in version 1.2, the text `"7"` was equal to the number `7`. |
+| Two differences from Bruno | `res.headers.content-type` works without brackets, because version 1.2 supports it. A missing path gives `undefined`, not an error object. |
 | Tests first, then the command line | A command-line run has little value without tests. |
 | The real Chai library, not a copy of a part of it | Bruno says that all Chai `expect` syntax works. A partial copy fails on real collections. |
 | A `runner` crate | The window and the command must give the same results, and the command must not need `egui`. |
@@ -1246,7 +1249,11 @@ Tests:
 
 | Question | How to answer it | Target |
 |---|---|---|
-| Operator names in the file. The Bruno pages use both `equals` and `eq`. Bruno CLI 4.4.0 accepted `eq` and `contains` in the demo. | Run every operator in the Bruno CLI. | 1 |
-| Value format of `between`, `in`, `notIn` and `length`. The documentation does not give it. | Run them in the Bruno CLI and read its source. | 1 |
-| Does Chai load in QuickJS, and how long does it take? | A small test program, before the design is final. | 1 |
 | Does `reqwest` read PKCS 12 files and encrypted PEM keys with the current TLS features? | A small test program. If not, cut that format. | 4 |
+
+Answers for target 1 (Bruno CLI 4.4.0, 81 assertions and 4 tests in both programs):
+
+- The file uses the short names: `eq`, `neq`, `gt` and so on.
+- `in` and `notIn` take `a, b` or `[a, b]`. `between` takes `min, max`. `length` takes a number. `matches` takes a pattern, with or without `/` at both ends.
+- `isTruthy` and `isFalsy` accept only `true` and `false`.
+- Chai loads in QuickJS. A script that uses it takes about 5 ms more (release build).

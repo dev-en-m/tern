@@ -156,6 +156,7 @@ impl std::fmt::Display for ScriptLevel {
 pub struct ScriptPlan {
     pub before: Vec<(ScriptLevel, String)>,
     pub after: Vec<(ScriptLevel, String)>,
+    pub tests: Vec<(ScriptLevel, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -595,14 +596,17 @@ impl Collection {
             .get("extensions")
             .and_then(|e| e.pointer("/bruno/scripts/flow"))
             == Some(&Value::String("sequential".into()));
-        let after = if sequential {
-            of("after-response", &mut levels.iter())
-        } else {
-            of("after-response", &mut levels.iter().rev())
+        let after = |kind: &str| {
+            if sequential {
+                of(kind, &mut levels.iter())
+            } else {
+                of(kind, &mut levels.iter().rev())
+            }
         };
         ScriptPlan {
             before: of("before-request", &mut levels.iter()),
-            after,
+            after: after("after-response"),
+            tests: after("tests"),
         }
     }
 

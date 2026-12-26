@@ -4,14 +4,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use collection::{
-    Assertion, Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind,
-    MultipartValue, ParamKind, Placement, Settings,
+    Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind, MultipartValue,
+    ParamKind, Placement, Settings,
 };
 use reqwest::Url;
 use reqwest::blocking::multipart::{Form, Part};
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::CONTENT_TYPE;
-use serde_json::Value;
 
 mod dynamic;
 mod oauth2;
@@ -110,6 +109,10 @@ fn each_string(value: &mut serde_json::Value, f: &mut impl FnMut(&mut String)) {
         serde_json::Value::Object(map) => map.values_mut().for_each(|v| each_string(v, f)),
         _ => {}
     }
+}
+
+pub fn interpolate_text(text: &str, variables: &Variables) -> String {
+    replace(text, variables, NESTING)
 }
 
 pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
@@ -453,147 +456,4 @@ fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> Req
         };
     }
     request
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Passed,
-    Failed,
-    Unsupported,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AssertionResult {
-    pub expression: String,
-    pub operator: String,
-    pub expected: String,
-    pub actual: String,
-    pub outcome: Outcome,
-}
-
-const SHOWN: usize = 200;
-
-fn text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn number(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-}
-
-fn loose_eq(a: &Value, b: &Value) -> bool {
-    a == b || text(a) == text(b)
-}
-
-fn lookup(expression: &str, response: &Response) -> Option<Option<Value>> {
-    if expression == "res.status" {
-        return Some(Some(response.status.into()));
-    }
-    if let Some(name) = expression.strip_prefix("res.headers.") {
-        return Some(
-            response
-                .headers
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                .map(|(_, v)| Value::String(v.clone())),
-        );
-    }
-    let path = expression.strip_prefix("res.body")?;
-    if !(path.is_empty() || path.starts_with(['.', '['])) {
-        return None;
-    }
-    let body = serde_json::from_slice(&response.body)
-        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&response.body).into_owned()));
-    let mut value = Some(body);
-    for part in path.replace('[', ".[").split('.').filter(|p| !p.is_empty()) {
-        let index = part
-            .strip_prefix('[')
-            .and_then(|p| p.strip_suffix(']'))
-            .and_then(|i| i.parse::<usize>().ok());
-        value = value.and_then(|v| match index {
-            Some(i) => v.get(i).cloned(),
-            None => v.get(part).cloned(),
-        });
-    }
-    Some(value)
-}
-
-fn compare(operator: &str, actual: Option<&Value>, expected: &Value) -> Option<bool> {
-    let equal = actual.is_some_and(|a| loose_eq(a, expected));
-    Some(match operator {
-        "isDefined" => actual.is_some(),
-        "eq" => equal,
-        "neq" => !equal,
-        "contains" => match actual {
-            Some(Value::Array(list)) => list.iter().any(|item| loose_eq(item, expected)),
-            Some(other) => text(other).contains(&text(expected)),
-            None => false,
-        },
-        "gt" | "gte" | "lt" | "lte" => match (actual.and_then(number), number(expected)) {
-            (Some(a), Some(e)) => match operator {
-                "gt" => a > e,
-                "gte" => a >= e,
-                "lt" => a < e,
-                _ => a <= e,
-            },
-            _ => false,
-        },
-        _ => return None,
-    })
-}
-
-fn shown(value: &Value) -> String {
-    let text = text(value);
-    match text.char_indices().nth(SHOWN) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
-    }
-}
-
-pub fn check(
-    assertions: &[Assertion],
-    response: &Response,
-    variables: &Variables,
-) -> Vec<AssertionResult> {
-    assertions
-        .iter()
-        .filter(|a| a.disabled != Some(true))
-        .map(|assertion| {
-            let expression = assertion.expression.clone().unwrap_or_default();
-            let operator = assertion.operator.clone().unwrap_or_default();
-            let expected = replace(
-                &assertion.value.as_ref().map(text).unwrap_or_default(),
-                variables,
-                NESTING,
-            );
-            let value =
-                serde_json::from_str(&expected).unwrap_or_else(|_| Value::String(expected.clone()));
-            let found = lookup(&expression, response);
-            let outcome = match found
-                .as_ref()
-                .and_then(|actual| compare(&operator, actual.as_ref(), &value))
-            {
-                None => Outcome::Unsupported,
-                Some(true) => Outcome::Passed,
-                Some(false) => Outcome::Failed,
-            };
-            let actual = match found {
-                None => String::new(),
-                Some(None) => "undefined".to_string(),
-                Some(Some(value)) => shown(&value),
-            };
-            AssertionResult {
-                expression,
-                operator,
-                expected,
-                actual,
-                outcome,
-            }
-        })
-        .collect()
 }
