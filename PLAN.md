@@ -1095,7 +1095,7 @@ Environments can also have `clientCertificates`. Version 1.3 keeps that key and 
 | 0 | `feature/plan-1.3` | This section. | Done |
 | 1 | `feature/tests` | Assertion operators and test scripts. | Done |
 | 2 | `feature/cli` | The `runner` and `cli` crates. | Done |
-| 3 | `feature/curl` | cURL import and copy. | Open |
+| 3 | `feature/curl` | cURL import and copy. | Done |
 | 4 | `feature/network` | Proxy and certificates. | Open |
 | 5 | `feature/oauth2-code` | Authorization code with PKCE. | Open |
 | 6 | `release/1.3.0` | README with new images, demo, version 1.3.0, tag `v1.3.0`. | Open |
@@ -1169,15 +1169,16 @@ Design:
 - New module in `collection`: `from_curl(text) -> (HttpDetails, Vec<String>)`. The list has the flags that Tern ignored. Tern never runs the text as a command.
 - Supported: `-X`, `-H`, `-d`, `--data-raw`, `--data-binary`, `--data-urlencode`, `-F`, `-u`, `-G`, `-b`, `--url`, `-L`, single and double quotes, `$'...'`, and lines that end with `\`.
 - A JSON content type gives a JSON body. `-u` gives Basic auth.
-- `app`: "Import cURL" in the menu of a folder asks for the text and the name. It shows the ignored flags.
-- `app`: "Copy as cURL" next to Send. It uses the resolved values, but a secret variable stays as `{{name}}`, and Tern says so.
+- `app`: "Import cURL" in the menu of a folder asks for the text and the name. It shows the ignored flags. The "New request" dialog has the same button, because a collection can have no folders. The toolbar has no space for it.
+- `app`: "Copy as cURL" next to Send. It uses the resolved values, but a secret variable stays as `{{name}}`, and Tern says so. A variable with no value and the OAuth 2 token (`{{access_token}}`) also stay. Scripts do not run.
+- The copy is in `engine`, because it uses the URL and auth code of the send.
 
 Tests:
 
 | Test | What it checks |
 |---|---|
 | `curl_import` | Each flag, each quote style, more than one line, and a text that is not a cURL command. |
-| `curl_round_trip` | Copy, then import, gives the same request for each body type. |
+| `curl_round_trip` | Send, copy then import then send, and copy then run with the real `curl`, give the same request to the server, for each body type. |
 | `curl_quotes` | A value with `'`, `$` and a line break stays one argument. |
 | `curl_copy_keeps_secrets_out` | The copied text has `{{password}}`, not the value. |
 
@@ -1246,6 +1247,8 @@ Tests:
 | An unknown operator fails `tern run` | The assertion was not checked, so the run must not pass. |
 | A file that does not load gives exit code 2 | Without this, a broken request file leaves the run with no sign in CI. |
 | Connection errors do not show the URL | The URL can contain a secret in a percent-encoded form, which the mask does not find. |
+| Text that looks like JSON gives a JSON body, with no content type in the command | Without a header, `curl` sends it as a form. Most people paste such a command for a JSON API. |
+| Import never reads a file | `-d @file` shows as ignored. A pasted text must not read files. `-F name=@file` keeps the path only. |
 | CA certificate and TLS checks are preferences | OpenCollection has no key for them, and a shared collection must not turn off TLS checks. |
 | The system browser for OAuth 2 | The user sees the real address and uses the saved sign-in. Tern needs no web view. |
 

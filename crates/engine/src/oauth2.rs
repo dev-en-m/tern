@@ -163,17 +163,24 @@ fn request(
 }
 
 pub(crate) fn authorize(http: &mut HttpDetails, timeout: Duration) -> Result<(), EngineError> {
+    if let Some(AuthField::Known(Auth::Oauth2(config))) = &http.auth {
+        let token = access_token(config, timeout)?;
+        place_token(http, &token);
+    }
+    Ok(())
+}
+
+pub(crate) fn place_token(http: &mut HttpDetails, token: &str) {
     let Some(AuthField::Known(Auth::Oauth2(config))) = &http.auth else {
-        return Ok(());
+        return;
     };
-    let token = access_token(config, timeout)?;
     let placement = config
         .token_config
         .as_ref()
         .and_then(|c| c.placement.clone())
         .unwrap_or(TokenPlacement::Header("Bearer".into()));
     let (key, value, placement) = match placement {
-        TokenPlacement::Query(name) => (name, token, Placement::Query),
+        TokenPlacement::Query(name) => (name, token.to_string(), Placement::Query),
         TokenPlacement::Header(prefix) => (
             "Authorization".into(),
             format!("{prefix} {token}").trim_start().to_string(),
@@ -185,5 +192,4 @@ pub(crate) fn authorize(http: &mut HttpDetails, timeout: Duration) -> Result<(),
         value: Some(value),
         placement: Some(placement),
     }));
-    Ok(())
 }
