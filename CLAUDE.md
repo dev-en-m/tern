@@ -7,11 +7,15 @@ A macOS desktop HTTP client for OpenCollection YAML collections (Bruno 3.1 and l
 - Rust (edition 2024), Cargo workspace.
 - `crates/collection`: data model, read and write `.yml` files.
 - `crates/engine`: build and send one HTTP request (`reqwest` blocking).
+- `crates/script`: run scripts, tests and assertions (`rquickjs`).
+- `crates/runner`: run requests with their scripts and tests. `app` and `cli` use it.
+- `crates/cli`: the `tern` command.
 - `crates/app`: egui desktop application (`eframe` 0.38).
 
 ## Commands
 
 - Run: `cargo run -p app`
+- Run a collection in the terminal: `cargo run -p cli -- run examples/demo --env httpbin`
 - Check (same as CI): `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`
 - Coverage: `cargo llvm-cov --summary-only` (keep 100%)
 

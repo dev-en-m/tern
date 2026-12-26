@@ -233,7 +233,6 @@ dependencies = [
  "egui_kittest",
  "engine",
  "httpmock",
- "keyring",
  "rfd",
  "runner",
  "script",
@@ -784,6 +783,18 @@ checksum = "45b4c992923b8e9b6bbf40cbc26a6e531c07c128d8baf2ec9ff67fddbfaf88b5"
 dependencies = [
  "crypto-common 0.2.2",
  "inout",
+]
+
+[[package]]
+name = "cli"
+version = "1.2.1"
+dependencies = [
+ "collection",
+ "httpmock",
+ "runner",
+ "script",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3829,6 +3840,7 @@ dependencies = [
  "collection",
  "engine",
  "httpmock",
+ "keyring",
  "script",
  "serde_json",
  "tempfile",

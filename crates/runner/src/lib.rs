@@ -1,3 +1,4 @@
+mod keychain;
 mod pipeline;
 
 use std::path::Path;
@@ -8,6 +9,7 @@ use collection::{
 };
 use engine::{Options, Variables};
 
+pub use keychain::Keychain;
 pub use pipeline::{Outcome, execute};
 
 pub struct Prepared {
@@ -22,6 +24,7 @@ pub struct Prepared {
 
 pub struct Job {
     pub name: String,
+    pub label: String,
     pub prepared: Result<Prepared, String>,
 }
 
@@ -111,21 +114,27 @@ pub fn jobs(
     environment: Option<&Environment>,
     runtime: &Variables,
 ) -> Vec<Job> {
-    fn walk<'a>(items: &'a [Item], out: &mut Vec<(&'a Item, &'a RequestFile)>) {
+    fn walk<'a>(
+        items: &'a [Item],
+        prefix: &str,
+        out: &mut Vec<(&'a Item, String, &'a RequestFile)>,
+    ) {
         for item in items {
+            let label = format!("{prefix}{}", item.name);
             match &item.kind {
-                ItemKind::Folder(children, _) => walk(children, out),
-                ItemKind::Request(file) => out.push((item, file)),
+                ItemKind::Folder(children, _) => walk(children, &format!("{label}/"), out),
+                ItemKind::Request(file) => out.push((item, label, file)),
             }
         }
     }
     let mut requests = Vec::new();
-    walk(&collection.items, &mut requests);
+    walk(&collection.items, "", &mut requests);
     requests
         .into_iter()
-        .filter(|(item, _)| item.path.starts_with(scope))
-        .map(|(item, file)| Job {
+        .filter(|(item, ..)| item.path.starts_with(scope))
+        .map(|(item, label, file)| Job {
             name: item.name.clone(),
+            label,
             prepared: prepare(collection, &item.path, file, environment, runtime),
         })
         .collect()
@@ -344,6 +353,7 @@ mod tests {
         let outcome = run_job(
             Job {
                 name: "Get current user".into(),
+                label: "Users/Get current user".into(),
                 prepared: Ok(prepared),
             },
             &collection.root,

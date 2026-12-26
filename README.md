@@ -35,6 +35,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
 - The Tests tab of the response shows the results of the assertions and the tests.
 - Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
+- Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
@@ -79,6 +80,37 @@ To try it, click **Open collection** and select the folder `examples/demo`. Then
 
 The **Scripts** folder shows a secret and two scripts. **Log in with a secret** sends the secret variable `password`: click **Edit secrets** and enter a value one time. Its script sets the runtime variable `token`. **Use the token** adds the token in a header with a script, and checks the response with two assertions and a test.
 
+## Command line
+
+`tern run` sends the requests of a collection, a folder, or one request, in the same order as the window. It needs no window.
+
+```sh
+cargo install --path crates/cli
+tern run examples/demo --env httpbin --env-var password=demo
+tern run examples/demo scripts --env httpbin --reporter-junit report.xml
+```
+
+| Option | Meaning |
+|---|---|
+| `--env <name>` | Use this environment. |
+| `--env-var <NAME=value>` | Replace one environment variable. Can be used more than once. |
+| `--bail` | Stop after the first failure. |
+| `--delay <ms>` | Wait between requests. |
+| `--reporter-junit <file>` | Write a JUnit report. |
+| `--reporter-json <file>` | Write a JSON report. |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | All requests, scripts, assertions, and tests pass. |
+| 1 | One of them fails, or Tern supports none of the requests. |
+| 2 | The arguments or the collection are not valid. |
+
+- An HTTP status such as 404 is not a failure. Add an assertion to check the status.
+- Tern skips the requests that it does not support, for example GraphQL. They do not fail the run.
+- The command never writes into the collection. `bru.setEnvVar` changes the value for the run only.
+- The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
+- The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. Tern does not hide other values.
+
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
 ## Architecture
@@ -107,6 +139,8 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 | `crates/collection` | Data model. Reads, writes, and creates the `.yml` files. Unknown fields go into `other` maps and are written back. |
 | `crates/engine` | Builds and sends one request with the blocking `reqwest` client. No async runtime. Dynamic variables and OAuth 2 tokens. |
 | `crates/script` | Runs scripts, tests, and assertions with QuickJS (`rquickjs`), with a time limit and a memory limit. Includes Chai (MIT license). |
+| `crates/runner` | Runs one request with its scripts and tests, or a list of requests. The window and the command line use it. |
+| `crates/cli` | The `tern` command. |
 | `crates/app` | The `egui` desktop application. Tested with `egui_kittest`. |
 
 ## Compatibility
