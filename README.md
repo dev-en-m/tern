@@ -26,18 +26,20 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
 - Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomUUID}}`.
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
-- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
+- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
 - Request settings in a Settings tab: timeout, follow redirects, maximum number of redirects, and "Encode URL". A request without a value uses the value of the nearest folder, then of the collection. The tab shows the source of each inherited value.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
-- Assertions from `runtime.assertions`: `res.status`, `res.body` with a path (`res.body.items[0].id`), and `res.headers.<name>`, with the operators `eq`, `neq`, `contains`, `gt`, `gte`, `lt`, `lte`, and `isDefined`. The results show in the Tests tab of the response.
-- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and assertion results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
+- Assertions from `runtime.assertions`, with all operators of Bruno. The left side is a JavaScript expression, for example `res.status`, `res.responseTime`, `res.body.items[0].id`, `res.body.items.length`, or `res.headers.content-type`.
+- Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
+- The Tests tab of the response shows the results of the assertions and the tests.
+- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.2
+## Not supported in v1.3
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
@@ -47,8 +49,8 @@ Tern opens files with these items without an error and keeps them when it saves.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - The OAuth 2 authorization code flow (with or without PKCE) and the implicit flow.
 - OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
-- Test scripts (`type: tests`), Chai `expect` tests, `bru.runRequest`, `bru.sendRequest`, `require`, and actions (`runtime.actions`). Tern keeps them in the file and does not run them.
-- Other assertion operators (for example `matches` or `isEmpty`) and other left sides (for example `res.responseTime`). They show as "Not supported".
+- `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
+- Actions (`runtime.actions`). Tern keeps them in the file and does not run them.
 - GraphQL, gRPC, and WebSocket requests.
 - Body variants (a list of bodies), and the `file` and `sparql` body types.
 - `.bru` collections.
@@ -75,7 +77,7 @@ cargo run -p app --release
 
 To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 17 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
 
-The **Scripts** folder shows a secret and two scripts. **Log in with a secret** sends the secret variable `password`: click **Edit secrets** and enter a value one time. Its script sets the runtime variable `token`. **Use the token** adds the token in a header with a script.
+The **Scripts** folder shows a secret and two scripts. **Log in with a secret** sends the secret variable `password`: click **Edit secrets** and enter a value one time. Its script sets the runtime variable `token`. **Use the token** adds the token in a header with a script, and checks the response with two assertions and a test.
 
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
@@ -104,7 +106,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 |---|---|
 | `crates/collection` | Data model. Reads, writes, and creates the `.yml` files. Unknown fields go into `other` maps and are written back. |
 | `crates/engine` | Builds and sends one request with the blocking `reqwest` client. No async runtime. Dynamic variables and OAuth 2 tokens. |
-| `crates/script` | Runs one script with QuickJS (`rquickjs`), with a time limit and a memory limit. |
+| `crates/script` | Runs scripts, tests, and assertions with QuickJS (`rquickjs`), with a time limit and a memory limit. Includes Chai (MIT license). |
 | `crates/app` | The `egui` desktop application. Tested with `egui_kittest`. |
 
 ## Compatibility

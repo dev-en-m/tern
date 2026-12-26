@@ -12,6 +12,12 @@ runtime:
     - type: before-request
       code: |-
         req.setHeader("Authorization", "Bearer " + bru.getVar("token"));
+    - type: tests
+      code: |-
+        test("the server accepts the token", () => {
+          expect(res.body.authenticated).to.equal(true);
+          expect(res.body.token).to.equal(bru.getVar("token"));
+        });
   assertions:
     - expression: res.status
       operator: eq

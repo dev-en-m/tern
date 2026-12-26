@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use collection::HttpDetails;
-use engine::{Options, Variables, interpolate, missing_variables, send};
+use engine::{Options, Variables, interpolate, interpolate_text, missing_variables, send};
 use httpmock::prelude::*;
 
 fn details(yaml: &str) -> HttpDetails {
@@ -109,4 +109,10 @@ fn send_replaces_variables() {
 #[test]
 fn default_timeout_is_30_seconds() {
     assert_eq!(Options::default().timeout.as_secs(), 30);
+}
+
+#[test]
+fn text_is_interpolated() {
+    let variables = Variables::from([("id".to_string(), "7".to_string())]);
+    assert_eq!(interpolate_text("a{{id}}", &variables), "a7");
 }

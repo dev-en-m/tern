@@ -9,7 +9,8 @@ use collection::{
     RequestFile, ScriptPlan,
 };
 use eframe::egui;
-use engine::{AssertionResult, Options, Outcome, Variables};
+use engine::{Options, Variables};
+use script::{Check, Outcome};
 
 use crate::app::unsupported_kind;
 use crate::{editor, pipeline, response};
@@ -34,7 +35,7 @@ pub struct Row {
     pub name: String,
     pub status: String,
     pub time: String,
-    pub tests: Vec<AssertionResult>,
+    pub tests: Vec<Check>,
     pub runtime: Variables,
     pub env_changes: Variables,
 }
@@ -246,13 +247,13 @@ pub fn show(ui: &mut egui::Ui, runner: &mut Runner) -> bool {
     runner.poll();
     ui.strong(&runner.title);
     ui.label(runner.progress());
-    let all: Vec<AssertionResult> = runner.rows.iter().flat_map(|r| r.tests.clone()).collect();
-    ui.label(format!("Assertions: {}", response::summary(&all)));
+    let all: Vec<Check> = runner.rows.iter().flat_map(|r| r.tests.clone()).collect();
+    ui.label(format!("Tests: {}", response::summary(&all)));
     egui::ScrollArea::vertical()
         .max_height(400.0)
         .show(ui, |ui| {
             egui::Grid::new("runner").striped(true).show(ui, |ui| {
-                for title in ["Name", "Status", "Time", "Assertions"] {
+                for title in ["Name", "Status", "Time", "Tests"] {
                     ui.strong(title);
                 }
                 ui.end_row();
@@ -374,6 +375,29 @@ mod tests {
         let row = run_job(all.into_iter().next().unwrap(), dir.path(), &mut state);
         mock.assert();
         assert_eq!(row.status, "200 OK");
+    }
+
+    #[test]
+    fn script_errors_show_in_the_status() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        std::fs::write(
+            dir.path().join("r.yml"),
+            format!(
+                "info:\n  name: r\nhttp:\n  url: {}\nruntime:\n  scripts:\n    - type: tests\n      code: throw 'x'\n",
+                server.base_url()
+            ),
+        )
+        .unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        let row = run_job(job, dir.path(), &mut RunState::default());
+        assert_eq!(row.status, "200 OK. Script error (request, tests): x");
     }
 
     #[test]
@@ -574,10 +598,10 @@ mod tests {
         for label in [
             "Run T",
             "Done: 3 of 3 requests",
-            "Assertions: 0 passed, 1 failed",
+            "Tests: 0 passed, 1 failed",
             "404 Not Found",
             "0 passed, 1 failed",
-            "No assertions",
+            "No tests",
         ] {
             harness.get_all_by_label(label).next().unwrap();
         }
