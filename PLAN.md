@@ -1096,7 +1096,7 @@ Environments can also have `clientCertificates`. Version 1.3 keeps that key and 
 | 1 | `feature/tests` | Assertion operators and test scripts. | Done |
 | 2 | `feature/cli` | The `runner` and `cli` crates. | Done |
 | 3 | `feature/curl` | cURL import and copy. | Done |
-| 4 | `feature/network` | Proxy and certificates. | Open |
+| 4 | `feature/network` | Proxy and certificates. | Done |
 | 5 | `feature/oauth2-code` | Authorization code with PKCE. | Open |
 | 6 | `release/1.3.0` | README with new images, demo, version 1.3.0, tag `v1.3.0`. | Open |
 
@@ -1189,6 +1189,9 @@ Design:
 - `engine`: one function makes the HTTP client. Requests and OAuth 2 token requests both use it.
 - Proxy: `disabled: true` uses no proxy. `inherit: true`, or no proxy key, uses the system proxy. Otherwise Tern uses `config.proxy.config`, with `bypassProxy`.
 - Client certificate: the first enabled entry with a `domain` that matches the host. Relative paths start at the collection folder.
+- `bypassProxy` uses the rules of Bruno: an exact host, or a leading `.` or `*` for all subdomains, with an optional port. The rules apply to each redirect also.
+- A client certificate applies to `https` only. PKCS 12 files and encrypted keys give an error message.
+- "Copy as cURL" does not include the proxy and the certificates.
 - `{{variables}}` work in the proxy and certificate values, so a password can be a secret variable.
 - Custom CA certificate and "Verify TLS certificates": in a new Preferences window, and as `--cacert` and `--insecure` in `tern run`. Tern saves the preferences in `~/Library/Application Support/Tern`, never in the collection.
 - The window shows a warning while certificate checks are off.
@@ -1249,6 +1252,7 @@ Tests:
 | Connection errors do not show the URL | The URL can contain a secret in a percent-encoded form, which the mask does not find. |
 | Text that looks like JSON gives a JSON body, with no content type in the command | Without a header, `curl` sends it as a form. Most people paste such a command for a JSON API. |
 | Import never reads a file | `-d @file` shows as ignored. A pasted text must not read files. `-F name=@file` keeps the path only. |
+| No PKCS 12 files and no encrypted keys | They need a second TLS library or a decryption library. One `openssl` command converts the file. |
 | CA certificate and TLS checks are preferences | OpenCollection has no key for them, and a shared collection must not turn off TLS checks. |
 | The system browser for OAuth 2 | The user sees the real address and uses the saved sign-in. Tern needs no web view. |
 
@@ -1256,7 +1260,7 @@ Tests:
 
 | Question | How to answer it | Target |
 |---|---|---|
-| Does `reqwest` read PKCS 12 files and encrypted PEM keys with the current TLS features? | A small test program. If not, cut that format. | 4 |
+| Does `reqwest` read PKCS 12 files and encrypted PEM keys with the current TLS features? | No. Its rustls code reads only PEM files with a key that is not encrypted. Both formats are cut. The error message shows the `openssl` command that converts the file. | 4 |
 
 Answers for target 1 (Bruno CLI 4.4.0, 81 assertions and 4 tests in both programs):
 

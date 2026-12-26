@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -6,10 +7,10 @@ use collection::{
     Auth, AuthField, CredentialPlacement, HttpDetails, OAuth2, OAuth2Flow, Placement,
     TokenPlacement,
 };
-use reqwest::blocking::Client;
 use serde_json::Value;
 
-use crate::{EngineError, request_error};
+use crate::client::client;
+use crate::{EngineError, Options, request_error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenState {
@@ -55,8 +56,8 @@ pub fn clear_token(config: &OAuth2) {
     TOKENS.lock().unwrap().remove(&key(config));
 }
 
-pub fn get_token(config: &OAuth2, timeout: Duration) -> Result<(), EngineError> {
-    fetch_new(config, timeout).map(drop)
+pub fn get_token(config: &OAuth2, base_dir: &Path, options: &Options) -> Result<(), EngineError> {
+    fetch_new(config, base_dir, options).map(drop)
 }
 
 fn store(config: &OAuth2, token: Token) -> String {
@@ -65,7 +66,7 @@ fn store(config: &OAuth2, token: Token) -> String {
     access
 }
 
-fn fetch_new(config: &OAuth2, timeout: Duration) -> Result<String, EngineError> {
+fn fetch_new(config: &OAuth2, base_dir: &Path, options: &Options) -> Result<String, EngineError> {
     let form = match config.flow {
         OAuth2Flow::ClientCredentials => vec![("grant_type", "client_credentials".into())],
         OAuth2Flow::ResourceOwnerPasswordCredentials => {
@@ -77,11 +78,21 @@ fn fetch_new(config: &OAuth2, timeout: Duration) -> Result<String, EngineError> 
             ]
         }
     };
-    let token = request(config, form, config.access_token_url.as_deref(), timeout)?;
+    let token = request(
+        config,
+        form,
+        config.access_token_url.as_deref(),
+        base_dir,
+        options,
+    )?;
     Ok(store(config, token))
 }
 
-fn access_token(config: &OAuth2, timeout: Duration) -> Result<String, EngineError> {
+fn access_token(
+    config: &OAuth2,
+    base_dir: &Path,
+    options: &Options,
+) -> Result<String, EngineError> {
     let current = TOKENS
         .lock()
         .unwrap()
@@ -99,7 +110,7 @@ fn access_token(config: &OAuth2, timeout: Duration) -> Result<String, EngineErro
                 ("grant_type", "refresh_token".into()),
                 ("refresh_token", refresh),
             ];
-            let token = request(config, form, url, timeout)?;
+            let token = request(config, form, url, base_dir, options)?;
             return Ok(store(config, token));
         }
         _ => {}
@@ -109,14 +120,15 @@ fn access_token(config: &OAuth2, timeout: Duration) -> Result<String, EngineErro
             "There is no token. Select Get token in the Auth tab.",
         ));
     }
-    fetch_new(config, timeout)
+    fetch_new(config, base_dir, options)
 }
 
 fn request(
     config: &OAuth2,
     mut form: Vec<(&str, String)>,
     url: Option<&str>,
-    timeout: Duration,
+    base_dir: &Path,
+    options: &Options,
 ) -> Result<Token, EngineError> {
     let url = url
         .filter(|u| !u.is_empty())
@@ -127,8 +139,7 @@ fn request(
     let credentials = config.credentials.clone().unwrap_or_default();
     let id = credentials.client_id.unwrap_or_default();
     let secret = credentials.client_secret.unwrap_or_default();
-    let (status, body) = Client::builder()
-        .timeout(timeout)
+    let (status, body) = client(url, base_dir, options)?
         .build()
         .and_then(|client| {
             let request = client.post(url);
@@ -162,9 +173,13 @@ fn request(
     })
 }
 
-pub(crate) fn authorize(http: &mut HttpDetails, timeout: Duration) -> Result<(), EngineError> {
+pub(crate) fn authorize(
+    http: &mut HttpDetails,
+    base_dir: &Path,
+    options: &Options,
+) -> Result<(), EngineError> {
     if let Some(AuthField::Known(Auth::Oauth2(config))) = &http.auth {
-        let token = access_token(config, timeout)?;
+        let token = access_token(config, base_dir, options)?;
         place_token(http, &token);
     }
     Ok(())

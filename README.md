@@ -36,9 +36,12 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - The Tests tab of the response shows the results of the assertions and the tests.
 - Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
 - Import cURL: in the **New request** dialog or in the menu of a folder. Paste a command, and Tern makes a request from it. Tern never runs the text and never reads a file from it (`-d @file`). The dialog lists the options that Tern ignores.
-- **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command.
+- **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command. The proxy and the certificates are not in the command.
 - Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
+- Proxy: from `config.proxy` in `opencollection.yml` (HTTP, HTTPS, and SOCKS, with a password and `bypassProxy`), or the system proxy. OAuth 2 token requests use it also.
+- Client certificates: from `config.clientCertificates`, as PEM files with a key that is not encrypted. Paths start at the collection folder.
+- Preferences (<kbd>⌘</kbd> <kbd>,</kbd>): a custom CA certificate, and a switch for the TLS certificate checks. Tern keeps them in `~/Library/Application Support/Tern`, not in the collection. The window shows a warning while the checks are off.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
@@ -47,6 +50,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
+- An editor for the proxy and the client certificates. Change them in Bruno or in `opencollection.yml`.
+- PKCS 12 certificates and encrypted private keys. The error message shows the `openssl` command that converts the file.
 - Global environments, external secret providers, and environment `extends`.
 - Dynamic variables that need faker data sets, for example `{{$randomFirstName}}`.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
@@ -98,6 +103,8 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | `--env-var <NAME=value>` | Replace one environment variable. Can be used more than once. |
 | `--bail` | Stop after the first failure. |
 | `--delay <ms>` | Wait between requests. |
+| `--cacert <file>` | Trust the CA certificates in this PEM file. |
+| `--insecure` | Do not check TLS certificates. |
 | `--reporter-junit <file>` | Write a JUnit report. |
 | `--reporter-json <file>` | Write a JSON report. |
 

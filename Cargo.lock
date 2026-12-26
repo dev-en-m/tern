@@ -790,6 +790,7 @@ name = "cli"
 version = "1.2.1"
 dependencies = [
  "collection",
+ "engine",
  "httpmock",
  "runner",
  "script",

@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::{env, fs, io, thread};
 
 use collection::{Environment, Variable, load_collection};
+use engine::Tls;
 use runner::{Keychain, RunState};
 use script::Level;
 
@@ -21,6 +22,8 @@ Options:
   --env-var <NAME=value>   Replace one environment variable. Can be used more than once.
   --bail                   Stop after the first failure.
   --delay <ms>             Wait between requests.
+  --cacert <file>          Trust the CA certificates in this PEM file.
+  --insecure               Do not check TLS certificates.
   --reporter-junit <file>  Write a JUnit report.
   --reporter-json <file>   Write a JSON report.
   -h, --help               Show this text.
@@ -37,6 +40,7 @@ struct Args {
     env_vars: Vec<(String, String)>,
     bail: bool,
     delay: Duration,
+    tls: Tls,
     junit: Option<String>,
     json: Option<String>,
 }
@@ -56,17 +60,19 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             Some((flag, value)) => (flag.to_string(), Some(value.to_string())),
             None => (word, None),
         };
-        if flag == "--bail" {
+        if flag == "--bail" || flag == "--insecure" {
             if inline.is_some() {
-                return Err("--bail takes no value.".into());
+                return Err(format!("{flag} takes no value."));
             }
-            args.bail = true;
+            args.bail |= flag == "--bail";
+            args.tls.insecure |= flag == "--insecure";
             continue;
         }
         if ![
             "--env",
             "--env-var",
             "--delay",
+            "--cacert",
             "--reporter-junit",
             "--reporter-json",
         ]
@@ -89,6 +95,7 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
                     .map_err(|_| "--delay needs a number of milliseconds.")?;
                 args.delay = Duration::from_millis(ms);
             }
+            "--cacert" => args.tls.ca_certificate = Some(value.into()),
             "--reporter-junit" => args.junit = Some(value),
             _ => args.json = Some(value),
         }
@@ -197,10 +204,11 @@ fn run(args: Args) -> Result<bool, String> {
     let scope = find_scope(&root, args.scope.as_deref())?;
     let environment = environment(&mut collection, args.env.as_deref(), args.env_vars)?;
     let mut mask = Mask::new(&environment);
-    let jobs = runner::jobs(&collection, &scope, Some(&environment), &Default::default());
+    let mut jobs = runner::jobs(&collection, &scope, Some(&environment), &Default::default());
     if jobs.is_empty() {
         return Err("No requests to run.".into());
     }
+    jobs.iter_mut().for_each(|job| job.set_tls(&args.tls));
     let mut state = RunState::default();
     let mut entries: Vec<Entry> = Vec::new();
     for job in jobs {
