@@ -232,3 +232,28 @@ fn missing_file_gives_io_error() {
     assert!(matches!(err, LoadError::Io { .. }));
     assert!(err.to_string().contains("missing.yml"));
 }
+
+#[test]
+fn oauth2_authorization_code_keeps_every_key() {
+    let yaml = "type: oauth2\nflow: authorization_code\nauthorizationUrl: https://a/authorize\naccessTokenUrl: https://a/token\ncallbackUrl: http://localhost:9876/callback\nstate: s\npkce:\n  disabled: false\n  method: plain\n  new: 1\nother: 2\n";
+    let auth: AuthField = serde_saphyr::from_str(yaml).unwrap();
+    let AuthField::Known(Auth::Oauth2(config)) = &auth else {
+        panic!("not oauth2");
+    };
+    assert_eq!(config.flow, OAuth2Flow::AuthorizationCode);
+    assert_eq!(
+        config.authorization_url.as_deref(),
+        Some("https://a/authorize")
+    );
+    assert_eq!(
+        config.callback_url.as_deref(),
+        Some("http://localhost:9876/callback")
+    );
+    assert_eq!(config.state.as_deref(), Some("s"));
+    assert_eq!(
+        config.pkce.as_ref().unwrap().method.as_deref(),
+        Some("plain")
+    );
+    let before: serde_json::Value = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(serde_json::to_value(&auth).unwrap(), before);
+}

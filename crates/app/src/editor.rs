@@ -58,7 +58,8 @@ const AUTH_KINDS: [(AuthKind, &str); 6] = [
     (AuthKind::OAuth2, "OAuth 2"),
 ];
 
-const FLOWS: [(OAuth2Flow, &str); 2] = [
+const FLOWS: [(OAuth2Flow, &str); 3] = [
+    (OAuth2Flow::AuthorizationCode, "Authorization code"),
     (OAuth2Flow::ClientCredentials, "Client credentials"),
     (OAuth2Flow::ResourceOwnerPasswordCredentials, "Password"),
 ];
@@ -150,8 +151,12 @@ pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
         },
         AuthKind::OAuth2 => Auth::Oauth2(Box::new(OAuth2 {
             flow: OAuth2Flow::ClientCredentials,
+            authorization_url: None,
             access_token_url: None,
             refresh_token_url: None,
+            callback_url: None,
+            state: None,
+            pkce: None,
             credentials: None,
             resource_owner: None,
             scope: None,
@@ -552,6 +557,31 @@ fn oauth2_fields(ui: &mut Ui, config: &mut OAuth2, width: f32) {
         .response
         .accessible_name("OAuth 2 grant type");
     ui.end_row();
+    if config.flow == OAuth2Flow::AuthorizationCode {
+        for (label, hint, value) in [
+            ("Authorization URL", "", &mut config.authorization_url),
+            (
+                "Callback URL",
+                "A local address with a port, for example http://localhost:9876/callback. Register the same URL with the provider.",
+                &mut config.callback_url,
+            ),
+        ] {
+            let name = ui.label(label);
+            if !hint.is_empty() {
+                name.on_hover_text(hint);
+            }
+            text_option(ui, value, label, false, width);
+            ui.end_row();
+        }
+        ui.label("PKCE");
+        let mut pkce = config.pkce.clone().unwrap_or_default();
+        let mut enabled = pkce.disabled != Some(true);
+        if ui.checkbox(&mut enabled, "Use PKCE").changed() {
+            pkce.disabled = (!enabled).then_some(true);
+            config.pkce = Some(pkce);
+        }
+        ui.end_row();
+    }
     ui.label("Access token URL");
     text_option(
         ui,
@@ -1040,6 +1070,31 @@ mod tests {
         assert_eq!(oauth2(&harness).flow, OAuth2Flow::ClientCredentials);
         assert!(harness.query_by_label("Username").is_none());
         assert_eq!(auth_kind(&http(&harness).auth), AuthKind::OAuth2);
+    }
+
+    #[test]
+    fn auth_oauth2_authorization_code_fields() {
+        let mut harness = harness("{}\n", Tab::Auth);
+        pick(&mut harness, "Auth type", "OAuth 2");
+        pick(&mut harness, "OAuth 2 grant type", "Authorization code");
+        type_into(&mut harness, "Authorization URL", 0, "https://a/authorize");
+        type_into(&mut harness, "Callback URL", 0, "http://localhost:9876/cb");
+        assert_eq!(oauth2(&harness).pkce, None);
+        click(&mut harness, "Use PKCE");
+        let config = oauth2(&harness);
+        assert_eq!(config.flow, OAuth2Flow::AuthorizationCode);
+        assert_eq!(
+            config.authorization_url.as_deref(),
+            Some("https://a/authorize")
+        );
+        assert_eq!(
+            config.callback_url.as_deref(),
+            Some("http://localhost:9876/cb")
+        );
+        assert_eq!(config.pkce.unwrap().disabled, Some(true));
+        click(&mut harness, "Use PKCE");
+        assert_eq!(oauth2(&harness).pkce.unwrap().disabled, None);
+        assert!(harness.query_by_label("Username").is_none());
     }
 
     #[test]

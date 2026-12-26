@@ -17,7 +17,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
 - Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
 - Authentication: Basic, Bearer, API key (in a header or in the query string), and OAuth 2.
-- OAuth 2 with the client credentials flow and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
+- OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
+- OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
 - Environment editor: **Edit environment** in the toolbar. Add, change, disable, and remove variables, and mark a variable as secret.
@@ -55,7 +56,8 @@ Tern opens files with these items without an error and keeps them when it saves.
 - Global environments, external secret providers, and environment `extends`.
 - Dynamic variables that need faker data sets, for example `{{$randomFirstName}}`.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
-- The OAuth 2 authorization code flow (with or without PKCE) and the implicit flow.
+- The OAuth 2 implicit flow.
+- The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
 - `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
 - Actions (`runtime.actions`). Tern keeps them in the file and does not run them.
@@ -116,6 +118,7 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 
 - An HTTP status such as 404 is not a failure. Add an assertion to check the status.
 - Tern skips the requests that it does not support, for example GraphQL. They do not fail the run.
+- The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow fails.
 - The command never writes into the collection. `bru.setEnvVar` changes the value for the run only.
 - The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
 - The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. Tern does not hide other values.
