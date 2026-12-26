@@ -1,14 +1,17 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
-use collection::OAuth2;
 use collection::{
     AuthField, AuthSource, Collection, Environment, HttpDetails, MemoryStore, RequestFile,
     SecretStore, Variable, load_collection, save_environment,
 };
+use collection::{OAuth2, OAuth2Flow};
 use eframe::egui;
 use engine::{EngineError, Response, TokenState, Variables};
 use runner::{Outcome, Prepared, unsupported_kind};
@@ -19,6 +22,8 @@ use crate::preferences::{self, Preferences};
 use crate::response::{self, ResponseView};
 use crate::run_window::{self, Runner};
 use crate::tree::{self, Action};
+
+const SIGN_IN_WAIT: Duration = Duration::from_secs(180);
 
 pub struct RequestTab {
     path: PathBuf,
@@ -34,6 +39,60 @@ pub struct RequestTab {
 struct TokenJob {
     receiver: Option<Receiver<Result<(), EngineError>>>,
     error: Option<String>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl TokenJob {
+    fn cancel(&self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        config: &OAuth2,
+        root: &Path,
+        options: &engine::Options,
+    ) {
+        self.error = None;
+        let authorization = if config.flow == OAuth2Flow::AuthorizationCode {
+            match engine::start_authorization(config) {
+                Ok(authorization) => Some(authorization),
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(authorization) = &authorization {
+            ctx.open_url(egui::OpenUrl::new_tab(&authorization.url));
+            self.cancel = Some(cancel.clone());
+        }
+        let (sender, receiver) = mpsc::channel();
+        let (config, options) = (config.clone(), options.clone());
+        let (root, ctx) = (root.to_path_buf(), ctx.clone());
+        thread::spawn(move || {
+            let _ = sender.send(match authorization {
+                Some(authorization) => {
+                    authorization.finish(&config, &root, &options, &cancel, SIGN_IN_WAIT)
+                }
+                None => engine::get_token(&config, &root, &options),
+            });
+            ctx.request_repaint();
+        });
+        self.receiver = Some(receiver);
+    }
+}
+
+impl Drop for TokenJob {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 impl RequestTab {
@@ -1058,6 +1117,7 @@ fn token_row(
     if let Some(result) = job.receiver.as_ref().and_then(|r| r.try_recv().ok()) {
         job.error = result.err().map(|e| e.to_string());
         job.receiver = None;
+        job.cancel = None;
     }
     ui.separator();
     ui.horizontal(|ui| {
@@ -1067,15 +1127,7 @@ fn token_row(
             .add_enabled(!busy, egui::Button::new("Get token"))
             .clicked()
         {
-            let (sender, receiver) = mpsc::channel();
-            let (config, options) = (config.clone(), options.clone());
-            let (root, ctx) = (root.to_path_buf(), ui.ctx().clone());
-            thread::spawn(move || {
-                let _ = sender.send(engine::get_token(&config, &root, &options));
-                ctx.request_repaint();
-            });
-            job.receiver = Some(receiver);
-            job.error = None;
+            job.start(ui.ctx(), config, root, options);
         }
         if ui
             .add_enabled(!busy, egui::Button::new("Clear token"))
@@ -1086,6 +1138,12 @@ fn token_row(
         }
         if busy {
             ui.spinner();
+        }
+        if job.cancel.is_some() {
+            ui.label("Sign in with the browser.");
+            if ui.button("Cancel").clicked() {
+                job.cancel();
+            }
         }
     });
     if let Some(error) = &job.error {
@@ -2275,6 +2333,92 @@ mod tests {
         harness.get_by_label("Clear token").click();
         harness.run();
         harness.get_by_label("Token: none");
+    }
+
+    fn browser_flow(base: &str) -> (tempfile::TempDir, u16, Harness<'static, (App, Clicked)>) {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (dir, mut app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: {base}/me\n  auth:\n    type: oauth2\n    flow: authorization_code\n    authorizationUrl: http://auth.test/authorize\n    accessTokenUrl: {base}/token\n    callbackUrl: http://127.0.0.1:{port}/callback\n    state: fixed\n    credentials:\n      clientId: window-{port}\n"
+        ));
+        app.tabs[0].editor_tab = editor::Tab::Auth;
+        (dir, port, harness(app))
+    }
+
+    fn opened_url(harness: &mut Harness<'static, (App, Clicked)>) -> String {
+        for _ in 0..5 {
+            harness.step();
+            let commands = &harness.output().platform_output.commands;
+            if let Some(egui::OutputCommand::OpenUrl(open)) = commands.first() {
+                return open.url.clone();
+            }
+        }
+        panic!("no address was opened");
+    }
+
+    #[test]
+    fn get_token_opens_the_browser() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/token");
+            then.status(200).body("{\"access_token\":\"t\"}");
+        });
+        let (_dir, port, mut harness) = browser_flow(&server.base_url());
+        harness.get_by_label("Get token").click();
+        let url = opened_url(&mut harness);
+        assert!(url.starts_with("http://auth.test/authorize?response_type=code"));
+        harness.step();
+        harness.get_by_label("Sign in with the browser.");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        std::io::Write::write_all(
+            &mut stream,
+            b"GET /callback?state=fixed&code=c HTTP/1.1\r\n\r\n",
+        )
+        .unwrap();
+        wait_for_token(&mut harness);
+        harness.get_by_label("Token: valid");
+        assert!(harness.query_by_label("Cancel").is_none());
+    }
+
+    #[test]
+    fn the_browser_sign_in_can_be_cancelled() {
+        let (_dir, port, mut harness) = browser_flow("http://127.0.0.1:1");
+        harness.get_by_label("Get token").click();
+        opened_url(&mut harness);
+        harness.step();
+        harness.get_by_label("Cancel").click();
+        harness.step();
+        wait_for_token(&mut harness);
+        harness.get_by_label("OAuth 2: You stopped the sign-in.");
+        harness.get_by_label("Get token").click();
+        opened_url(&mut harness);
+        harness.state_mut().0.tabs.clear();
+        for _ in 0..200 {
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the port is still in use");
+    }
+
+    #[test]
+    fn a_wrong_callback_url_opens_no_browser() {
+        let (_dir, _, mut harness) = browser_flow("http://127.0.0.1:1");
+        let app = &mut harness.state_mut().0;
+        let auth = &mut app.tabs[0].edit.http.as_mut().unwrap().auth;
+        let Some(AuthField::Known(collection::Auth::Oauth2(config))) = auth else {
+            panic!("not oauth2");
+        };
+        config.callback_url = None;
+        harness.run();
+        harness.get_by_label("Get token").click();
+        harness.run();
+        harness.get_by_label_contains("Tern needs a local callback URL");
+        assert!(harness.state().0.tabs[0].token.receiver.is_none());
     }
 
     #[test]
