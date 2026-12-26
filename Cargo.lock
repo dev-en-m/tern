@@ -235,6 +235,7 @@ dependencies = [
  "httpmock",
  "keyring",
  "rfd",
+ "runner",
  "script",
  "serde-saphyr",
  "serde_json",
@@ -3819,6 +3820,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "runner"
+version = "1.2.1"
+dependencies = [
+ "collection",
+ "engine",
+ "httpmock",
+ "script",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

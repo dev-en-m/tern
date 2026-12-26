@@ -10,12 +10,12 @@ use collection::{
 };
 use eframe::egui;
 use engine::{EngineError, Response, TokenState, Variables};
+use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
 use crate::env_editor::{self, EnvEditor};
-use crate::pipeline::{self, Outcome};
 use crate::response::{self, ResponseView};
-use crate::runner::{self, Prepared, Runner};
+use crate::run_window::{self, Runner};
 use crate::tree::{self, Action};
 
 pub struct RequestTab {
@@ -51,7 +51,12 @@ impl RequestTab {
     fn poll(&mut self) -> Option<(Variables, Variables)> {
         let receiver = self.in_flight.as_ref()?;
         let (view, changes) = match receiver.try_recv() {
-            Ok(outcome) => (outcome.view, Some((outcome.runtime, outcome.env_changes))),
+            Ok(outcome) => {
+                let mut view = ResponseView::new(outcome.tests, outcome.result);
+                view.console = outcome.console;
+                view.script_error = outcome.script_error;
+                (view, Some((outcome.runtime, outcome.env_changes)))
+            }
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => (
                 ResponseView::new(
@@ -523,7 +528,7 @@ impl App {
         };
         let close = egui::Window::new("Runner")
             .collapsible(false)
-            .show(ctx, |ui| runner::show(ui, runner))
+            .show(ctx, |ui| run_window::show(ui, runner))
             .and_then(|r| r.inner)
             .unwrap_or(false);
         let changes = std::mem::take(&mut runner.changes);
@@ -771,7 +776,7 @@ impl App {
                     ui.visuals().error_fg_color,
                     format!(
                         "The inherited auth type {} is not supported. Tern does not send this request.",
-                        editor::auth_name(auth)
+                        runner::auth_name(auth)
                     ),
                 );
             }
@@ -856,7 +861,7 @@ impl App {
 fn spawn_send(prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> Receiver<Outcome> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(pipeline::execute(&prepared, &base_dir));
+        let _ = sender.send(runner::execute(&prepared, &base_dir));
         ctx.request_repaint();
     });
     receiver
@@ -945,17 +950,6 @@ fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &m
         })
         .response
         .accessible_name("Environment");
-}
-
-pub fn unsupported_kind(file: &RequestFile) -> Option<&str> {
-    let kind = file.info.as_ref()?.other.get("type")?.as_str()?;
-    match kind {
-        "http" => None,
-        "graphql" => Some("GraphQL"),
-        "grpc" => Some("gRPC"),
-        "websocket" => Some("WebSocket"),
-        other => Some(other),
-    }
 }
 
 #[derive(Debug, Clone, Copy)]

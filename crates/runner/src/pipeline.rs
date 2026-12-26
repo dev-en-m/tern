@@ -1,17 +1,32 @@
 use std::path::Path;
 
 use collection::{Body, BodyField, HttpDetails, KeyValue, ScriptLevel};
-use engine::{EngineError, Variables};
-use script::{Assertion, Context, ScriptError};
+use engine::{EngineError, Response, Variables};
+use script::{Assertion, Check, ConsoleLine, Context, ScriptError};
 use serde_json::Value;
 
-use crate::response::ResponseView;
-use crate::runner::Prepared;
+use crate::Prepared;
 
 pub struct Outcome {
-    pub view: ResponseView,
+    pub result: Result<Response, EngineError>,
+    pub tests: Vec<Check>,
+    pub console: Vec<ConsoleLine>,
+    pub script_error: Option<String>,
     pub runtime: Variables,
     pub env_changes: Variables,
+}
+
+impl Outcome {
+    pub fn status(&self) -> String {
+        let status = match &self.result {
+            Ok(r) => format!("{} {}", r.status, r.status_text).trim().to_string(),
+            Err(e) => e.to_string(),
+        };
+        match &self.script_error {
+            Some(error) => format!("{status}. {error}"),
+            None => status,
+        }
+    }
 }
 
 fn text_body(http: &HttpDetails) -> Option<String> {
@@ -163,11 +178,11 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         errors.extend(run_all(&prepared.scripts.tests, "tests", &mut context).err());
     }
     tests.append(&mut context.tests);
-    let mut view = ResponseView::new(tests, result);
-    view.console = context.console;
-    view.script_error = (!errors.is_empty()).then(|| errors.join("\n"));
     Outcome {
-        view,
+        result,
+        tests,
+        console: context.console,
+        script_error: (!errors.is_empty()).then(|| errors.join("\n")),
         runtime: context.runtime,
         env_changes: context.env_changes,
     }
@@ -176,7 +191,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::prepare;
+    use crate::prepare;
     use collection::load_collection;
     use httpmock::prelude::*;
     use std::fs;
@@ -248,9 +263,9 @@ mod tests {
         );
         let outcome = run(&dir, &Variables::new());
         mock.assert();
-        assert!(outcome.view.result.is_ok());
+        assert!(outcome.result.is_ok());
         assert_eq!(outcome.runtime.get("userId").map(String::as_str), Some("7"));
-        assert_eq!(outcome.view.tests.len(), 1);
+        assert_eq!(outcome.tests.len(), 1);
     }
 
     #[test]
@@ -275,14 +290,9 @@ mod tests {
         let outcome = run(&dir, &Variables::new());
         assert_eq!(outcome.runtime.get("token").map(String::as_str), Some("t1"));
         assert_eq!(outcome.env_changes.get("id").map(String::as_str), Some("2"));
-        let lines: Vec<&str> = outcome
-            .view
-            .console
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect();
+        let lines: Vec<&str> = outcome.console.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(lines, ["request", "collection"]);
-        assert_eq!(outcome.view.script_error, None);
+        assert_eq!(outcome.script_error, None);
     }
 
     #[test]
@@ -305,11 +315,7 @@ mod tests {
         let runtime = Variables::from([("old".to_string(), String::new())]);
         let outcome = run(&dir, &runtime);
         mock.assert();
-        assert!(
-            outcome.view.result.is_ok(),
-            "{:?}",
-            outcome.view.result.err()
-        );
+        assert!(outcome.result.is_ok(), "{:?}", outcome.result.err());
     }
 
     #[test]
@@ -354,10 +360,10 @@ mod tests {
         let outcome = run(&dir, &Variables::new());
         mock.assert_calls(0);
         assert_eq!(
-            outcome.view.result.unwrap_err().to_string(),
+            outcome.result.unwrap_err().to_string(),
             "Script error (request, before-request, line 2): Error: no token"
         );
-        assert_eq!(outcome.view.console.len(), 1);
+        assert_eq!(outcome.console.len(), 1);
     }
 
     #[test]
@@ -372,16 +378,15 @@ mod tests {
             "",
         );
         let outcome = run(&dir, &Variables::new());
-        assert!(outcome.view.result.is_ok());
+        assert!(outcome.result.is_ok());
         assert_eq!(
-            outcome.view.script_error.as_deref(),
+            outcome.script_error.as_deref(),
             Some("Script error (request, after-response): stop")
         );
     }
 
     fn rows(outcome: &Outcome) -> Vec<(&str, script::Outcome)> {
         outcome
-            .view
             .tests
             .iter()
             .map(|t| (t.name.as_str(), t.outcome))
@@ -423,8 +428,8 @@ mod tests {
                 ("collection", script::Outcome::Passed),
             ]
         );
-        assert_eq!(outcome.view.tests[2].detail, "expected 7 to equal 8");
-        assert_eq!(outcome.view.script_error, None);
+        assert_eq!(outcome.tests[2].detail, "expected 7 to equal 8");
+        assert_eq!(outcome.script_error, None);
     }
 
     #[test]
@@ -458,7 +463,7 @@ mod tests {
             "",
         );
         assert_eq!(
-            run(&dir, &Variables::new()).view.script_error.unwrap(),
+            run(&dir, &Variables::new()).script_error.unwrap(),
             "Script error (request, after-response): a\nScript error (request, assertions): The script ran longer than 5 seconds.\nScript error (request, tests): b"
         );
     }
@@ -473,8 +478,8 @@ mod tests {
             "",
         );
         let outcome = run(&dir, &Variables::new());
-        assert!(outcome.view.result.is_err());
-        assert!(outcome.view.console.is_empty());
+        assert!(outcome.result.is_err());
+        assert!(outcome.console.is_empty());
     }
 
     #[test]

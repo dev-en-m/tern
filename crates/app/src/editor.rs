@@ -112,20 +112,6 @@ pub fn auth_kind(auth: &Option<AuthField>) -> AuthKind {
     }
 }
 
-pub fn auth_name(auth: &AuthField) -> &str {
-    match auth {
-        AuthField::Known(Auth::Basic { .. }) => "Basic",
-        AuthField::Known(Auth::Bearer { .. }) => "Bearer",
-        AuthField::Known(Auth::Apikey { .. }) => "API key",
-        AuthField::Known(Auth::Oauth2(_)) => "OAuth 2",
-        AuthField::Keyword(word) => word,
-        AuthField::Unsupported(value) => value
-            .get("type")
-            .and_then(|t| t.as_str())
-            .unwrap_or("unknown"),
-    }
-}
-
 fn source_name(source: &AuthSource) -> String {
     match source {
         AuthSource::Folder(name) => format!("folder {name}"),
@@ -137,7 +123,7 @@ pub fn inherited_label(auth: Option<&AuthField>, source: &AuthSource) -> String 
     format!(
         "Inherited from {}: {}.",
         source_name(source),
-        auth.map_or("no auth", auth_name)
+        auth.map_or("no auth", runner::auth_name)
     )
 }
 

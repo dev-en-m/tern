@@ -2,9 +2,8 @@ mod app;
 mod editor;
 mod env_editor;
 mod keychain;
-mod pipeline;
 mod response;
-mod runner;
+mod run_window;
 mod tree;
 
 fn options() -> eframe::NativeOptions {
