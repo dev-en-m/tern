@@ -35,6 +35,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
 - The Tests tab of the response shows the results of the assertions and the tests.
 - Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
+- Import cURL: in the **New request** dialog or in the menu of a folder. Paste a command, and Tern makes a request from it. Tern never runs the text and never reads a file from it (`-d @file`). The dialog lists the options that Tern ignores.
+- **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command.
 - Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Saves are atomic, and fields that Tern does not know stay in the file.

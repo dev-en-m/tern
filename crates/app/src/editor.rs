@@ -675,7 +675,7 @@ pub fn request_line(ui: &mut Ui, http: &mut HttpDetails) {
     let mut url = http.url.clone().unwrap_or_default();
     let edit = TextEdit::singleline(&mut url)
         .hint_text("https://api.example.com")
-        .desired_width(ui.available_width() - 150.0);
+        .desired_width(ui.available_width() - 250.0);
     if ui.add(edit).accessible_name("URL").changed() {
         http.url = Some(url);
     }

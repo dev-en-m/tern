@@ -1,0 +1,182 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use collection::{
+    Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind, MultipartValue,
+    Placement,
+};
+use reqwest::Url;
+
+use crate::{EngineError, Options, build_url, enabled, interpolate, missing_variables, oauth2};
+
+const TOKEN: &str = "access_token";
+
+fn quote(text: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-._~/:=@%+,".contains(c);
+    if !text.is_empty() && text.chars().all(safe) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+fn form(data: &[collection::KeyValue]) -> String {
+    let mut url = Url::parse("http://form").expect("the URL is valid");
+    for entry in data.iter().filter(|e| enabled(e.disabled)) {
+        url.query_pairs_mut().append_pair(&entry.name, &entry.value);
+    }
+    url.query().unwrap_or_default().to_string()
+}
+
+fn parts(entry: &MultipartEntry, base_dir: &Path) -> Vec<(&'static str, String)> {
+    let values = match &entry.value {
+        MultipartValue::One(value) => std::slice::from_ref(value),
+        MultipartValue::Many(values) => values.as_slice(),
+    };
+    let part = |value: &String| match entry.kind {
+        MultipartKind::Text => ("--form-string", format!("{}={value}", entry.name)),
+        MultipartKind::File => {
+            let path = base_dir.join(value).display().to_string();
+            let path = path.replace('\\', "\\\\").replace('"', "\\\"");
+            let kind = entry
+                .content_type
+                .as_ref()
+                .map(|t| format!(";type={t}"))
+                .unwrap_or_default();
+            ("--form", format!("{}=@\"{path}\"{kind}", entry.name))
+        }
+    };
+    values.iter().map(part).collect()
+}
+
+fn header(name: &str, value: &str) -> String {
+    if value.is_empty() {
+        format!("{name};")
+    } else {
+        format!("{name}: {value}")
+    }
+}
+
+pub fn to_curl(
+    http: &HttpDetails,
+    base_dir: &Path,
+    options: &Options,
+    secrets: &BTreeSet<String>,
+) -> Result<(String, Vec<String>), EngineError> {
+    let mut names: BTreeSet<String> = secrets.clone();
+    names.extend(missing_variables(http, &options.variables));
+    names.insert(TOKEN.into());
+    let marks: Vec<(String, String)> = names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| (format!("ternvalue{index}x"), name))
+        .collect();
+    let mut variables = options.variables.clone();
+    let mut token = String::new();
+    for (mark, name) in &marks {
+        if name == TOKEN {
+            token = mark.clone();
+        }
+        if name != TOKEN || secrets.contains(name) || !variables.contains_key(name) {
+            variables.insert(name.clone(), mark.clone());
+        }
+    }
+    let mut http = interpolate(http, &variables);
+    oauth2::place_token(&mut http, &token);
+    let url = build_url(&http, options.encode_url)?.to_string();
+
+    let mut args: Vec<(&str, String)> = Vec::new();
+    if url.contains(['[', ']', '{', '}']) {
+        args.push(("--globoff", String::new()));
+    }
+    if options.follow_redirects && options.max_redirects > 0 {
+        args.push(("--location", String::new()));
+    }
+    for h in http.headers.iter().filter(|h| enabled(h.disabled)) {
+        args.push(("--header", header(&h.name, &h.value)));
+    }
+    if let Some(AuthField::Known(auth)) = &http.auth {
+        match auth {
+            Auth::Basic { username, password } => args.push((
+                "--user",
+                format!(
+                    "{}:{}",
+                    username.as_deref().unwrap_or_default(),
+                    password.as_deref().unwrap_or_default()
+                ),
+            )),
+            Auth::Bearer { token } => args.push((
+                "--header",
+                format!(
+                    "Authorization: Bearer {}",
+                    token.as_deref().unwrap_or_default()
+                ),
+            )),
+            Auth::Apikey {
+                key: Some(key),
+                value,
+                placement: None | Some(Placement::Header),
+            } => args.push((
+                "--header",
+                header(key, value.as_deref().unwrap_or_default()),
+            )),
+            Auth::Apikey { .. } | Auth::Oauth2(_) => {}
+        }
+    }
+    let has_content_type = http
+        .headers
+        .iter()
+        .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
+    let before_body = args.len();
+    let mut raw = |data: &str, kind: &str| {
+        if !has_content_type {
+            args.push(("--header", format!("Content-Type: {kind}")));
+        }
+        args.push(("--data-raw", data.to_string()));
+    };
+    match &http.body {
+        Some(BodyField::Known(Body::Json { data })) if data.trim().is_empty() => {}
+        Some(BodyField::Known(Body::Json { data })) => raw(data, "application/json"),
+        Some(BodyField::Known(Body::Text { data })) => raw(data, "text/plain"),
+        Some(BodyField::Known(Body::Xml { data })) => raw(data, "application/xml"),
+        Some(BodyField::Known(Body::FormUrlencoded { data })) => {
+            args.push(("--data-raw", form(data)))
+        }
+        Some(BodyField::Known(Body::MultipartForm { data })) => {
+            for entry in data.iter().filter(|e| enabled(e.disabled)) {
+                args.extend(parts(entry, base_dir));
+            }
+        }
+        Some(BodyField::Unsupported(_)) | None => {}
+    }
+    let has_body = args.len() > before_body;
+    let method = http.method.as_deref().unwrap_or("GET").to_uppercase();
+    match method.as_str() {
+        "GET" if !has_body => {}
+        "POST" if has_body => {}
+        "HEAD" if !has_body => args.insert(0, ("--head", String::new())),
+        _ => args.insert(0, ("--request", method)),
+    }
+
+    let mut kept = BTreeSet::new();
+    let mut restore = |text: &str| {
+        let mut text = text.to_string();
+        for (mark, name) in &marks {
+            if text.contains(mark) {
+                kept.insert(name.clone());
+                text = text.replace(mark, &format!("{{{{{name}}}}}"));
+            }
+        }
+        quote(&text)
+    };
+    let mut lines = vec![format!("curl {}", restore(&url))];
+    for (flag, value) in &args {
+        let takes_value = !matches!(*flag, "--globoff" | "--location" | "--head");
+        lines.push(if takes_value {
+            format!("{flag} {}", restore(value))
+        } else {
+            flag.to_string()
+        });
+    }
+    Ok((lines.join(" \\\n  "), kept.into_iter().collect()))
+}

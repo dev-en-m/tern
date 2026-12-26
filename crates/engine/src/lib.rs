@@ -12,9 +12,11 @@ use reqwest::blocking::multipart::{Form, Part};
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::CONTENT_TYPE;
 
+mod curl;
 mod dynamic;
 mod oauth2;
 
+pub use curl::to_curl;
 pub use dynamic::iso_timestamp;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
 

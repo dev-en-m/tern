@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -5,8 +6,8 @@ use std::thread;
 
 use collection::OAuth2;
 use collection::{
-    AuthField, AuthSource, Collection, HttpDetails, MemoryStore, RequestFile, SecretStore,
-    Variable, load_collection, save_environment,
+    AuthField, AuthSource, Collection, Environment, HttpDetails, MemoryStore, RequestFile,
+    SecretStore, Variable, load_collection, save_environment,
 };
 use eframe::egui;
 use engine::{EngineError, Response, TokenState, Variables};
@@ -25,6 +26,7 @@ pub struct RequestTab {
     response: Option<ResponseView>,
     in_flight: Option<Receiver<Outcome>>,
     token: TokenJob,
+    notice: Option<String>,
 }
 
 #[derive(Default)]
@@ -123,6 +125,10 @@ pub enum NewKind {
     Collection,
     Folder,
     Request,
+    Curl {
+        folder: Option<PathBuf>,
+        text: String,
+    },
     Rename(PathBuf),
 }
 
@@ -238,6 +244,7 @@ impl App {
             response: None,
             in_flight: None,
             token: TokenJob::default(),
+            notice: None,
         });
         self.active = self.tabs.len() - 1;
     }
@@ -374,18 +381,23 @@ impl App {
         let Some(root) = self.collection.as_ref().map(|c| c.root.clone()) else {
             return;
         };
-        let folder = self
+        let selected = self
             .selected()
             .and_then(Path::parent)
             .map_or(root, Path::to_path_buf);
         let result = match kind {
-            NewKind::Folder => collection::create_folder(&folder, name),
-            _ => collection::create_request(&folder, name),
+            NewKind::Folder => collection::create_folder(&selected, name),
+            NewKind::Curl { folder, text } => {
+                let (http, _) = collection::from_curl(text).unwrap_or_default();
+                let folder = folder.as_ref().unwrap_or(&selected);
+                collection::create_request_with(folder, name, &http)
+            }
+            _ => collection::create_request(&selected, name),
         };
         match result {
             Ok(path) => {
                 self.reload();
-                if *kind == NewKind::Request {
+                if *kind != NewKind::Folder {
                     self.select(path);
                 }
             }
@@ -402,10 +414,11 @@ impl App {
 
     fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
         let naming = self.naming.as_mut()?;
-        let (title, button) = match naming.kind {
+        let (title, button) = match &naming.kind {
             NewKind::Collection => ("Name of the new collection", "Create"),
             NewKind::Folder => ("Name of the new folder", "Create"),
             NewKind::Request => ("Name of the new request", "Create"),
+            NewKind::Curl { .. } => ("Import a cURL command as a new request", "Create"),
             NewKind::Rename(_) => ("New name", "Rename"),
         };
         let (create, cancel) = egui::Modal::new(egui::Id::unique("naming"))
@@ -413,8 +426,18 @@ impl App {
                 ui.label(title);
                 ui.add(egui::TextEdit::singleline(&mut naming.name).hint_text("Name"))
                     .accessible_name("Name");
+                if naming.kind == NewKind::Request && ui.button("Import cURL").clicked() {
+                    naming.kind = NewKind::Curl {
+                        folder: None,
+                        text: String::new(),
+                    };
+                }
+                let mut valid = true;
+                if let NewKind::Curl { text, .. } = &mut naming.kind {
+                    valid = curl_field(ui, text);
+                }
                 ui.horizontal(|ui| {
-                    let ready = !naming.name.trim().is_empty();
+                    let ready = valid && !naming.name.trim().is_empty();
                     let create = ui.add_enabled(ready, egui::Button::new(button)).clicked();
                     (create, ui.button("Cancel").clicked())
                 })
@@ -690,6 +713,15 @@ impl App {
                     name,
                 })
             }
+            Some(Action::ImportCurl(path)) => {
+                self.naming = Some(Naming {
+                    kind: NewKind::Curl {
+                        folder: Some(path),
+                        text: String::new(),
+                    },
+                    name: String::new(),
+                })
+            }
             Some(Action::Delete(path)) => self.deleting = Some(path),
             Some(Action::Run(path, name)) => {
                 self.start_run(path, format!("Run folder {name}"), ui.ctx())
@@ -754,7 +786,7 @@ impl App {
             let mut sent = http.clone();
             sent.auth = auth;
             let busy = tab.in_flight.is_some() || blocked;
-            let (send_clicked, save_clicked) = ui
+            let (send_clicked, save_clicked, copy_clicked) = ui
                 .horizontal(|ui| {
                     editor::request_line(ui, &mut http);
                     let send = ui
@@ -765,12 +797,19 @@ impl App {
                         .add_enabled(dirty, egui::Button::new("Save"))
                         .on_hover_text("Command+S")
                         .clicked();
+                    let copy = ui
+                        .add_enabled(!blocked, egui::Button::new("Copy as cURL"))
+                        .on_hover_text("Scripts do not run. Secret values stay as {{name}}.")
+                        .clicked();
                     if busy {
                         ui.spinner();
                     }
-                    (send, save)
+                    (send, save, copy)
                 })
                 .inner;
+            if let Some(notice) = &tab.notice {
+                ui.weak(notice);
+            }
             if let (true, Some(auth)) = (blocked, &sent.auth) {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
@@ -825,19 +864,27 @@ impl App {
             if settings != tab.edit.settings {
                 tab.edit.settings = settings;
             }
-            if send_clicked || (send_key && !busy) {
+            let send_now = send_clicked || (send_key && !busy);
+            if send_now || copy_clicked {
                 let mut file = tab.edit.clone();
                 file.http = Some(http.clone());
-                tab.response = None;
-                tab.in_flight = runner::prepare(
+                let prepared = runner::prepare(
                     collection,
                     &tab.path,
                     &file,
                     environment.as_ref(),
                     &self.runtime,
-                )
-                .ok()
-                .map(|prepared| spawn_send(prepared, collection.root.clone(), ui.ctx().clone()));
+                );
+                tab.notice = None;
+                if let (true, Ok(prepared)) = (copy_clicked, &prepared) {
+                    let secrets = environment.as_ref().map(secret_names).unwrap_or_default();
+                    let notice = copy_curl(ui.ctx(), prepared, &collection.root, &secrets);
+                    tab.notice = Some(notice);
+                }
+                if send_now {
+                    tab.response = None;
+                    tab.in_flight = prepared.ok().map(|prepared| spawn_send(prepared, collection.root.clone(), ui.ctx().clone()));
+                }
             }
             if http != original {
                 tab.edit.http = Some(http);
@@ -855,6 +902,68 @@ impl App {
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
         clicked
+    }
+}
+
+fn secret_names(environment: &Environment) -> BTreeSet<String> {
+    environment
+        .variables
+        .iter()
+        .filter(|v| v.secret == Some(true))
+        .filter_map(|v| v.name.clone())
+        .collect()
+}
+
+fn copy_curl(
+    ctx: &egui::Context,
+    prepared: &Prepared,
+    root: &Path,
+    secrets: &BTreeSet<String>,
+) -> String {
+    match engine::to_curl(&prepared.http, root, &prepared.options, secrets) {
+        Ok((text, kept)) => {
+            ctx.copy_text(text);
+            if kept.is_empty() {
+                return "Copied.".into();
+            }
+            let names: Vec<String> = kept.iter().map(|n| format!("{{{{{n}}}}}")).collect();
+            format!(
+                "Copied. Replace {} before you run the command.",
+                names.join(", ")
+            )
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
+fn curl_field(ui: &mut egui::Ui, text: &mut String) -> bool {
+    egui::ScrollArea::vertical()
+        .max_height(200.0)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .code_editor()
+                    .hint_text("curl https://example.com"),
+            )
+            .accessible_name("cURL command");
+        });
+    if text.trim().is_empty() {
+        return false;
+    }
+    match collection::from_curl(text) {
+        Ok((_, ignored)) => {
+            if !ignored.is_empty() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("Tern ignores: {}", ignored.join(", ")),
+                );
+            }
+            true
+        }
+        Err(error) => {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            false
+        }
     }
 }
 
@@ -1526,6 +1635,145 @@ mod tests {
                 .accesskit_node()
                 .is_disabled()
         );
+    }
+
+    fn type_curl(harness: &mut Harness<'static, (App, Clicked)>, text: &str) {
+        harness.get_by_label("cURL command").focus();
+        harness.run();
+        harness.get_by_label("cURL command").type_text(text);
+        harness.run();
+    }
+
+    #[test]
+    fn import_curl_creates_a_request_in_the_folder() {
+        let (dir, _) = with_request("http://ping");
+        fs::create_dir(dir.path().join("users")).unwrap();
+        let mut harness = harness(opened(dir.path()));
+        harness.get_by_label("users").click_secondary();
+        harness.run();
+        harness
+            .get_all_by_label("Import cURL")
+            .last()
+            .unwrap()
+            .click();
+        harness.run();
+        type_curl(&mut harness, "wget http://x");
+        harness.get_by_label("This is not a cURL command.");
+        harness.state_mut().0.naming.as_mut().unwrap().name = "Add user".into();
+        harness.run();
+        let create = harness.get_by_label("Create");
+        assert!(create.accesskit_node().is_disabled());
+        harness.state_mut().0.naming.as_mut().unwrap().kind = NewKind::Curl {
+            folder: Some(dir.path().join("users")),
+            text: String::new(),
+        };
+        harness.run();
+        type_curl(&mut harness, "curl -k http://x/users -d '{\"a\":1}'");
+        harness.get_by_label("Tern ignores: -k");
+        harness.get_by_label("Create").click();
+        harness.run();
+        let path = dir.path().join("users/add-user.yml");
+        assert_eq!(file_url(&path).as_deref(), Some("http://x/users"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("method: POST"), "{text}");
+        assert!(text.contains("type: json"), "{text}");
+        assert_eq!(harness.state().0.selected(), Some(path.as_path()));
+    }
+
+    #[test]
+    fn request_buttons_fit_in_the_window() {
+        let harness = harness(shop());
+        for label in ["Send", "Save", "Copy as cURL"] {
+            let right = harness.get_by_label(label).rect().right();
+            assert!(right <= 800.0, "{label}: {right}");
+        }
+    }
+
+    #[test]
+    fn import_curl_from_the_new_request_dialog() {
+        let (dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        harness.get_by_label("New request").click();
+        harness.run();
+        harness.get_by_label("Import cURL").click();
+        harness.run();
+        type_curl(&mut harness, "curl http://x");
+        harness.state_mut().0.naming.as_mut().unwrap().name = "X".into();
+        harness.run();
+        harness.get_by_label("Create").click();
+        harness.run();
+        assert_eq!(
+            file_url(&dir.path().join("x.yml")).as_deref(),
+            Some("http://x")
+        );
+    }
+
+    fn copied(harness: &Harness<'static, (App, Clicked)>) -> Option<String> {
+        harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+    }
+
+    fn copy_curl(harness: &mut Harness<'static, (App, Clicked)>) -> Option<String> {
+        harness.get_by_label("Copy as cURL").click();
+        for _ in 0..5 {
+            harness.step();
+            if let Some(text) = copied(harness) {
+                harness.run();
+                return Some(text);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn copy_as_curl_keeps_secrets_out() {
+        let store = MemoryStore::default();
+        let (dir, _) = with_secret(store.clone());
+        store
+            .set(&secret_key(dir.path(), "local", "token"), "s3cret")
+            .unwrap();
+        fs::write(
+            dir.path().join("r.yml"),
+            "info:\n  name: r\nhttp:\n  url: \"{{host}}/?t={{token}}\"\n",
+        )
+        .unwrap();
+        let mut app = App::with_store(Box::new(store));
+        app.open(dir.path());
+        app.select(dir.path().join("r.yml"));
+        app.environment = Some("local".into());
+        let mut harness = harness(app);
+        let text = copy_curl(&mut harness).unwrap();
+        assert!(text.contains("'http://h/?t={{token}}'"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+        harness.get_by_label("Copied. Replace {{token}} before you run the command.");
+    }
+
+    #[test]
+    fn copy_as_curl_shows_errors_and_plain_copies() {
+        let (_dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        assert!(
+            copy_curl(&mut harness)
+                .unwrap()
+                .starts_with("curl http://ping/")
+        );
+        harness.get_by_label("Copied.");
+        harness.state_mut().0.tabs[0]
+            .edit
+            .http
+            .as_mut()
+            .unwrap()
+            .url = Some(String::new());
+        harness.run();
+        assert_eq!(copy_curl(&mut harness), None);
+        harness.get_by_label("The URL is empty.");
     }
 
     #[test]

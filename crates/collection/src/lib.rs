@@ -8,6 +8,10 @@ use serde_json::Value;
 
 pub type Other = BTreeMap<String, Value>;
 
+mod curl;
+
+pub use curl::from_curl;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1038,13 +1042,26 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, SaveError> {
 }
 
 pub fn create_request(folder: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let http = HttpDetails {
+        method: Some("GET".into()),
+        url: Some(String::new()),
+        ..Default::default()
+    };
+    create_request_with(folder, name, &http)
+}
+
+pub fn create_request_with(
+    folder: &Path,
+    name: &str,
+    http: &HttpDetails,
+) -> Result<PathBuf, SaveError> {
     let seq = next_seq(folder);
     let path = free_path(folder, &slug(name), ".yml");
     write_new(
         &path,
         &serde_json::json!({
             "info": { "name": name, "type": "http", "seq": seq },
-            "http": { "method": "GET", "url": "" }
+            "http": http
         }),
     )?;
     Ok(path)
