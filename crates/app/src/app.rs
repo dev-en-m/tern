@@ -15,6 +15,7 @@ use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
 use crate::env_editor::{self, EnvEditor};
+use crate::preferences::{self, Preferences};
 use crate::response::{self, ResponseView};
 use crate::run_window::{self, Runner};
 use crate::tree::{self, Action};
@@ -111,6 +112,8 @@ pub struct App {
     environment: Option<String>,
     runtime: Variables,
     runner: Option<Runner>,
+    preferences: Preferences,
+    preferences_editor: Option<preferences::Editor>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -460,6 +463,26 @@ impl App {
         None
     }
 
+    pub fn with_preferences(mut self, path: PathBuf) -> Self {
+        self.preferences = Preferences::load(path).unwrap_or_else(|(preferences, error)| {
+            self.error = Some(error);
+            preferences
+        });
+        self
+    }
+
+    fn preferences_window(&mut self, ctx: &egui::Context) {
+        let Some(editor) = &mut self.preferences_editor else {
+            return;
+        };
+        if let Some(saved) = editor.show(ctx) {
+            if saved {
+                self.preferences = editor.edit.clone();
+            }
+            self.preferences_editor = None;
+        }
+    }
+
     fn start_run(&mut self, scope: PathBuf, title: String, ctx: &egui::Context) {
         let Some(collection) = &self.collection else {
             return;
@@ -468,7 +491,9 @@ impl App {
             .environment
             .as_deref()
             .and_then(|name| collection.environment(name));
-        let jobs = runner::jobs(collection, &scope, environment, &self.runtime);
+        let mut jobs = runner::jobs(collection, &scope, environment, &self.runtime);
+        let tls = self.preferences.tls();
+        jobs.iter_mut().for_each(|job| job.set_tls(&tls));
         self.runner = Some(Runner::start(
             title,
             jobs,
@@ -615,7 +640,19 @@ impl App {
                 egui::Key::Enter,
             ))
         });
+        let preferences_key = ui.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Comma,
+            ))
+        });
         egui::Panel::top("toolbar").show(ui, |ui| {
+            if !self.preferences.verify {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "TLS certificate checks are off. Change this in the preferences.",
+                );
+            }
             ui.horizontal(|ui| {
                 let logo = self.logo.get_or_insert_with(|| load_logo(ui.ctx()));
                 egui::Frame::new()
@@ -681,27 +718,39 @@ impl App {
         let variables = self.variables();
         let mut action = None;
         let mut runtime = std::mem::take(&mut self.runtime);
-        egui::Panel::left("tree").show(ui, |ui| match &self.collection {
-            None => {
-                ui.weak("No collection open");
-            }
-            Some(collection) => {
-                ui.heading(collection.name());
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    action = tree::show(ui, &collection.items, self.selected());
-                    ui.separator();
-                    runtime_panel(ui, &mut runtime);
-                    if !collection.errors.is_empty() {
+        egui::Panel::left("tree").show(ui, |ui| {
+            egui::Panel::bottom("preferences").show(ui, |ui| {
+                if ui
+                    .button("Preferences")
+                    .on_hover_text("Command+,")
+                    .clicked()
+                    || preferences_key
+                {
+                    self.preferences_editor = Some(preferences::Editor::new(&self.preferences));
+                }
+            });
+            match &self.collection {
+                None => {
+                    ui.weak("No collection open");
+                }
+                Some(collection) => {
+                    ui.heading(collection.name());
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        action = tree::show(ui, &collection.items, self.selected());
                         ui.separator();
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            format!("{} files could not load", collection.errors.len()),
-                        );
-                        for error in &collection.errors {
-                            ui.small(error.to_string());
+                        runtime_panel(ui, &mut runtime);
+                        if !collection.errors.is_empty() {
+                            ui.separator();
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                format!("{} files could not load", collection.errors.len()),
+                            );
+                            for error in &collection.errors {
+                                ui.small(error.to_string());
+                            }
                         }
-                    }
-                });
+                    });
+                }
             }
         });
         self.runtime = runtime;
@@ -848,6 +897,23 @@ impl App {
                 .then(|| engine::interpolate(&sent, &variables).auth)
                 .flatten();
             let inherited_settings = collection.settings(&tab.path, settings.as_ref());
+            let tls = self.preferences.tls();
+            let prepare = |file: &RequestFile| {
+                runner::prepare(
+                    collection,
+                    &tab.path,
+                    file,
+                    environment.as_ref(),
+                    &self.runtime,
+                )
+                .map(|mut prepared| {
+                    prepared.options.tls = tls.clone();
+                    prepared
+                })
+            };
+            let token_options = editor::oauth2_config(token_config.as_ref())
+                .and_then(|_| prepare(&tab.edit).ok())
+                .map(|prepared| prepared.options);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 editor::show(
                     ui,
@@ -857,8 +923,11 @@ impl App {
                     &inherited,
                     &inherited_settings,
                 );
-                if let Some(config) = editor::oauth2_config(token_config.as_ref()) {
-                    token_row(ui, config, &mut tab.token);
+                if let (Some(config), Some(options)) = (
+                    editor::oauth2_config(token_config.as_ref()),
+                    &token_options,
+                ) {
+                    token_row(ui, config, &collection.root, options, &mut tab.token);
                 }
             });
             if settings != tab.edit.settings {
@@ -868,13 +937,7 @@ impl App {
             if send_now || copy_clicked {
                 let mut file = tab.edit.clone();
                 file.http = Some(http.clone());
-                let prepared = runner::prepare(
-                    collection,
-                    &tab.path,
-                    &file,
-                    environment.as_ref(),
-                    &self.runtime,
-                );
+                let prepared = prepare(&file);
                 tab.notice = None;
                 if let (true, Ok(prepared)) = (copy_clicked, &prepared) {
                     let secrets = environment.as_ref().map(secret_names).unwrap_or_default();
@@ -898,6 +961,7 @@ impl App {
         }
         self.runner_window(ui.ctx());
         self.env_editor_window(ui.ctx());
+        self.preferences_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
@@ -984,7 +1048,13 @@ fn token_label(state: TokenState) -> &'static str {
     }
 }
 
-fn token_row(ui: &mut egui::Ui, config: &OAuth2, job: &mut TokenJob) {
+fn token_row(
+    ui: &mut egui::Ui,
+    config: &OAuth2,
+    root: &Path,
+    options: &engine::Options,
+    job: &mut TokenJob,
+) {
     if let Some(result) = job.receiver.as_ref().and_then(|r| r.try_recv().ok()) {
         job.error = result.err().map(|e| e.to_string());
         job.receiver = None;
@@ -998,13 +1068,10 @@ fn token_row(ui: &mut egui::Ui, config: &OAuth2, job: &mut TokenJob) {
             .clicked()
         {
             let (sender, receiver) = mpsc::channel();
-            let config = config.clone();
-            let ctx = ui.ctx().clone();
+            let (config, options) = (config.clone(), options.clone());
+            let (root, ctx) = (root.to_path_buf(), ui.ctx().clone());
             thread::spawn(move || {
-                let _ = sender.send(engine::get_token(
-                    &config,
-                    engine::Options::default().timeout,
-                ));
+                let _ = sender.send(engine::get_token(&config, &root, &options));
                 ctx.request_repaint();
             });
             job.receiver = Some(receiver);
@@ -1678,6 +1745,71 @@ mod tests {
         assert!(text.contains("method: POST"), "{text}");
         assert!(text.contains("type: json"), "{text}");
         assert_eq!(harness.state().0.selected(), Some(path.as_path()));
+    }
+
+    #[test]
+    fn preferences_apply_to_requests_and_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let app = shop().with_preferences(path.clone());
+        let mut harness = harness(app);
+        pick(&mut harness, "Environment", "production");
+        let right = harness.get_by_label("Run collection").rect().right();
+        assert!(right <= 800.0, "{right}");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        harness.run();
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.state().0.preferences_editor.is_none());
+        harness.get_by_label("Preferences").click();
+        harness.run();
+        harness.get_by_label("CA certificate").focus();
+        harness.run();
+        harness
+            .get_by_label("CA certificate")
+            .type_text(" /no/ca.pem ");
+        harness.run();
+        harness.get_by_label("Verify TLS certificates").click();
+        harness.run();
+        harness.get_by_label("Save preferences").click();
+        harness.run();
+        harness.get_by_label("The file was not found: /no/ca.pem");
+        assert!(harness.state().0.preferences.verify);
+        let editor = harness.state_mut().0.preferences_editor.as_mut().unwrap();
+        editor.edit.ca_certificate.clear();
+        harness.get_by_label("Save preferences").click();
+        harness.run();
+        harness.get_by_label("TLS certificate checks are off. Change this in the preferences.");
+        let app = App::default().with_preferences(path.clone());
+        assert!(app.preferences.tls().insecure);
+        fs::write(&path, "{").unwrap();
+        let app = App::default().with_preferences(path);
+        assert!(app.preferences.verify);
+        assert!(app.error.unwrap().starts_with("Could not read"));
+    }
+
+    #[test]
+    fn a_missing_ca_certificate_stops_sends_runs_and_tokens() {
+        let (_dir, mut app) = with_file(
+            "info:\n  name: r\nhttp:\n  url: http://127.0.0.1:1\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: http://127.0.0.1:1/token\n    credentials:\n      clientId: no-ca\n",
+        );
+        app.preferences.ca_certificate = "/no/ca.pem".into();
+        app.tabs[0].editor_tab = editor::Tab::Auth;
+        let mut harness = harness(app);
+        let message = "The file was not found: /no/ca.pem";
+        harness.get_by_label("Get token").click();
+        harness.step();
+        wait_for_token(&mut harness);
+        harness.get_by_label(message);
+        harness.state_mut().0.tabs[0].token.error = None;
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label(message);
+        harness.state_mut().0.tabs[0].response = None;
+        harness.get_by_label("Run collection").click();
+        harness.step();
+        wait_for_run(&mut harness);
+        harness.get_by_label(message);
     }
 
     #[test]

@@ -8,14 +8,16 @@ use collection::{
     ParamKind, Placement, Settings,
 };
 use reqwest::Url;
+use reqwest::blocking::RequestBuilder;
 use reqwest::blocking::multipart::{Form, Part};
-use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::CONTENT_TYPE;
 
+mod client;
 mod curl;
 mod dynamic;
 mod oauth2;
 
+pub use client::Tls;
 pub use curl::to_curl;
 pub use dynamic::iso_timestamp;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
@@ -31,6 +33,8 @@ pub struct Options {
     pub follow_redirects: bool,
     pub max_redirects: usize,
     pub encode_url: bool,
+    pub config: serde_json::Value,
+    pub tls: Tls,
 }
 
 impl Default for Options {
@@ -41,6 +45,8 @@ impl Default for Options {
             follow_redirects: true,
             max_redirects: 5,
             encode_url: false,
+            config: serde_json::Value::Null,
+            tls: Tls::default(),
         }
     }
 }
@@ -61,6 +67,7 @@ impl Options {
                 .max_redirects()
                 .map_or(default.max_redirects, |n| n as usize),
             encode_url: settings.encode_url().unwrap_or(default.encode_url),
+            ..default
         }
     }
 
@@ -212,6 +219,8 @@ pub enum EngineError {
     FileNotFound(PathBuf),
     #[error("{0}")]
     Script(String),
+    #[error("{0}")]
+    Network(String),
     #[error("OAuth 2: {0}")]
     OAuth2(String),
 }
@@ -370,7 +379,7 @@ pub fn send(
     options: &Options,
 ) -> Result<Response, EngineError> {
     let mut http = interpolate(http, &options.variables);
-    oauth2::authorize(&mut http, options.timeout)?;
+    oauth2::authorize(&mut http, base_dir, options)?;
     let http = &http;
     let url = build_url(http, options.encode_url)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
@@ -382,8 +391,7 @@ pub fn send(
         .iter()
         .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
 
-    let result = Client::builder()
-        .timeout(options.timeout)
+    let result = client::client(url.as_str(), base_dir, options)?
         .redirect(options.redirect_policy())
         .build()
         .and_then(|client| {

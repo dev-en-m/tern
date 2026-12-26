@@ -1,3 +1,6 @@
+#[path = "../../engine/tests/tls/mod.rs"]
+mod tls;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -241,6 +244,25 @@ fn bail_stops_and_delay_waits() {
     assert!(run.out.contains("B: 200 OK"));
     assert!(!run.out.contains("C: 200 OK"));
     assert!(tern(&["run", root]).out.contains("C: 200 OK"));
+}
+
+#[test]
+fn tls_options() {
+    let certs = tempfile::tempdir().unwrap();
+    let ca = tls::certificates(certs.path());
+    let server = tls::serve(certs.path(), false);
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, &server.url(), "")),
+        ("graphql.yml", "info:\n  name: Q\n  type: graphql\n"),
+    ]);
+    let root = text(dir.path());
+    let code = |args: &[&str]| tern(&[&["run", root], args].concat()).code;
+    assert_eq!(code(&[]), 1);
+    assert_eq!(code(&["--insecure"]), 0);
+    assert_eq!(code(&["--cacert", text(&ca)]), 0);
+    let missing = tern(&["run", root, "--cacert=/no/ca.pem"]);
+    assert_eq!(missing.code, 1);
+    assert!(missing.out.contains("The file was not found: /no/ca.pem"));
 }
 
 #[test]

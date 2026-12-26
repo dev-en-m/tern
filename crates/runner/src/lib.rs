@@ -7,7 +7,7 @@ use collection::{
     Assertion, Auth, AuthField, AuthSource, Collection, Environment, HttpDetails, Item, ItemKind,
     RequestFile, ScriptPlan,
 };
-use engine::{Options, Variables};
+use engine::{Options, Tls, Variables};
 
 pub use keychain::Keychain;
 pub use pipeline::{Outcome, execute};
@@ -26,6 +26,14 @@ pub struct Job {
     pub name: String,
     pub label: String,
     pub prepared: Result<Prepared, String>,
+}
+
+impl Job {
+    pub fn set_tls(&mut self, tls: &Tls) {
+        if let Ok(prepared) = &mut self.prepared {
+            prepared.options.tls = tls.clone();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -86,10 +94,18 @@ pub fn prepare(
     variables.extend(runtime.clone());
     Ok(Prepared {
         http,
-        options: Options::new(
-            variables,
-            Some(&collection.settings(path, file.settings.as_ref()).settings),
-        ),
+        options: Options {
+            config: collection
+                .root_file
+                .other
+                .get("config")
+                .cloned()
+                .unwrap_or_default(),
+            ..Options::new(
+                variables,
+                Some(&collection.settings(path, file.settings.as_ref()).settings),
+            )
+        },
         scripts: collection.scripts(path, file),
         environment: environment.map(|e| {
             e.variables
