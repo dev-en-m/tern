@@ -1,0 +1,15 @@
+[package]
+name = "runner"
+version = "1.2.1"
+edition = "2024"
+
+[dependencies]
+collection = { version = "1.2.1", path = "../collection" }
+engine = { version = "1.2.1", path = "../engine" }
+keyring = "4.2.0"
+script = { version = "1.2.1", path = "../script" }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+[dev-dependencies]
+httpmock = "0.9.0"
+tempfile = "3.27.0"

@@ -1094,7 +1094,7 @@ Environments can also have `clientCertificates`. Version 1.3 keeps that key and 
 |---|---|---|---|
 | 0 | `feature/plan-1.3` | This section. | Done |
 | 1 | `feature/tests` | Assertion operators and test scripts. | Done |
-| 2 | `feature/cli` | The `runner` and `cli` crates. | Open |
+| 2 | `feature/cli` | The `runner` and `cli` crates. | Done |
 | 3 | `feature/curl` | cURL import and copy. | Open |
 | 4 | `feature/network` | Proxy and certificates. | Open |
 | 5 | `feature/oauth2-code` | Authorization code with PKCE. | Open |
@@ -1242,6 +1242,10 @@ Tests:
 | The real Chai library, not a copy of a part of it | Bruno says that all Chai `expect` syntax works. A partial copy fails on real collections. |
 | A `runner` crate | The window and the command must give the same results, and the command must not need `egui`. |
 | `tern run` does not write files | A CI run must not change the repository. This differs from `bru.setEnvVar` in the window. |
+| A skipped request does not fail `tern run` | One GraphQL request must not block a collection in CI. When Tern skips all requests, the exit code is 1, because nothing was checked. |
+| An unknown operator fails `tern run` | The assertion was not checked, so the run must not pass. |
+| A file that does not load gives exit code 2 | Without this, a broken request file leaves the run with no sign in CI. |
+| Connection errors do not show the URL | The URL can contain a secret in a percent-encoded form, which the mask does not find. |
 | CA certificate and TLS checks are preferences | OpenCollection has no key for them, and a shared collection must not turn off TLS checks. |
 | The system browser for OAuth 2 | The user sees the real address and uses the saved sign-in. Tern needs no web view. |
 

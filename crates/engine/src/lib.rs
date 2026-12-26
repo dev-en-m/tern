@@ -261,7 +261,7 @@ fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, Engine
                     if let Some(content_type) = &entry.content_type {
                         part = part
                             .mime_str(content_type)
-                            .map_err(|e| EngineError::Request(describe(&e)))?;
+                            .map_err(|e| EngineError::Request(describe(e)))?;
                     }
                     form.part(entry.name.clone(), part)
                 }
@@ -271,7 +271,8 @@ fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, Engine
     Ok(form)
 }
 
-fn describe(error: &reqwest::Error) -> String {
+fn describe(error: reqwest::Error) -> String {
+    let error = error.without_url();
     let mut parts = vec![error.to_string()];
     let mut source = error.source();
     while let Some(e) = source {
@@ -431,9 +432,9 @@ fn request_error(e: reqwest::Error) -> EngineError {
     if e.is_timeout() {
         EngineError::Timeout
     } else if e.is_connect() {
-        EngineError::Connect(describe(&e))
+        EngineError::Connect(describe(e))
     } else {
-        EngineError::Request(describe(&e))
+        EngineError::Request(describe(e))
     }
 }
 

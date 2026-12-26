@@ -1,0 +1,503 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use httpmock::prelude::*;
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct Run {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+fn tern(args: &[&str]) -> Run {
+    let output = Command::new(env!("CARGO_BIN_EXE_tern"))
+        .args(args)
+        .output()
+        .unwrap();
+    Run {
+        code: output.status.code().unwrap(),
+        out: String::from_utf8(output.stdout).unwrap(),
+        err: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+fn server() -> MockServer {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.path("/ok");
+        then.status(200).body("{\"id\":7}");
+    });
+    server
+}
+
+fn collection(files: &[(&str, &str)]) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+    for (name, text) in files {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+fn request(name: &str, seq: u32, url: &str, script: &str) -> String {
+    format!(
+        "info:\n  name: {name}\n  seq: {seq}\nhttp:\n  url: \"{url}\"\nruntime:\n  scripts:\n    - type: tests\n      code: |-\n        {script}\n"
+    )
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn xpath(file: &Path, expression: &str) -> String {
+    let output = Command::new("xmllint")
+        .args(["--xpath", expression, text(file)])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+fn json(file: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+}
+
+#[test]
+fn exit_codes() {
+    let server = server();
+    let ok = server.url("/ok");
+    let dir = collection(&[
+        (
+            "good/a.yml",
+            &request("A", 1, &ok, "test('a', () => expect(1).to.equal(1))"),
+        ),
+        (
+            "bad/a.yml",
+            &request("B", 1, &ok, "test('b', () => expect(1).to.equal(2))"),
+        ),
+        ("bad/throws.yml", &request("C", 2, &ok, "throw 'broken'")),
+        ("offline.yml", &request("D", 9, "http://127.0.0.1:1", "")),
+        (
+            "graphql/q.yml",
+            "info:\n  name: Q\n  type: graphql\n  seq: 1\n",
+        ),
+        ("empty/folder.yml", "info:\n  name: Empty\n"),
+    ]);
+    let root = text(dir.path());
+
+    let good = tern(&["run", root, "good"]);
+    assert_eq!(good.code, 0, "{}{}", good.out, good.err);
+    assert!(good.out.contains("good/A: 200 OK"), "{}", good.out);
+    assert!(good.out.contains("Requests: 1 passed, 0 failed, 0 skipped"));
+
+    let bad = tern(&["run", root, "bad"]);
+    assert_eq!(bad.code, 1);
+    assert!(
+        bad.out.contains("✗ b. expected 1 to equal 2"),
+        "{}",
+        bad.out
+    );
+    assert!(bad.out.contains("Script error (request, tests): broken"));
+    assert!(bad.out.contains("Tests: 0 passed, 1 failed"));
+
+    let offline = tern(&["run", root, "offline.yml"]);
+    assert_eq!(offline.code, 1);
+    assert!(offline.out.contains("Could not connect"), "{}", offline.out);
+
+    let skipped = tern(&["run", root, "graphql"]);
+    assert_eq!(skipped.code, 1);
+    assert!(
+        skipped
+            .out
+            .contains("graphql/Q: Skipped: GraphQL requests are not supported."),
+        "{}",
+        skipped.out
+    );
+
+    for (args, message) in [
+        (vec![], "Usage: tern run"),
+        (vec!["send"], "Unknown command: send"),
+        (vec!["run"], "Usage: tern run"),
+        (vec!["run", root, "a", "b"], "Unknown argument: b"),
+        (vec!["run", root, "--fast"], "Unknown argument: --fast"),
+        (vec!["run", root, "-r"], "Unknown argument: -r"),
+        (vec!["run", root, "--env"], "--env needs a value."),
+        (vec!["run", root, "--bail=yes"], "--bail takes no value."),
+        (
+            vec!["run", root, "--delay", "soon"],
+            "--delay needs a number",
+        ),
+        (
+            vec!["run", root, "--env-var", "x"],
+            "--env-var needs NAME=value.",
+        ),
+        (
+            vec!["run", root, "--env", "none"],
+            "no environment \"none\"",
+        ),
+        (
+            vec!["run", root, "missing"],
+            "missing is not in the collection.",
+        ),
+        (vec!["run", root, "/"], "/ is not in the collection."),
+        (vec!["run", root, "empty"], "No requests to run."),
+        (vec!["run", "/no/such/folder"], "/no/such/folder"),
+        (
+            vec!["run", text(&dir.path().join("good"))],
+            "is not a collection",
+        ),
+        (
+            vec!["run", root, "good", "--reporter-json", "/no/such/r.json"],
+            "Could not write /no/such/r.json",
+        ),
+    ] {
+        let run = tern(&args);
+        assert_eq!(run.code, 2, "{args:?}");
+        assert!(run.err.contains(message), "{args:?}: {}", run.err);
+    }
+}
+
+#[test]
+fn files_that_do_not_load_are_an_error() {
+    let dir = collection(&[("a.yml", "info: [")]);
+    let run = tern(&["run", text(dir.path())]);
+    assert_eq!(run.code, 2);
+    assert!(run.err.contains("cannot parse"), "{}", run.err);
+}
+
+#[test]
+fn help_and_version() {
+    for flag in ["--help", "-h"] {
+        let help = tern(&[flag]);
+        assert_eq!(help.code, 0);
+        assert!(help.out.contains("--reporter-junit <file>"));
+    }
+    assert_eq!(tern(&["run", "--help"]).code, 0);
+    assert_eq!(tern(&["run", "x", "--help"]).code, 0);
+    let version = tern(&["--version"]);
+    assert_eq!(
+        (version.code, version.out.trim()),
+        (0, concat!("tern ", env!("CARGO_PKG_VERSION")))
+    );
+}
+
+#[test]
+fn skipped_requests_do_not_fail_a_run() {
+    let server = server();
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, &server.url("/ok"), "")),
+        ("q.yml", "info:\n  name: Q\n  type: grpc\n  seq: 2\n"),
+    ]);
+    let run = tern(&["run", text(dir.path())]);
+    assert_eq!(run.code, 0);
+    assert!(run.out.contains("Requests: 1 passed, 0 failed, 1 skipped"));
+}
+
+#[test]
+fn an_unknown_operator_fails_the_run() {
+    let server = server();
+    let dir = collection(&[(
+        "a.yml",
+        &format!(
+            "info:\n  name: A\nhttp:\n  url: {}\nruntime:\n  assertions:\n    - expression: res.status\n      operator: near\n      value: \"200\"\n",
+            server.url("/ok")
+        ),
+    )]);
+    let run = tern(&["run", text(dir.path())]);
+    assert_eq!(run.code, 1);
+    assert!(run.out.contains("✗ res.status near 200"), "{}", run.out);
+    assert!(run.out.contains("not supported"), "{}", run.out);
+}
+
+#[test]
+fn bail_stops_and_delay_waits() {
+    let server = server();
+    let ok = server.url("/ok");
+    let dir = collection(&[
+        (
+            "a.yml",
+            &request("A", 1, &ok, "console.warn('w1'); console.error('e1')"),
+        ),
+        ("b.yml", &request("B", 2, &ok, "throw 'x'")),
+        ("c.yml", &request("C", 3, &ok, "")),
+    ]);
+    let root = text(dir.path());
+    let start = Instant::now();
+    let run = tern(&["run", root, "--bail", "--delay=300"]);
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    assert_eq!(run.code, 1);
+    assert!(run.out.contains("  warn: w1\n  error: e1\n"));
+    assert!(run.out.contains("B: 200 OK"));
+    assert!(!run.out.contains("C: 200 OK"));
+    assert!(tern(&["run", root]).out.contains("C: 200 OK"));
+}
+
+#[test]
+fn junit_report() {
+    let server = server();
+    let dir = collection(&[
+        ("users/folder.yml", "info:\n  name: Users\n  seq: 1\n"),
+        (
+            "users/a.yml",
+            &request(
+                "Get <user> & \\\"co\\\"",
+                1,
+                &server.url("/ok"),
+                "test('is <b> & \"c\"', () => { throw new Error('1 < 2\\n\\u0001 & \"x\"') }); test('good', () => {})",
+            )
+            .replace("name: Get <user> & \\\"co\\\"", "name: 'Get <user> & \"co\"'"),
+        ),
+        ("down.yml", &request("Down", 2, "http://127.0.0.1:1", "")),
+        ("q.yml", "info:\n  name: Q\n  type: graphql\n  seq: 3\n"),
+    ]);
+    let (junit, report) = (dir.path().join("r.xml"), dir.path().join("r.json"));
+    let run = tern(&[
+        "run",
+        text(dir.path()),
+        "--reporter-junit",
+        text(&junit),
+        "--reporter-json",
+        text(&report),
+    ]);
+    assert_eq!(run.code, 1, "{}{}", run.out, run.err);
+    for (expression, expected) in [
+        ("count(/testsuites/testsuite)", "3"),
+        ("string(/testsuites/@tests)", "4"),
+        ("string(/testsuites/@failures)", "1"),
+        ("string(/testsuites/@errors)", "1"),
+        ("string(/testsuites/@skipped)", "1"),
+        ("string(//testsuite[1]/@name)", "Users/Get <user> & \"co\""),
+        (
+            "string(//testsuite[1]/testcase[1]/@classname)",
+            "Users/Get <user> & \"co\"",
+        ),
+        ("string(//testsuite[1]/testcase[1]/@name)", "is <b> & \"c\""),
+        ("string(//failure/@message)", "1 < 2\n\u{fffd} & \"x\""),
+        ("count(//testsuite[1]/testcase[2]/*)", "0"),
+        (
+            "starts-with(//testsuite[2]//error/@message, 'Could not connect')",
+            "true",
+        ),
+        (
+            "string(//testsuite[3]//skipped/@message)",
+            "GraphQL requests are not supported.",
+        ),
+    ] {
+        assert_eq!(xpath(&junit, expression), expected, "{expression}");
+    }
+
+    let report = json(&report);
+    assert_eq!(report["summary"]["requests"], 3);
+    assert_eq!(report["summary"]["failed"], 2);
+    assert_eq!(report["summary"]["skipped"], 1);
+    assert_eq!(report["summary"]["testsPassed"], 1);
+    assert_eq!(report["summary"]["testsFailed"], 1);
+    let first = &report["requests"][0];
+    assert_eq!(first["status"], "200 OK");
+    assert_eq!(first["error"], Value::Null);
+    assert!(first["durationMs"].is_u64());
+    assert_eq!(first["tests"][1]["name"], "good");
+    assert_eq!(first["tests"][1]["passed"], true);
+    assert_eq!(first["tests"][0]["passed"], false);
+    assert_eq!(
+        report["requests"][2]["skipped"],
+        "GraphQL requests are not supported."
+    );
+}
+
+#[test]
+fn chain_runs_in_the_terminal() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.path("/login")
+            .header("x-client", "tern")
+            .json_body(serde_json::json!({"password": "pw"}));
+        then.status(200)
+            .header("content-type", "application/json")
+            .body("{\"token\":\"t1\"}");
+    });
+    server.mock(|when, then| {
+        when.path("/profile").header("authorization", "Bearer t1");
+        then.status(200);
+    });
+    server.mock(|when, then| {
+        when.path("/token");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body("{\"access_token\":\"t2\",\"token_type\":\"Bearer\"}");
+    });
+    server.mock(|when, then| {
+        when.path("/orders").header("authorization", "Bearer t2");
+        then.status(200);
+    });
+    let chain = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/collections/chain");
+    let run = tern(&[
+        "run",
+        text(&chain),
+        "--env",
+        "local",
+        "--env-var",
+        "password=pw",
+        "--env-var",
+        &format!("baseUrl={}", server.base_url()),
+    ]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    assert!(run.out.contains("log: login status 200"), "{}", run.out);
+    assert!(run.out.contains("Orders/List orders: 200 OK"));
+    assert!(run.out.contains("✓ res.status eq 200"));
+}
+
+#[test]
+fn secrets_come_from_dot_env() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.path("/env/from-file/extra");
+        then.status(200);
+    });
+    let dir = collection(&[
+        (".env", "PW=from-file\n"),
+        (
+            "a.yml",
+            &request("A", 1, &server.url("/env/{{process.env.PW}}/{{more}}"), ""),
+        ),
+    ]);
+    let run = tern(&["run", text(dir.path()), "--env-var", "more=extra"]);
+    assert_eq!(run.code, 0, "{}", run.out);
+    mock.assert();
+}
+
+fn files(dir: &Path, all: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+        if path.is_dir() {
+            files(&path, all);
+        } else {
+            all.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn run_does_not_write() {
+    let server = server();
+    let ok = server.url("/ok");
+    let dir = collection(&[
+        (
+            "environments/local.yml",
+            "name: local\nvariables:\n  - name: id\n    value: \"1\"\n",
+        ),
+        ("a.yml", &request("A", 1, &ok, "bru.setEnvVar('id', '2')")),
+        (
+            "b.yml",
+            &request(
+                "B",
+                2,
+                &ok,
+                "test('id', () => expect(bru.getEnvVar('id')).to.equal('2'))",
+            ),
+        ),
+    ]);
+    let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+    files(dir.path(), &mut before);
+    let run = tern(&["run", text(dir.path()), "--env", "local"]);
+    files(dir.path(), &mut after);
+    assert_eq!(run.code, 0, "{}", run.out);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn cut_secrets_are_masked() {
+    let server = server();
+    let dir = collection(&[
+        (
+            "environments/local.yml",
+            "name: local\nvariables:\n  - name: key\n    secret: true\n",
+        ),
+        (
+            "a.yml",
+            &request(
+                "A",
+                1,
+                &server.url("/ok"),
+                "const key = bru.getEnvVar('key'); test('a', () => expect(key).to.equal('other')); test('b', () => expect('Bearer ' + key).to.equal('other'))",
+            ),
+        ),
+    ]);
+    let secret = format!("it's-{}", "0123456789".repeat(6));
+    let run = tern(&[
+        "run",
+        text(dir.path()),
+        "--env=local",
+        &format!("--env-var=key={secret}"),
+    ]);
+    assert_eq!(run.code, 1);
+    assert!(run.out.contains("expected '***…'"), "{}", run.out);
+    assert!(run.out.contains("expected 'Bearer ***…'"), "{}", run.out);
+    assert!(!run.out.contains("0123"), "{}", run.out);
+}
+
+#[test]
+fn secrets_are_masked() {
+    let server = server();
+    let dir = collection(&[
+        (
+            "environments/local.yml",
+            "name: local\nvariables:\n  - name: password\n    secret: true\n  - name: token\n    secret: true\n  - name: unset\n    secret: true\n",
+        ),
+        (
+            "a.yml",
+            &request(
+                "A",
+                1,
+                &server.url("/ok"),
+                "const p = bru.getEnvVar('password'); console.log(p, { p }); bru.setEnvVar('token', 'n3w-token'); console.log('n3w-token'); test('is ' + p, () => expect(p).to.equal('other')); throw new Error('bad ' + p)",
+            ),
+        ),
+        (
+            "b.yml",
+            &request("B", 2, "http://127.0.0.1:1/?key={{password}}", ""),
+        ),
+        (
+            "c.yml",
+            &request(
+                "C",
+                3,
+                &server.url("/ok"),
+                "console.log(bru.getEnvVar('token'))",
+            ),
+        ),
+    ]);
+    let (junit, report) = (dir.path().join("r.xml"), dir.path().join("r.json"));
+    let run = tern(&[
+        "run",
+        text(dir.path()),
+        "--env=local",
+        "--env-var=password=s3cr\"t <pw>",
+        "--reporter-junit",
+        text(&junit),
+        "--reporter-json",
+        text(&report),
+    ]);
+    assert_eq!(run.code, 1, "{}", run.err);
+    assert!(run.out.contains("✗ is ***"), "{}", run.out);
+    let reports = [
+        run.out,
+        run.err,
+        fs::read_to_string(&junit).unwrap(),
+        fs::read_to_string(&report).unwrap(),
+    ];
+    for text in reports {
+        assert!(!text.contains("s3cr"), "{text}");
+        assert!(!text.contains("n3w-token"), "{text}");
+    }
+}
