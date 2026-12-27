@@ -452,7 +452,7 @@ fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
 }
 
 /// The width of the label column next to an auth field.
-const AUTH_LABEL_WIDTH: f32 = 100.0;
+const AUTH_LABEL_WIDTH: f32 = 120.0;
 
 /// Shows the auth type picker and the fields of the chosen type.
 fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
@@ -909,6 +909,17 @@ mod tests {
     #[test]
     fn auth_fields_fill_the_width() {
         assert!(used_width(Tab::Auth, &["Auth type", "Bearer"]) > 600.0);
+    }
+
+    #[test]
+    fn oauth2_fields_stay_in_the_window() {
+        let steps = [
+            "Auth type",
+            "OAuth 2",
+            "OAuth 2 grant type",
+            "Authorization code",
+        ];
+        assert!(used_width(Tab::Auth, &steps) > 600.0);
     }
 
     #[test]
