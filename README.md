@@ -21,7 +21,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
-- Environment editor: **Edit environment** in the toolbar. Add, change, disable, and remove variables, and mark a variable as secret.
+- Environment manager: **Environments** in the toolbar. Create, rename, copy, and delete environments. Add, change, disable, and remove variables, and mark a variable as secret.
 - Secret variables: Tern keeps their values in the macOS keychain, not in the `.yml` file.
 - `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: runtime, request, folder, environment, collection. A warning names the variables that have no value.
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
