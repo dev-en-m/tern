@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use collection::{
     AuthField, AuthSource, Collection, Environment, HttpDetails, MemoryStore, RequestFile,
-    SecretStore, Variable, load_collection, save_environment,
+    SecretStore, Variable, copy_environment, create_environment, delete_environment,
+    load_collection, rename_environment, save_environment,
 };
 use collection::{OAuth2, OAuth2Flow};
 use eframe::egui;
@@ -17,7 +18,7 @@ use engine::{EngineError, Response, TokenState, Variables};
 use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
-use crate::env_editor::{self, EnvEditor};
+use crate::env_manager::{self, EnvManager};
 use crate::preferences::{self, Preferences};
 use crate::response::{self, ResponseView};
 use crate::run_window::{self, Runner};
@@ -159,7 +160,7 @@ impl Default for Store {
 #[derive(Default)]
 pub struct App {
     secrets: Store,
-    env_editor: Option<EnvEditor>,
+    env_manager: Option<EnvManager>,
     logo: Option<egui::TextureHandle>,
     collection: Option<Collection>,
     error: Option<String>,
@@ -211,7 +212,7 @@ impl App {
         match load_collection(dir) {
             Ok(mut collection) => {
                 collection.load_secrets(self.secrets.0.as_ref());
-                self.env_editor = None;
+                self.env_manager = None;
                 self.runtime.clear();
                 self.environment = self
                     .environment
@@ -596,36 +597,68 @@ impl App {
         }
     }
 
-    fn env_editor_window(&mut self, ctx: &egui::Context) {
-        let (Some(editor), Some(collection)) = (&mut self.env_editor, &self.collection) else {
+    fn env_manager_window(&mut self, ctx: &egui::Context) {
+        let (Some(manager), Some(collection)) = (&mut self.env_manager, &self.collection) else {
             return;
         };
-        let action = egui::Window::new("Environment editor")
-            .show(ctx, |ui| env_editor::show(ui, editor))
+        let Some(action) = egui::Window::new("Environment manager")
+            .collapsible(false)
+            .show(ctx, |ui| manager.show(ui, &collection.environments))
             .and_then(|r| r.inner)
-            .flatten();
-        match action {
-            Some(env_editor::Action::Save) => {
-                let name = editor.environment.name.clone();
-                match save_environment(
-                    &collection.root,
-                    &editor.environment,
-                    self.secrets.0.as_ref(),
-                ) {
-                    Ok(()) => {
-                        self.reload();
-                        self.env_editor = self
-                            .collection
-                            .as_ref()
-                            .and_then(|c| c.environment(&name))
-                            .cloned()
-                            .map(EnvEditor::new);
-                    }
-                    Err(e) => editor.error = Some(e.to_string()),
-                }
+            .flatten()
+        else {
+            return;
+        };
+        let root = &collection.root;
+        let store = self.secrets.0.as_ref();
+        let mut active = self
+            .environment
+            .as_deref()
+            .and_then(|name| collection.environment(name))
+            .map(|e| e.path.clone());
+        let result = match action {
+            env_manager::Action::Close => {
+                self.env_manager = None;
+                return;
             }
-            Some(env_editor::Action::Close) => self.env_editor = None,
-            None => {}
+            env_manager::Action::Save(environment) => {
+                save_environment(root, &environment, store).map(|()| Some(environment.path))
+            }
+            env_manager::Action::Create(name) => create_environment(root, &name)
+                .inspect(|path| {
+                    active.get_or_insert_with(|| path.clone());
+                })
+                .map(Some),
+            env_manager::Action::Copy(path, name) => {
+                copy_environment(root, &path, &name, store).map(Some)
+            }
+            env_manager::Action::Rename(path, name) => {
+                rename_environment(root, &path, &name, store)
+                    .inspect(|new| {
+                        if active.as_ref() == Some(&path) {
+                            active = Some(new.clone());
+                        }
+                    })
+                    .map(Some)
+            }
+            env_manager::Action::Delete(path) => {
+                delete_environment(root, &path, store).map(|()| None)
+            }
+        };
+        match result {
+            Ok(path) => {
+                self.reload();
+                let environments = self
+                    .collection
+                    .as_ref()
+                    .map_or(&[][..], |c| &c.environments);
+                self.environment = environments
+                    .iter()
+                    .find(|e| Some(&e.path) == active.as_ref())
+                    .map(|e| e.name.clone());
+                self.env_manager = Some(EnvManager::new(environments, path.as_deref()));
+            }
+            Err(e) => manager.error = Some(e.to_string()),
         }
     }
 
@@ -750,13 +783,14 @@ impl App {
                 }
                 if let Some(collection) = &self.collection {
                     environment_selector(ui, collection, &mut self.environment);
-                    if let Some(environment) = self
-                        .environment
-                        .as_deref()
-                        .and_then(|name| collection.environment(name))
-                        && ui.button("Edit environment").clicked()
-                    {
-                        self.env_editor = Some(EnvEditor::new(environment.clone()));
+                    if ui.button("Environments").clicked() {
+                        let selected = self
+                            .environment
+                            .as_deref()
+                            .and_then(|name| collection.environment(name))
+                            .map(|e| e.path.as_path());
+                        self.env_manager =
+                            Some(EnvManager::new(&collection.environments, selected));
                     }
                 }
                 if ui
@@ -859,7 +893,7 @@ impl App {
             .zip(self.environment.as_deref())
             .and_then(|(c, name)| c.environment(name))
             .cloned();
-        let mut open_editor = None;
+        let mut open_manager = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -946,7 +980,10 @@ impl App {
                     if let Some(environment) = secret
                         && ui.button("Edit secrets").clicked()
                     {
-                        open_editor = Some(EnvEditor::new(environment.clone()));
+                        open_manager = Some(EnvManager::new(
+                            &collection.environments,
+                            Some(&environment.path),
+                        ));
                     }
                 });
             }
@@ -1015,11 +1052,11 @@ impl App {
                 self.save(self.active);
             }
         });
-        if open_editor.is_some() {
-            self.env_editor = open_editor;
+        if open_manager.is_some() {
+            self.env_manager = open_manager;
         }
         self.runner_window(ui.ctx());
-        self.env_editor_window(ui.ctx());
+        self.env_manager_window(ui.ctx());
         self.preferences_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
@@ -1173,17 +1210,28 @@ fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Variables) {
         });
 }
 
+const ENVIRONMENT_WIDTH: f32 = 128.0;
+
 fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &mut Option<String>) {
-    egui::ComboBox::from_id_salt("environment")
-        .selected_text(selected.as_deref().unwrap_or("No environment"))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(selected, None, "No environment");
-            for environment in &collection.environments {
-                ui.selectable_value(selected, Some(environment.name.clone()), &environment.name);
-            }
-        })
-        .response
-        .accessible_name("Environment");
+    ui.scope(|ui| {
+        ui.set_max_width(ENVIRONMENT_WIDTH);
+        egui::ComboBox::from_id_salt("environment")
+            .width(ENVIRONMENT_WIDTH)
+            .truncate()
+            .selected_text(selected.as_deref().unwrap_or("No environment"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(selected, None, "No environment");
+                for environment in &collection.environments {
+                    ui.selectable_value(
+                        selected,
+                        Some(environment.name.clone()),
+                        &environment.name,
+                    );
+                }
+            })
+            .response
+            .accessible_name("Environment");
+    });
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2076,7 +2124,7 @@ mod tests {
         let store = MemoryStore::default();
         let (dir, app) = with_secret(store.clone());
         let mut harness = harness(app);
-        harness.get_by_label("Edit environment").click();
+        harness.get_by_label("Environments").click();
         harness.run();
         let value = harness
             .get_all_by_label("Variable value")
@@ -2133,17 +2181,11 @@ mod tests {
         app.open(dir.path());
         app.environment = Some("local".into());
         let mut harness = harness(app);
-        harness.get_by_label("Edit environment").click();
+        harness.get_by_label("Environments").click();
         harness.run();
         harness.get_by_label("Save environment").click();
         harness.run();
         harness.get_by_label("cannot save a secret value: keychain is locked");
-    }
-
-    #[test]
-    fn no_edit_button_without_environment() {
-        let harness = harness(shop());
-        assert!(harness.query_by_label("Edit environment").is_none());
     }
 
     #[test]

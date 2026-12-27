@@ -4,6 +4,8 @@ use collection::{Environment, Variable};
 use eframe::egui::{self, TextEdit, Ui};
 use serde_json::Value;
 
+use crate::editor::add_field;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Save,
@@ -47,8 +49,7 @@ fn row(ui: &mut Ui, variable: &mut Variable, shown: &mut bool) -> bool {
         variable.disabled = (!enabled).then_some(true);
     }
     let mut name = variable.name.clone().unwrap_or_default();
-    if ui
-        .add(TextEdit::singleline(&mut name).hint_text("Name"))
+    if add_field(ui, 140.0, TextEdit::singleline(&mut name).hint_text("Name"))
         .accessible_name("Variable name")
         .changed()
     {
@@ -58,9 +59,11 @@ fn row(ui: &mut Ui, variable: &mut Variable, shown: &mut bool) -> bool {
     let mut value = variable.text().unwrap_or_default();
     let edit = TextEdit::singleline(&mut value)
         .hint_text("Value")
-        .password(secret && !*shown)
-        .desired_width(240.0);
-    if ui.add(edit).accessible_name("Variable value").changed() {
+        .password(secret && !*shown);
+    if add_field(ui, 200.0, edit)
+        .accessible_name("Variable value")
+        .changed()
+    {
         variable.value = Some(Value::String(value));
     }
     if secret {

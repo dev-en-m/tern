@@ -135,8 +135,12 @@ pub fn to_curl(
         args.push(("--data-raw", data.to_string()));
     };
     match &http.body {
-        Some(BodyField::Known(Body::Json { data })) if data.trim().is_empty() => {}
-        Some(BodyField::Known(Body::Json { data })) => raw(data, "application/json"),
+        Some(BodyField::Known(Body::Json { data })) => {
+            let data = crate::strip_json_comments(data);
+            if !data.trim().is_empty() {
+                raw(&data, "application/json");
+            }
+        }
         Some(BodyField::Known(Body::Text { data })) => raw(data, "text/plain"),
         Some(BodyField::Known(Body::Xml { data })) => raw(data, "application/xml"),
         Some(BodyField::Known(Body::FormUrlencoded { data })) => {

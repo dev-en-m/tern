@@ -21,7 +21,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
-- Environment editor: **Edit environment** in the toolbar. Add, change, disable, and remove variables, and mark a variable as secret.
+- Environment manager: **Environments** in the toolbar. Create, rename, copy, and delete environments. Add, change, disable, and remove variables, and mark a variable as secret.
 - Secret variables: Tern keeps their values in the macOS keychain, not in the `.yml` file.
 - `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: runtime, request, folder, environment, collection. A warning names the variables that have no value.
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
@@ -46,7 +46,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.3
+## Not supported in v1.4
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
@@ -158,14 +158,14 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 ## Compatibility
 
 - OpenCollection specification version `1.0.0`.
-- Tested with collections in the format of Bruno 3.1 and later, including two public collections from GitHub. One of them (`fixtures/collections/kumo`, 26 requests, MIT license) has an environment and inherited bearer auth. It loads and saves back with no change. All its requests send, except one with a comment in the JSON body and two that need a file of the author.
+- Tested with collections in the format of Bruno 3.1 and later, including two public collections from GitHub. One of them (`fixtures/collections/kumo`, 26 requests, MIT license) has an environment and inherited bearer auth. It loads and saves back with no change. All its requests send, except two that need a file of the author.
 
 ## Known limits
 
 - YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
 - In the URL, the query string is replaced by the query parameters when the request has any.
 - When "Encode URL" is off or not set, Tern sends the query parameters as they are written. Only characters that are not valid in a URL, for example spaces, are encoded.
-- A JSON body with comments is not valid in Tern. Bruno removes the comments before it sends the body.
+- Tern removes comments from a JSON body before it sends the body, and keeps them in the file. After that, the JSON must be valid: Tern does not send a body with a comma after the last item.
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
 - OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.

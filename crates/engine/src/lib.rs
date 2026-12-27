@@ -234,16 +234,57 @@ enum Payload {
     Multipart(Form),
 }
 
+pub fn strip_json_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(['"', '/']) {
+        let (head, tail) = rest.split_at(start);
+        out.push_str(head);
+        let end = if tail.starts_with("//") {
+            tail.find('\n').unwrap_or(tail.len())
+        } else if let Some(length) = tail.strip_prefix("/*").and_then(|t| t.find("*/")) {
+            let end = length + 4;
+            out.push(' ');
+            out.extend(tail[..end].chars().filter(|c| *c == '\n'));
+            end
+        } else {
+            let end = if tail.starts_with('"') {
+                string_end(tail)
+            } else {
+                1
+            };
+            out.push_str(&tail[..end]);
+            end
+        };
+        rest = &tail[end..];
+    }
+    out + rest
+}
+
+fn string_end(text: &str) -> usize {
+    let mut escaped = false;
+    text[1..]
+        .find(|c| {
+            let closes = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            closes
+        })
+        .map_or(text.len(), |end| end + 2)
+}
+
 fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> {
     let Some(BodyField::Known(body)) = &http.body else {
         return Ok(Payload::Empty);
     };
     Ok(match body {
-        Body::Json { data } if data.trim().is_empty() => Payload::Empty,
         Body::Json { data } => {
-            serde_json::from_str::<serde_json::Value>(data)
+            let data = strip_json_comments(data);
+            if data.trim().is_empty() {
+                return Ok(Payload::Empty);
+            }
+            serde_json::from_str::<serde_json::Value>(&data)
                 .map_err(|e| EngineError::InvalidJson(e.to_string()))?;
-            Payload::Raw(data.clone(), "application/json")
+            Payload::Raw(data, "application/json")
         }
         Body::Text { data } => Payload::Raw(data.clone(), "text/plain"),
         Body::Xml { data } => Payload::Raw(data.clone(), "application/xml"),
