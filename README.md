@@ -158,13 +158,14 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 ## Compatibility
 
 - OpenCollection specification version `1.0.0`.
-- Tested with collections in the format of Bruno 3.1 and later, including two public collections from GitHub. One of them (`fixtures/collections/kumo`, 26 requests, MIT license) has an environment and inherited bearer auth. It loads, sends, and saves back with no change.
+- Tested with collections in the format of Bruno 3.1 and later, including two public collections from GitHub. One of them (`fixtures/collections/kumo`, 26 requests, MIT license) has an environment and inherited bearer auth. It loads and saves back with no change. All its requests send, except one with a comment in the JSON body and two that need a file of the author.
 
 ## Known limits
 
 - YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
 - In the URL, the query string is replaced by the query parameters when the request has any.
 - When "Encode URL" is off or not set, Tern sends the query parameters as they are written. Only characters that are not valid in a URL, for example spaces, are encoded.
+- A JSON body with comments is not valid in Tern. Bruno removes the comments before it sends the body.
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
 - OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.
