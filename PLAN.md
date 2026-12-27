@@ -402,7 +402,7 @@ Steps in `send`:
    - `apikey` + `header`: add the header `key: value`.
    - `apikey` + `query`: add the query parameter `key=value`.
 6. Add the body:
-   - `json`: set `Content-Type: application/json` if the user did not set it. Remove `//` and `/* */` comments, as Bruno does (version 1.3.1). Check the JSON before you send. If it is not correct, show the error. Do not send.
+   - `json`: set `Content-Type: application/json` if the user did not set it. Remove `//` and `/* */` comments, as Bruno does (version 1.4.0). Check the JSON before you send. If it is not correct, show the error. Do not send.
    - `text`: `text/plain`. `xml`: `application/xml`.
    - `form-urlencoded`: use `reqwest`'s `form`.
    - `multipart-form`: use `reqwest::blocking::multipart::Form`. A file path that is relative starts at the collection folder (`base_dir`).
@@ -1232,7 +1232,7 @@ Tests:
 
 - [x] This section has a status for each item.
 - [x] All checks pass. New code has 100% coverage, except `main`, native dialogs, keychain calls and the call that opens the browser.
-- [x] kumo still loads, sends and saves back with no change. 23 of 26 requests send. Two need a file of the author. `Create folder` has a comment in its JSON body, which Tern 1.3.0 does not accept. Version 1.3.1 accepts it.
+- [x] kumo still loads, sends and saves back with no change. 23 of 26 requests send. Two need a file of the author. `Create folder` has a comment in its JSON body, which Tern 1.3.0 does not accept. Version 1.4.0 accepts it.
 - [x] The demo has a test script. All demo requests pass in `tern run` and in the Bruno CLI after a Tern save.
 - [x] The same assertions and tests give the same results in Tern and in the Bruno CLI.
 - [x] The README sections and images are correct for version 1.3.
@@ -1273,7 +1273,7 @@ Answers for target 1 (Bruno CLI 4.4.0, 81 assertions and 4 tests in both program
 
 ## 14. Version 1.4: environment manager
 
-Status: built. Not in a release yet.
+Status: done.
 
 ### 14.1 Goal
 
@@ -1302,3 +1302,4 @@ Global environments, environment `extends`, colors, and import or export of envi
 - [x] A rename and a copy keep unknown fields and secret values. No secret value goes into a file.
 - [x] The window fits in 800 points.
 - [x] The README describes the manager.
+- [x] `release/1.4.0` is merged into `main` (by the owner) and `develop`. Tag `v1.4.0` is on `main`.

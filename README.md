@@ -46,7 +46,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.3
+## Not supported in v1.4
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
