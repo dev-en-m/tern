@@ -1057,3 +1057,216 @@ Tests:
 | A failed refresh shows the error | Tern does not get a new token after a failed refresh. Select "Clear token", then "Get token". |
 | `encodeUrl` false or missing sends the query as it is written | Version 1.1 always form-encoded the query parameters. Now `encodeUrl: true` percent-encodes each name and value, and other values keep `&`, `=` and `+` as they are. The URL parser still encodes spaces and other characters that are not valid in a URL. |
 | Folder settings are boxed in `RequestDefaults` | Clippy found that the folder variant of the tree item became too large. |
+
+## 13. Version 1.3
+
+Goal: a Bruno collection with tests runs in Tern, in the window and in a terminal.
+
+### 13.1 Scope
+
+| Item | Version 1.2 | Version 1.3 |
+|---|---|---|
+| Assertions | 8 operators on status, body and headers. | All Bruno operators, and `res.responseTime` (target 1). |
+| Test scripts | Kept, not run. | `test()` and Chai `expect()` (target 1). |
+| Command line | None. | `tern run` with JUnit and JSON reports (target 2). |
+| cURL | None. | Import a command, and "Copy as cURL" (target 3). |
+| Proxy and certificates | Kept, not used. | Collection proxy, client certificates, custom CA certificate (target 4). |
+| OAuth 2 authorization code | Kept, not sent. | With PKCE, in the system browser (target 5). |
+
+These items stay out of scope: GraphQL, gRPC, WebSocket, Digest, NTLM, AWS Signature 4, WSSE, OAuth 1, the OAuth 2 implicit flow, `require`, `bru.runRequest`, `bru.sendRequest`, the cookie API, Postman, Insomnia and OpenAPI import, global environments, data files, parallel runs, mock servers, Git tools and `.bru` collections. Tern keeps these items in the file when it saves.
+
+### 13.2 File formats
+
+| Item | Format |
+|---|---|
+| Test script | `{ type: tests, code }` in `runtime.scripts` of a request, and in `request.scripts` of a folder or the collection. |
+| Proxy | `config.proxy: { disabled, inherit, config }`. `inherit` is a boolean: use the system proxy. |
+| Proxy connection | `config.proxy.config: { protocol, hostname, port, auth: { disabled, username, password }, bypassProxy }`. |
+| PEM certificate | `config.clientCertificates[]: { domain, type: pem, certificateFilePath, privateKeyFilePath, passphrase, disabled }`. |
+| PKCS 12 certificate | `config.clientCertificates[]: { domain, type: pkcs12, pkcs12FilePath, passphrase, disabled }`. |
+| OAuth 2 authorization code | `flow: authorization_code`, with `authorizationUrl`, `callbackUrl`, `state`, `pkce: { disabled, method }`, and the keys of section 12.2. `method` is `S256` or `plain`. |
+
+Environments can also have `clientCertificates`. Version 1.3 keeps that key and does not use it.
+
+### 13.3 Schedule
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 0 | `feature/plan-1.3` | This section. | Done |
+| 1 | `feature/tests` | Assertion operators and test scripts. | Done |
+| 2 | `feature/cli` | The `runner` and `cli` crates. | Done |
+| 3 | `feature/curl` | cURL import and copy. | Done |
+| 4 | `feature/network` | Proxy and certificates. | Done |
+| 5 | `feature/oauth2-code` | Authorization code with PKCE. | Done |
+| 6 | `release/1.3.0` | README with new images, demo, version 1.3.0, tag `v1.3.0`. | In review |
+
+Finish, test and merge each target before the next one starts.
+
+Cut list, in this order: target 5, PKCS 12 certificates, the JSON report, "Copy as cURL".
+
+### 13.4 Target 1: assertions and test scripts
+
+Design:
+
+- `script`: `check(assertions, context)` runs each left side as JavaScript in the sandbox and compares with Chai, as Bruno does. This replaces the comparison code in `engine`.
+- An unknown operator gives "Not supported". A left side that reads a property of `undefined` gives `undefined`. Any other error fails the assertion.
+- `collection`: `ScriptPlan` gets `tests`. Sandwich order: request, folders from the inside out, collection. Sequential order: collection, folders, request.
+- `script`: `test(name, fn)`, `expect` and `assert` work in all scripts. A failed test does not stop the next test. An error outside `test()` is a script error.
+- `script`: all scripts can use `await`. The engine runs the pending jobs before it reads the results, inside the time limit.
+- `script`: Chai 4.5.0 is one file in `crates/script/vendor`. Tern loads it only when a script first uses `expect` or `assert`.
+- Order after the response, as in Bruno: after-response scripts, assertions, test scripts. An error in one step does not stop the next step.
+- `app`: the Tests tab and the runner show assertions and tests in one list.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `every_operator_passes`, `every_operator_fails` | Each operator, and values of the wrong type. |
+| `test_script_order` | Sandwich and sequential order, with a folder in a folder. |
+| `test_results` | Pass, fail with the Chai message, `async`, and an error outside `test()`. |
+| `endless_async_test_stops` | The time limit also stops pending jobs. |
+| App tests | The Tests tab and the runner count show both kinds. |
+
+### 13.5 Target 2: command-line runner
+
+Design:
+
+- New crate `runner`: move `pipeline.rs` and the job code of `runner.rs` out of `app`. The result has the engine response, not the `ResponseView` of the window. `app` and `cli` use this crate.
+- `unsupported_kind` (in `app.rs`) and `auth_name` (in `editor.rs`) move too, because the job code uses them. The results table stays in `app`.
+- Do the move in its own commit, with no change in behavior.
+- New crate `cli`, with the program `tern`: `tern run <collection> [folder or request]`.
+
+| Flag | Meaning |
+|---|---|
+| `--env <name>` | The environment. An unknown name is an error. |
+| `--env-var <NAME=value>` | Replaces one environment variable. Can be used more than once. |
+| `--bail` | Stops after the first failure. |
+| `--delay <ms>` | Waits between requests. |
+| `--reporter-junit <file>` | Writes a JUnit report. |
+| `--reporter-json <file>` | Writes a JSON report. |
+
+- The flag names are those of `bru run`. A folder run always includes its subfolders, so there is no `-r` flag.
+- Exit codes: 0 when all pass. 1 when a request, script, assertion or test fails. 2 when the arguments or the collection are not valid.
+- JUnit: one `testsuite` for each request, and one `testcase` for each assertion and test. `classname` is the path in the collection, for example `Users/Get user`.
+- Secrets come from the keychain on macOS, or from `--env-var` or `.env`.
+- `bru.setEnvVar` changes the value for the run only. The command does not write into the collection.
+- Reports and output never show the value of a secret variable. Tern replaces it with `***`.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `exit_codes` | 0, 1 and 2, with the built program and a mock server. |
+| `junit_report` | The file is valid XML, with special characters in names and messages. |
+| `chain_runs_in_the_terminal` | The `chain` fixture passes with `--env-var password=pw`. |
+| `run_does_not_write` | The collection files are the same after the run. |
+| `secrets_are_masked` | The value is not in the output or the reports. |
+
+### 13.6 Target 3: cURL
+
+Design:
+
+- New module in `collection`: `from_curl(text) -> (HttpDetails, Vec<String>)`. The list has the flags that Tern ignored. Tern never runs the text as a command.
+- Supported: `-X`, `-H`, `-d`, `--data-raw`, `--data-binary`, `--data-urlencode`, `-F`, `-u`, `-G`, `-b`, `--url`, `-L`, single and double quotes, `$'...'`, and lines that end with `\`.
+- A JSON content type gives a JSON body. `-u` gives Basic auth.
+- `app`: "Import cURL" in the menu of a folder asks for the text and the name. It shows the ignored flags. The "New request" dialog has the same button, because a collection can have no folders. The toolbar has no space for it.
+- `app`: "Copy as cURL" next to Send. It uses the resolved values, but a secret variable stays as `{{name}}`, and Tern says so. A variable with no value and the OAuth 2 token (`{{access_token}}`) also stay. Scripts do not run.
+- The copy is in `engine`, because it uses the URL and auth code of the send.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `curl_import` | Each flag, each quote style, more than one line, and a text that is not a cURL command. |
+| `curl_round_trip` | Send, copy then import then send, and copy then run with the real `curl`, give the same request to the server, for each body type. |
+| `curl_quotes` | A value with `'`, `$` and a line break stays one argument. |
+| `curl_copy_keeps_secrets_out` | The copied text has `{{password}}`, not the value. |
+
+### 13.7 Target 4: proxy and certificates
+
+Design:
+
+- `engine`: one function makes the HTTP client. Requests and OAuth 2 token requests both use it.
+- Proxy: `disabled: true` uses no proxy. `inherit: true`, or no proxy key, uses the system proxy. Otherwise Tern uses `config.proxy.config`, with `bypassProxy`.
+- Client certificate: the first enabled entry with a `domain` that matches the host. Relative paths start at the collection folder.
+- `bypassProxy` uses the rules of Bruno: an exact host, or a leading `.` or `*` for all subdomains, with an optional port. The rules apply to each redirect also.
+- A client certificate applies to `https` only. PKCS 12 files and encrypted keys give an error message.
+- "Copy as cURL" does not include the proxy and the certificates.
+- `{{variables}}` work in the proxy and certificate values, so a password can be a secret variable.
+- Custom CA certificate and "Verify TLS certificates": in a new Preferences window, and as `--cacert` and `--insecure` in `tern run`. Tern saves the preferences in `~/Library/Application Support/Tern`, never in the collection.
+- The window shows a warning while certificate checks are off.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `proxy_round_trip` | All keys and unknown keys stay in the file. |
+| `proxy_is_used` | Direct, proxy with a password, and `bypassProxy`, with a mock server as the proxy. |
+| `token_request_uses_the_proxy` | OAuth 2 uses the same client. |
+| `client_certificate` | A local TLS server accepts the certificate and rejects a request without it. |
+| `ca_certificate` | A server with a private CA fails without the CA certificate and works with it. |
+
+### 13.8 Target 5: OAuth 2 authorization code
+
+Design:
+
+- "Get token" opens `authorizationUrl` in the system browser and waits on a local address for the callback. It stops after 3 minutes, or with "Cancel".
+- `callbackUrl` must be an `http` address on `localhost` or `127.0.0.1` with a port. Tern listens on the loopback address only.
+- `https://oauth.usebruno.com/callback` sends the user to the Bruno application, so Tern cannot use it. Tern shows a message that says which address to use.
+- PKCE is on with `S256`, unless the file says something else. `state` comes from the file, or is random. Tern rejects a callback with the wrong `state`.
+- `state` and the PKCE verifier come from the random generator of the operating system, not from `fastrand`.
+- Tern opens only an `http` or `https` authorization URL, because a collection can contain any text.
+- A client with no secret sends its `client_id` in the body (RFC 6749, section 4.1.3). The token request of this flow has no `scope`.
+- Only "Get token" opens a browser. A send, the runner and `tern run` use the token in memory or its refresh token. With no token, they give an error.
+
+Tests:
+
+| Test | What it checks |
+|---|---|
+| `authorization_url` | All parameters, encoded. |
+| `pkce_challenge` | The example of RFC 7636, appendix B. |
+| `callback` | Success, wrong `state`, an `error` parameter, a timeout, and a port in use. |
+| `send_does_not_open_a_browser` | A send and a run with no token give an error. |
+
+### 13.9 Definition of done (version 1.3)
+
+- [x] This section has a status for each item.
+- [x] All checks pass. New code has 100% coverage, except `main`, native dialogs, keychain calls and the call that opens the browser.
+- [x] kumo still loads, sends and saves back with no change. 23 of 26 requests send. Two need a file of the author. `Create folder` has a comment in its JSON body, which Tern does not accept (a known limit in the README).
+- [x] The demo has a test script. All demo requests pass in `tern run` and in the Bruno CLI after a Tern save.
+- [x] The same assertions and tests give the same results in Tern and in the Bruno CLI.
+- [x] The README sections and images are correct for version 1.3.
+- [ ] `release/1.3.0` is merged into `main` (by the owner) and `develop`. Tag `v1.3.0` is on `main`.
+
+### 13.10 Decisions
+
+| Decision | Reason |
+|---|---|
+| Assertions run as JavaScript | Bruno does the same. All operators and all left sides work, and the results are the same. A strict comparison is a change: in version 1.2, the text `"7"` was equal to the number `7`. |
+| Two differences from Bruno | `res.headers.content-type` works without brackets, because version 1.2 supports it. A missing path gives `undefined`, not an error object. |
+| Tests first, then the command line | A command-line run has little value without tests. |
+| The real Chai library, not a copy of a part of it | Bruno says that all Chai `expect` syntax works. A partial copy fails on real collections. |
+| A `runner` crate | The window and the command must give the same results, and the command must not need `egui`. |
+| `tern run` does not write files | A CI run must not change the repository. This differs from `bru.setEnvVar` in the window. |
+| A skipped request does not fail `tern run` | One GraphQL request must not block a collection in CI. When Tern skips all requests, the exit code is 1, because nothing was checked. |
+| An unknown operator fails `tern run` | The assertion was not checked, so the run must not pass. |
+| A file that does not load gives exit code 2 | Without this, a broken request file leaves the run with no sign in CI. |
+| Connection errors do not show the URL | The URL can contain a secret in a percent-encoded form, which the mask does not find. |
+| Text that looks like JSON gives a JSON body, with no content type in the command | Without a header, `curl` sends it as a form. Most people paste such a command for a JSON API. |
+| Import never reads a file | `-d @file` shows as ignored. A pasted text must not read files. `-F name=@file` keeps the path only. |
+| No PKCS 12 files and no encrypted keys | They need a second TLS library or a decryption library. One `openssl` command converts the file. |
+| CA certificate and TLS checks are preferences | OpenCollection has no key for them, and a shared collection must not turn off TLS checks. |
+| The system browser for OAuth 2 | The user sees the real address and uses the saved sign-in. Tern needs no web view. |
+
+### 13.11 Check before the code
+
+| Question | How to answer it | Target |
+|---|---|---|
+| Does `reqwest` read PKCS 12 files and encrypted PEM keys with the current TLS features? | No. Its rustls code reads only PEM files with a key that is not encrypted. Both formats are cut. The error message shows the `openssl` command that converts the file. | 4 |
+
+Answers for target 1 (Bruno CLI 4.4.0, 81 assertions and 4 tests in both programs):
+
+- The file uses the short names: `eq`, `neq`, `gt` and so on.
+- `in` and `notIn` take `a, b` or `[a, b]`. `between` takes `min, max`. `length` takes a number. `matches` takes a pattern, with or without `/` at both ends.
+- `isTruthy` and `isFalsy` accept only `true` and `false`.
+- Chai loads in QuickJS. A script that uses it takes about 5 ms more (release build).

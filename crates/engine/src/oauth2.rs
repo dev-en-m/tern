@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -6,10 +7,10 @@ use collection::{
     Auth, AuthField, CredentialPlacement, HttpDetails, OAuth2, OAuth2Flow, Placement,
     TokenPlacement,
 };
-use reqwest::blocking::Client;
 use serde_json::Value;
 
-use crate::{EngineError, request_error};
+use crate::client::client;
+use crate::{EngineError, Options, request_error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenState {
@@ -18,7 +19,7 @@ pub enum TokenState {
     Expired,
 }
 
-struct Token {
+pub(crate) struct Token {
     access: String,
     refresh: Option<String>,
     expires: Option<Instant>,
@@ -39,7 +40,7 @@ fn expired(token: &Token) -> bool {
     token.expires.is_some_and(|at| at <= Instant::now())
 }
 
-fn error(message: impl Into<String>) -> EngineError {
+pub(crate) fn error(message: impl Into<String>) -> EngineError {
     EngineError::OAuth2(message.into())
 }
 
@@ -55,18 +56,23 @@ pub fn clear_token(config: &OAuth2) {
     TOKENS.lock().unwrap().remove(&key(config));
 }
 
-pub fn get_token(config: &OAuth2, timeout: Duration) -> Result<(), EngineError> {
-    fetch_new(config, timeout).map(drop)
+pub fn get_token(config: &OAuth2, base_dir: &Path, options: &Options) -> Result<(), EngineError> {
+    fetch_new(config, base_dir, options).map(drop)
 }
 
-fn store(config: &OAuth2, token: Token) -> String {
+pub(crate) fn store(config: &OAuth2, token: Token) -> String {
     let access = token.access.clone();
     TOKENS.lock().unwrap().insert(key(config), token);
     access
 }
 
-fn fetch_new(config: &OAuth2, timeout: Duration) -> Result<String, EngineError> {
+fn fetch_new(config: &OAuth2, base_dir: &Path, options: &Options) -> Result<String, EngineError> {
     let form = match config.flow {
+        OAuth2Flow::AuthorizationCode => {
+            return Err(error(
+                "There is no token, and this flow needs a browser. Select Get token in the Auth tab.",
+            ));
+        }
         OAuth2Flow::ClientCredentials => vec![("grant_type", "client_credentials".into())],
         OAuth2Flow::ResourceOwnerPasswordCredentials => {
             let owner = config.resource_owner.clone().unwrap_or_default();
@@ -77,11 +83,21 @@ fn fetch_new(config: &OAuth2, timeout: Duration) -> Result<String, EngineError> 
             ]
         }
     };
-    let token = request(config, form, config.access_token_url.as_deref(), timeout)?;
+    let token = request(
+        config,
+        form,
+        config.access_token_url.as_deref(),
+        base_dir,
+        options,
+    )?;
     Ok(store(config, token))
 }
 
-fn access_token(config: &OAuth2, timeout: Duration) -> Result<String, EngineError> {
+fn access_token(
+    config: &OAuth2,
+    base_dir: &Path,
+    options: &Options,
+) -> Result<String, EngineError> {
     let current = TOKENS
         .lock()
         .unwrap()
@@ -99,7 +115,7 @@ fn access_token(config: &OAuth2, timeout: Duration) -> Result<String, EngineErro
                 ("grant_type", "refresh_token".into()),
                 ("refresh_token", refresh),
             ];
-            let token = request(config, form, url, timeout)?;
+            let token = request(config, form, url, base_dir, options)?;
             return Ok(store(config, token));
         }
         _ => {}
@@ -109,30 +125,38 @@ fn access_token(config: &OAuth2, timeout: Duration) -> Result<String, EngineErro
             "There is no token. Select Get token in the Auth tab.",
         ));
     }
-    fetch_new(config, timeout)
+    fetch_new(config, base_dir, options)
 }
 
-fn request(
+pub(crate) fn request(
     config: &OAuth2,
     mut form: Vec<(&str, String)>,
     url: Option<&str>,
-    timeout: Duration,
+    base_dir: &Path,
+    options: &Options,
 ) -> Result<Token, EngineError> {
     let url = url
         .filter(|u| !u.is_empty())
         .ok_or_else(|| error("The access token URL is empty."))?;
-    if let Some(scope) = config.scope.clone().filter(|s| !s.is_empty()) {
+    let in_browser = config.flow == OAuth2Flow::AuthorizationCode;
+    if let Some(scope) = config
+        .scope
+        .clone()
+        .filter(|s| !s.is_empty() && !in_browser)
+    {
         form.push(("scope", scope));
     }
     let credentials = config.credentials.clone().unwrap_or_default();
     let id = credentials.client_id.unwrap_or_default();
     let secret = credentials.client_secret.unwrap_or_default();
-    let (status, body) = Client::builder()
-        .timeout(timeout)
+    let (status, body) = client(url, base_dir, options)?
         .build()
         .and_then(|client| {
             let request = client.post(url);
-            let request = if credentials.placement == Some(CredentialPlacement::Body) {
+            let request = if in_browser && secret.is_empty() {
+                form.push(("client_id", id));
+                request
+            } else if credentials.placement == Some(CredentialPlacement::Body) {
                 form.push(("client_id", id));
                 form.push(("client_secret", secret));
                 request
@@ -162,18 +186,29 @@ fn request(
     })
 }
 
-pub(crate) fn authorize(http: &mut HttpDetails, timeout: Duration) -> Result<(), EngineError> {
+pub(crate) fn authorize(
+    http: &mut HttpDetails,
+    base_dir: &Path,
+    options: &Options,
+) -> Result<(), EngineError> {
+    if let Some(AuthField::Known(Auth::Oauth2(config))) = &http.auth {
+        let token = access_token(config, base_dir, options)?;
+        place_token(http, &token);
+    }
+    Ok(())
+}
+
+pub(crate) fn place_token(http: &mut HttpDetails, token: &str) {
     let Some(AuthField::Known(Auth::Oauth2(config))) = &http.auth else {
-        return Ok(());
+        return;
     };
-    let token = access_token(config, timeout)?;
     let placement = config
         .token_config
         .as_ref()
         .and_then(|c| c.placement.clone())
         .unwrap_or(TokenPlacement::Header("Bearer".into()));
     let (key, value, placement) = match placement {
-        TokenPlacement::Query(name) => (name, token, Placement::Query),
+        TokenPlacement::Query(name) => (name, token.to_string(), Placement::Query),
         TokenPlacement::Header(prefix) => (
             "Authorization".into(),
             format!("{prefix} {token}").trim_start().to_string(),
@@ -185,5 +220,4 @@ pub(crate) fn authorize(http: &mut HttpDetails, timeout: Duration) -> Result<(),
         value: Some(value),
         placement: Some(placement),
     }));
-    Ok(())
 }

@@ -1,10 +1,9 @@
 mod app;
 mod editor;
 mod env_editor;
-mod keychain;
-mod pipeline;
+mod preferences;
 mod response;
-mod runner;
+mod run_window;
 mod tree;
 
 fn options() -> eframe::NativeOptions {
@@ -20,7 +19,15 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Tern",
         options(),
-        Box::new(|_| Ok(Box::new(app::App::with_store(Box::new(keychain::Keychain))))),
+        Box::new(|_| {
+            let app = app::App::with_store(Box::new(runner::Keychain));
+            Ok(Box::new(match std::env::home_dir() {
+                Some(home) => app.with_preferences(
+                    home.join("Library/Application Support/Tern/preferences.json"),
+                ),
+                None => app,
+            }))
+        }),
     )
 }
 

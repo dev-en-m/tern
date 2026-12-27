@@ -176,7 +176,7 @@ fn without_auto_fetch_the_token_comes_from_get_token() {
         error.to_string(),
         "OAuth 2: There is no token. Select Get token in the Auth tab."
     );
-    get_token(&config(&http), TIMEOUT).unwrap();
+    get_token(&config(&http), Path::new("."), &options(&[])).unwrap();
     send_http(&http).unwrap();
     token.assert_calls(1);
     me.assert_calls(1);

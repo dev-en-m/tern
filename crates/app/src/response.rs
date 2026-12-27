@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32};
 use egui_extras::syntax_highlighting::{CodeTheme, code_view_ui};
-use engine::{AssertionResult, EngineError, Outcome, Response};
-use script::{ConsoleLine, Level};
+use engine::{EngineError, Response};
+use script::{Check, ConsoleLine, Level, Outcome};
 
 pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -79,9 +79,9 @@ pub fn file_name(response: &Response) -> &'static str {
     }
 }
 
-pub fn summary(tests: &[AssertionResult]) -> String {
+pub fn summary(tests: &[Check]) -> String {
     if tests.is_empty() {
-        return "No assertions".to_string();
+        return "No tests".to_string();
     }
     let count = |outcome| tests.iter().filter(|t| t.outcome == outcome).count();
     let mut text = format!(
@@ -122,18 +122,15 @@ fn console_view(ui: &mut egui::Ui, console: &[ConsoleLine]) {
     }
 }
 
-fn tests_view(ui: &mut egui::Ui, tests: &[AssertionResult]) {
+fn tests_view(ui: &mut egui::Ui, tests: &[Check]) {
     ui.label(summary(tests));
     egui::Grid::new("response-tests")
         .striped(true)
         .show(ui, |ui| {
             for test in tests {
                 outcome_label(ui, test.outcome);
-                ui.monospace(format!(
-                    "{} {} {}",
-                    test.expression, test.operator, test.expected
-                ));
-                ui.label(format!("Actual: {}", test.actual));
+                ui.monospace(&test.name);
+                ui.label(&test.detail);
                 ui.end_row();
             }
         });
@@ -152,7 +149,7 @@ pub enum Tab {
 
 pub struct ResponseView {
     pub result: Result<Response, EngineError>,
-    pub tests: Vec<AssertionResult>,
+    pub tests: Vec<Check>,
     pretty: Option<String>,
     text: String,
     raw: String,
@@ -162,7 +159,7 @@ pub struct ResponseView {
 }
 
 impl ResponseView {
-    pub fn new(tests: Vec<AssertionResult>, result: Result<Response, EngineError>) -> Self {
+    pub fn new(tests: Vec<Check>, result: Result<Response, EngineError>) -> Self {
         let (pretty, text, raw) = match &result {
             Ok(response) => (
                 pretty_json(response),
@@ -299,7 +296,7 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use engine::{CookieRow, Outcome};
+    use engine::CookieRow;
 
     fn response(status: u16, status_text: &str) -> Response {
         Response {
@@ -517,19 +514,17 @@ mod tests {
         assert!(harness.state().1);
     }
 
-    fn result(expression: &str, outcome: Outcome) -> AssertionResult {
-        AssertionResult {
-            expression: expression.into(),
-            operator: "eq".into(),
-            expected: "200".into(),
-            actual: "404".into(),
+    fn result(name: &str, outcome: Outcome) -> Check {
+        Check {
+            name: name.into(),
+            detail: "Actual: 404".into(),
             outcome,
         }
     }
 
     #[test]
     fn summary_counts_outcomes() {
-        assert_eq!(summary(&[]), "No assertions");
+        assert_eq!(summary(&[]), "No tests");
         assert_eq!(
             summary(&[result("a", Outcome::Passed), result("b", Outcome::Failed)]),
             "1 passed, 1 failed"
@@ -543,7 +538,7 @@ mod tests {
     #[test]
     fn tests_tab_lists_results() {
         let tests = vec![
-            result("res.status", Outcome::Passed),
+            result("res.status eq 200", Outcome::Passed),
             result("res.body.id", Outcome::Failed),
             result("res.time", Outcome::Unsupported),
         ];
@@ -561,7 +556,7 @@ mod tests {
         }
         let mut harness = self::harness(ResponseView::new(Vec::new(), Ok(with_body(None, b""))));
         select(&mut harness, "Tests");
-        harness.get_by_label("No assertions");
+        harness.get_by_label("No tests");
     }
 
     #[test]

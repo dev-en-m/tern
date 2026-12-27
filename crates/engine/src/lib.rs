@@ -4,18 +4,23 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use collection::{
-    Assertion, Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind,
-    MultipartValue, ParamKind, Placement, Settings,
+    Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind, MultipartValue,
+    ParamKind, Placement, Settings,
 };
 use reqwest::Url;
+use reqwest::blocking::RequestBuilder;
 use reqwest::blocking::multipart::{Form, Part};
-use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::CONTENT_TYPE;
-use serde_json::Value;
 
+mod authorization;
+mod client;
+mod curl;
 mod dynamic;
 mod oauth2;
 
+pub use authorization::{Authorization, code_challenge, start_authorization};
+pub use client::Tls;
+pub use curl::to_curl;
 pub use dynamic::iso_timestamp;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
 
@@ -30,6 +35,8 @@ pub struct Options {
     pub follow_redirects: bool,
     pub max_redirects: usize,
     pub encode_url: bool,
+    pub config: serde_json::Value,
+    pub tls: Tls,
 }
 
 impl Default for Options {
@@ -40,6 +47,8 @@ impl Default for Options {
             follow_redirects: true,
             max_redirects: 5,
             encode_url: false,
+            config: serde_json::Value::Null,
+            tls: Tls::default(),
         }
     }
 }
@@ -60,6 +69,7 @@ impl Options {
                 .max_redirects()
                 .map_or(default.max_redirects, |n| n as usize),
             encode_url: settings.encode_url().unwrap_or(default.encode_url),
+            ..default
         }
     }
 
@@ -110,6 +120,10 @@ fn each_string(value: &mut serde_json::Value, f: &mut impl FnMut(&mut String)) {
         serde_json::Value::Object(map) => map.values_mut().for_each(|v| each_string(v, f)),
         _ => {}
     }
+}
+
+pub fn interpolate_text(text: &str, variables: &Variables) -> String {
+    replace(text, variables, NESTING)
 }
 
 pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
@@ -207,6 +221,8 @@ pub enum EngineError {
     FileNotFound(PathBuf),
     #[error("{0}")]
     Script(String),
+    #[error("{0}")]
+    Network(String),
     #[error("OAuth 2: {0}")]
     OAuth2(String),
 }
@@ -258,7 +274,7 @@ fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, Engine
                     if let Some(content_type) = &entry.content_type {
                         part = part
                             .mime_str(content_type)
-                            .map_err(|e| EngineError::Request(describe(&e)))?;
+                            .map_err(|e| EngineError::Request(describe(e)))?;
                     }
                     form.part(entry.name.clone(), part)
                 }
@@ -268,7 +284,8 @@ fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, Engine
     Ok(form)
 }
 
-fn describe(error: &reqwest::Error) -> String {
+fn describe(error: reqwest::Error) -> String {
+    let error = error.without_url();
     let mut parts = vec![error.to_string()];
     let mut source = error.source();
     while let Some(e) = source {
@@ -364,7 +381,7 @@ pub fn send(
     options: &Options,
 ) -> Result<Response, EngineError> {
     let mut http = interpolate(http, &options.variables);
-    oauth2::authorize(&mut http, options.timeout)?;
+    oauth2::authorize(&mut http, base_dir, options)?;
     let http = &http;
     let url = build_url(http, options.encode_url)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
@@ -376,8 +393,7 @@ pub fn send(
         .iter()
         .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
 
-    let result = Client::builder()
-        .timeout(options.timeout)
+    let result = client::client(url.as_str(), base_dir, options)?
         .redirect(options.redirect_policy())
         .build()
         .and_then(|client| {
@@ -428,9 +444,9 @@ fn request_error(e: reqwest::Error) -> EngineError {
     if e.is_timeout() {
         EngineError::Timeout
     } else if e.is_connect() {
-        EngineError::Connect(describe(&e))
+        EngineError::Connect(describe(e))
     } else {
-        EngineError::Request(describe(&e))
+        EngineError::Request(describe(e))
     }
 }
 
@@ -453,147 +469,4 @@ fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> Req
         };
     }
     request
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Passed,
-    Failed,
-    Unsupported,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AssertionResult {
-    pub expression: String,
-    pub operator: String,
-    pub expected: String,
-    pub actual: String,
-    pub outcome: Outcome,
-}
-
-const SHOWN: usize = 200;
-
-fn text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn number(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-}
-
-fn loose_eq(a: &Value, b: &Value) -> bool {
-    a == b || text(a) == text(b)
-}
-
-fn lookup(expression: &str, response: &Response) -> Option<Option<Value>> {
-    if expression == "res.status" {
-        return Some(Some(response.status.into()));
-    }
-    if let Some(name) = expression.strip_prefix("res.headers.") {
-        return Some(
-            response
-                .headers
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                .map(|(_, v)| Value::String(v.clone())),
-        );
-    }
-    let path = expression.strip_prefix("res.body")?;
-    if !(path.is_empty() || path.starts_with(['.', '['])) {
-        return None;
-    }
-    let body = serde_json::from_slice(&response.body)
-        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&response.body).into_owned()));
-    let mut value = Some(body);
-    for part in path.replace('[', ".[").split('.').filter(|p| !p.is_empty()) {
-        let index = part
-            .strip_prefix('[')
-            .and_then(|p| p.strip_suffix(']'))
-            .and_then(|i| i.parse::<usize>().ok());
-        value = value.and_then(|v| match index {
-            Some(i) => v.get(i).cloned(),
-            None => v.get(part).cloned(),
-        });
-    }
-    Some(value)
-}
-
-fn compare(operator: &str, actual: Option<&Value>, expected: &Value) -> Option<bool> {
-    let equal = actual.is_some_and(|a| loose_eq(a, expected));
-    Some(match operator {
-        "isDefined" => actual.is_some(),
-        "eq" => equal,
-        "neq" => !equal,
-        "contains" => match actual {
-            Some(Value::Array(list)) => list.iter().any(|item| loose_eq(item, expected)),
-            Some(other) => text(other).contains(&text(expected)),
-            None => false,
-        },
-        "gt" | "gte" | "lt" | "lte" => match (actual.and_then(number), number(expected)) {
-            (Some(a), Some(e)) => match operator {
-                "gt" => a > e,
-                "gte" => a >= e,
-                "lt" => a < e,
-                _ => a <= e,
-            },
-            _ => false,
-        },
-        _ => return None,
-    })
-}
-
-fn shown(value: &Value) -> String {
-    let text = text(value);
-    match text.char_indices().nth(SHOWN) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
-    }
-}
-
-pub fn check(
-    assertions: &[Assertion],
-    response: &Response,
-    variables: &Variables,
-) -> Vec<AssertionResult> {
-    assertions
-        .iter()
-        .filter(|a| a.disabled != Some(true))
-        .map(|assertion| {
-            let expression = assertion.expression.clone().unwrap_or_default();
-            let operator = assertion.operator.clone().unwrap_or_default();
-            let expected = replace(
-                &assertion.value.as_ref().map(text).unwrap_or_default(),
-                variables,
-                NESTING,
-            );
-            let value =
-                serde_json::from_str(&expected).unwrap_or_else(|_| Value::String(expected.clone()));
-            let found = lookup(&expression, response);
-            let outcome = match found
-                .as_ref()
-                .and_then(|actual| compare(&operator, actual.as_ref(), &value))
-            {
-                None => Outcome::Unsupported,
-                Some(true) => Outcome::Passed,
-                Some(false) => Outcome::Failed,
-            };
-            let actual = match found {
-                None => String::new(),
-                Some(None) => "undefined".to_string(),
-                Some(Some(value)) => shown(&value),
-            };
-            AssertionResult {
-                expression,
-                operator,
-                expected,
-                actual,
-                outcome,
-            }
-        })
-        .collect()
 }

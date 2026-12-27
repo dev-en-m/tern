@@ -8,6 +8,10 @@ use serde_json::Value;
 
 pub type Other = BTreeMap<String, Value>;
 
+mod curl;
+
+pub use curl::from_curl;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,6 +160,7 @@ impl std::fmt::Display for ScriptLevel {
 pub struct ScriptPlan {
     pub before: Vec<(ScriptLevel, String)>,
     pub after: Vec<(ScriptLevel, String)>,
+    pub tests: Vec<(ScriptLevel, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -429,9 +434,17 @@ pub enum Auth {
 pub struct OAuth2 {
     pub flow: OAuth2Flow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_token_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pkce: Option<Pkce>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials: Option<Credentials>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -450,7 +463,18 @@ pub struct OAuth2 {
 #[serde(rename_all = "snake_case")]
 pub enum OAuth2Flow {
     ClientCredentials,
+    AuthorizationCode,
     ResourceOwnerPasswordCredentials,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pkce {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -595,14 +619,17 @@ impl Collection {
             .get("extensions")
             .and_then(|e| e.pointer("/bruno/scripts/flow"))
             == Some(&Value::String("sequential".into()));
-        let after = if sequential {
-            of("after-response", &mut levels.iter())
-        } else {
-            of("after-response", &mut levels.iter().rev())
+        let after = |kind: &str| {
+            if sequential {
+                of(kind, &mut levels.iter())
+            } else {
+                of(kind, &mut levels.iter().rev())
+            }
         };
         ScriptPlan {
             before: of("before-request", &mut levels.iter()),
-            after,
+            after: after("after-response"),
+            tests: after("tests"),
         }
     }
 
@@ -1034,13 +1061,26 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, SaveError> {
 }
 
 pub fn create_request(folder: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let http = HttpDetails {
+        method: Some("GET".into()),
+        url: Some(String::new()),
+        ..Default::default()
+    };
+    create_request_with(folder, name, &http)
+}
+
+pub fn create_request_with(
+    folder: &Path,
+    name: &str,
+    http: &HttpDetails,
+) -> Result<PathBuf, SaveError> {
     let seq = next_seq(folder);
     let path = free_path(folder, &slug(name), ".yml");
     write_new(
         &path,
         &serde_json::json!({
             "info": { "name": name, "type": "http", "seq": seq },
-            "http": { "method": "GET", "url": "" }
+            "http": http
         }),
     )?;
     Ok(path)

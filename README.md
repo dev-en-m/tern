@@ -17,7 +17,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
 - Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
 - Authentication: Basic, Bearer, API key (in a header or in the query string), and OAuth 2.
-- OAuth 2 with the client credentials flow and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
+- OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
+- OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
 - Environment editor: **Edit environment** in the toolbar. Add, change, disable, and remove variables, and mark a variable as secret.
@@ -26,29 +27,40 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
 - Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomUUID}}`.
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
-- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
+- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
 - Request settings in a Settings tab: timeout, follow redirects, maximum number of redirects, and "Encode URL". A request without a value uses the value of the nearest folder, then of the collection. The tab shows the source of each inherited value.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
-- Assertions from `runtime.assertions`: `res.status`, `res.body` with a path (`res.body.items[0].id`), and `res.headers.<name>`, with the operators `eq`, `neq`, `contains`, `gt`, `gte`, `lt`, `lte`, and `isDefined`. The results show in the Tests tab of the response.
-- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and assertion results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
+- Assertions from `runtime.assertions`, with all operators of Bruno. The left side is a JavaScript expression, for example `res.status`, `res.responseTime`, `res.body.items[0].id`, `res.body.items.length`, or `res.headers.content-type`.
+- Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
+- The Tests tab of the response shows the results of the assertions and the tests.
+- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
+- Import cURL: in the **New request** dialog or in the menu of a folder. Paste a command, and Tern makes a request from it. Tern never runs the text and never reads a file from it (`-d @file`). The dialog lists the options that Tern ignores.
+- **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command. The proxy and the certificates are not in the command.
+- Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
+- Proxy: from `config.proxy` in `opencollection.yml` (HTTP, HTTPS, and SOCKS, with a password and `bypassProxy`), or the system proxy. OAuth 2 token requests use it also.
+- Client certificates: from `config.clientCertificates`, as PEM files with a key that is not encrypted. Paths start at the collection folder.
+- Preferences (<kbd>⌘</kbd> <kbd>,</kbd>): a custom CA certificate, and a switch for the TLS certificate checks. Tern keeps them in `~/Library/Application Support/Tern`, not in the collection. The window shows a warning while the checks are off.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.2
+## Not supported in v1.3
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
+- An editor for the proxy and the client certificates. Change them in Bruno or in `opencollection.yml`.
+- PKCS 12 certificates and encrypted private keys. The error message shows the `openssl` command that converts the file.
 - Global environments, external secret providers, and environment `extends`.
 - Dynamic variables that need faker data sets, for example `{{$randomFirstName}}`.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
-- The OAuth 2 authorization code flow (with or without PKCE) and the implicit flow.
+- The OAuth 2 implicit flow.
+- The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
-- Test scripts (`type: tests`), Chai `expect` tests, `bru.runRequest`, `bru.sendRequest`, `require`, and actions (`runtime.actions`). Tern keeps them in the file and does not run them.
-- Other assertion operators (for example `matches` or `isEmpty`) and other left sides (for example `res.responseTime`). They show as "Not supported".
+- `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
+- Actions (`runtime.actions`). Tern keeps them in the file and does not run them.
 - GraphQL, gRPC, and WebSocket requests.
 - Body variants (a list of bodies), and the `file` and `sparql` body types.
 - `.bru` collections.
@@ -75,7 +87,41 @@ cargo run -p app --release
 
 To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 17 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
 
-The **Scripts** folder shows a secret and two scripts. **Log in with a secret** sends the secret variable `password`: click **Edit secrets** and enter a value one time. Its script sets the runtime variable `token`. **Use the token** adds the token in a header with a script.
+The **Scripts** folder shows a secret and two scripts. **Log in with a secret** sends the secret variable `password`: click **Edit secrets** and enter a value one time. Its script sets the runtime variable `token`. **Use the token** adds the token in a header with a script, and checks the response with two assertions and a test.
+
+## Command line
+
+`tern run` sends the requests of a collection, a folder, or one request, in the same order as the window. It needs no window.
+
+```sh
+cargo install --path crates/cli
+tern run examples/demo --env httpbin --env-var password=demo
+tern run examples/demo scripts --env httpbin --reporter-junit report.xml
+```
+
+| Option | Meaning |
+|---|---|
+| `--env <name>` | Use this environment. |
+| `--env-var <NAME=value>` | Replace one environment variable. Can be used more than once. |
+| `--bail` | Stop after the first failure. |
+| `--delay <ms>` | Wait between requests. |
+| `--cacert <file>` | Trust the CA certificates in this PEM file. |
+| `--insecure` | Do not check TLS certificates. |
+| `--reporter-junit <file>` | Write a JUnit report. |
+| `--reporter-json <file>` | Write a JSON report. |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | All requests, scripts, assertions, and tests pass. |
+| 1 | One of them fails, or Tern supports none of the requests. |
+| 2 | The arguments or the collection are not valid. |
+
+- An HTTP status such as 404 is not a failure. Add an assertion to check the status.
+- Tern skips the requests that it does not support, for example GraphQL. They do not fail the run.
+- The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow fails.
+- The command never writes into the collection. `bru.setEnvVar` changes the value for the run only.
+- The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
+- The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. Tern does not hide other values.
 
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
@@ -104,19 +150,22 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 |---|---|
 | `crates/collection` | Data model. Reads, writes, and creates the `.yml` files. Unknown fields go into `other` maps and are written back. |
 | `crates/engine` | Builds and sends one request with the blocking `reqwest` client. No async runtime. Dynamic variables and OAuth 2 tokens. |
-| `crates/script` | Runs one script with QuickJS (`rquickjs`), with a time limit and a memory limit. |
+| `crates/script` | Runs scripts, tests, and assertions with QuickJS (`rquickjs`), with a time limit and a memory limit. Includes Chai (MIT license). |
+| `crates/runner` | Runs one request with its scripts and tests, or a list of requests. The window and the command line use it. |
+| `crates/cli` | The `tern` command. |
 | `crates/app` | The `egui` desktop application. Tested with `egui_kittest`. |
 
 ## Compatibility
 
 - OpenCollection specification version `1.0.0`.
-- Tested with collections in the format of Bruno 3.1 and later, including two public collections from GitHub. One of them (`fixtures/collections/kumo`, 26 requests, MIT license) has an environment and inherited bearer auth. It loads, sends, and saves back with no change.
+- Tested with collections in the format of Bruno 3.1 and later, including two public collections from GitHub. One of them (`fixtures/collections/kumo`, 26 requests, MIT license) has an environment and inherited bearer auth. It loads and saves back with no change. All its requests send, except one with a comment in the JSON body and two that need a file of the author.
 
 ## Known limits
 
 - YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
 - In the URL, the query string is replaced by the query parameters when the request has any.
 - When "Encode URL" is off or not set, Tern sends the query parameters as they are written. Only characters that are not valid in a URL, for example spaces, are encoded.
+- A JSON body with comments is not valid in Tern. Bruno removes the comments before it sends the body.
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
 - OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.

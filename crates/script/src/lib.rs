@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
-use rquickjs::{CatchResultExt, CaughtError, Coerced, Context as JsContext, Ctx, Runtime};
+use rquickjs::{CatchResultExt, CaughtError, Coerced, Context as JsContext, Ctx, Promise, Runtime};
 use serde_json::{Value, json};
 
 pub type Map = BTreeMap<String, String>;
@@ -45,6 +45,28 @@ pub struct Context {
     pub env_changes: Map,
     pub process_env: Map,
     pub console: Vec<ConsoleLine>,
+    pub tests: Vec<Check>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assertion {
+    pub expression: String,
+    pub operator: String,
+    pub expected: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Passed,
+    Failed,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    pub name: String,
+    pub detail: String,
+    pub outcome: Outcome,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +77,86 @@ pub struct ScriptError {
 
 pub const TIME_LIMIT: Duration = Duration::from_secs(5);
 
+const SHOWN: usize = 200;
+
+const CHAI: &str = include_str!("../vendor/chai.js");
+
+const CHECKS: &str = r#"
+const literal = (t) => {
+  t = t.trim();
+  if (t === "") return "";
+  if (!isNaN(t)) return Number(t) > Number.MAX_SAFE_INTEGER ? t : Number(t);
+  const words = { __proto__: null, true: true, false: false, null: null, undefined: undefined };
+  if (t in words) return words[t];
+  return /^(["']).*\1$/s.test(t) ? t.slice(1, -1) : t;
+};
+const list = (t) => t.replace(/^\[(.*)\]$/s, "$1").split(",").map(literal);
+const pattern = (t) => new RegExp(t.replace(/^\/(.*)\/$/s, "$1"));
+const matches = (a, b) => { const p = pattern(b); return a !== undefined && p.test(a); };
+const is = (ok) => expect(ok).to.equal(true);
+const operators = {
+  __proto__: null,
+  eq: (a, b) => expect(a).to.equal(literal(b)),
+  neq: (a, b) => expect(a).to.not.equal(literal(b)),
+  gt: (a, b) => expect(a).to.be.greaterThan(literal(b)),
+  gte: (a, b) => expect(a).to.be.at.least(literal(b)),
+  lt: (a, b) => expect(a).to.be.lessThan(literal(b)),
+  lte: (a, b) => expect(a).to.be.at.most(literal(b)),
+  in: (a, b) => expect(a).to.be.oneOf(list(b)),
+  notIn: (a, b) => expect(a).to.not.be.oneOf(list(b)),
+  contains: (a, b) => expect(a).to.include(literal(b)),
+  notContains: (a, b) => expect(a).to.not.include(literal(b)),
+  length: (a, b) => expect(a).to.have.lengthOf(literal(b)),
+  matches: (a, b) => is(matches(a, b)),
+  notMatches: (a, b) => is(!matches(a, b)),
+  startsWith: (a, b) => is(typeof a === "string" && a.startsWith(literal(b))),
+  endsWith: (a, b) => is(typeof a === "string" && a.endsWith(literal(b))),
+  between: (a, b) => expect(a).to.be.within(...list(b)),
+  isEmpty: (a) => expect(a).to.be.empty,
+  isNotEmpty: (a) => expect(a).to.not.be.empty,
+  isNull: (a) => is(a === null),
+  isUndefined: (a) => is(a === undefined),
+  isDefined: (a) => is(a !== undefined),
+  isTruthy: (a) => is(a === true),
+  isFalsy: (a) => is(a === false),
+  isJson: (a) => is(typeof a === "object" && a !== null),
+  isNumber: (a) => is(typeof a === "number"),
+  isString: (a) => is(typeof a === "string"),
+  isBoolean: (a) => is(typeof a === "boolean"),
+  isArray: (a) => is(Array.isArray(a)),
+};
+for (const [expression, operator, expected] of JSON.parse(__assertions)) {
+  const name = [expression, operator, expected].filter((t) => t !== "").join(" ");
+  const add = (detail, outcome) => __s.tests.push([name, detail, outcome]);
+  if (!(operator in operators)) { add("", "unsupported"); continue; }
+  let actual;
+  try {
+    const header = expression.match(/^res\.headers\.([\w-]+)$/);
+    actual = header ? res.getHeader(header[1]) : (0, eval)(expression);
+  } catch (e) {
+    if (!(e instanceof TypeError)) { add(String(e), "failed"); continue; }
+  }
+  const detail = "Actual: " + __short(String(__text(actual)));
+  try { operators[operator](actual, expected); add(detail, "passed"); } catch (e) { add(detail, "failed"); }
+}
+"#;
+
+pub fn check(assertions: &[Assertion], context: &Context) -> Result<Vec<Check>, ScriptError> {
+    if assertions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list: Vec<_> = assertions
+        .iter()
+        .map(|a| [&a.expression, &a.operator, &a.expected])
+        .collect();
+    let mut context = Context {
+        tests: Vec::new(),
+        ..context.clone()
+    };
+    execute(CHECKS, &json!(list).to_string(), &mut context, TIME_LIMIT)?;
+    Ok(context.tests)
+}
+
 pub fn run(code: &str, context: &mut Context) -> Result<(), ScriptError> {
     run_with_limit(code, context, TIME_LIMIT)
 }
@@ -63,6 +165,7 @@ const PRELUDE: &str = r#"
 const __s = JSON.parse(__input);
 const __text = (v) => (typeof v === "string" ? v : JSON.stringify(v));
 const __parse = (t) => { try { return JSON.parse(t); } catch (e) { return t; } };
+const __short = (t) => { const c = [...t]; return c.length > __shown ? c.slice(0, __shown).join("") + "…" : t; };
 const __print = (level) => (...a) => { __s.console.push([level, a.map(__text).join(" ")]); };
 globalThis.console = { log: __print("log"), info: __print("log"), warn: __print("warn"), error: __print("error") };
 globalThis.bru = {
@@ -89,6 +192,24 @@ globalThis.req = {
   },
   getBody: (o) => (__s.req.body === null ? undefined : o && o.raw ? __s.req.body : __parse(__s.req.body)),
   setBody: (b) => { __s.req.body = __text(b); },
+};
+const __chai = () => {
+  delete globalThis.expect;
+  delete globalThis.assert;
+  (0, eval)(__chaiSource);
+  globalThis.expect = chai.expect;
+  globalThis.assert = chai.assert;
+};
+for (const name of ["expect", "assert"]) {
+  Object.defineProperty(globalThis, name, { configurable: true, get: () => { __chai(); return globalThis[name]; } });
+}
+globalThis.test = async (name, fn) => {
+  try {
+    await fn();
+    __s.tests.push([String(name), "", "passed"]);
+  } catch (e) {
+    __s.tests.push([String(name), String(e && e.message !== undefined ? e.message : e), "failed"]);
+  }
 };
 if (__s.res) {
   const r = __s.res;
@@ -129,6 +250,7 @@ fn input(context: &Context) -> String {
         "envChanges": context.env_changes,
         "process": context.process_env,
         "console": [],
+        "tests": [],
     })
     .to_string()
 }
@@ -175,6 +297,21 @@ fn apply(state: &Value, context: &mut Context) {
                 text: line[1].as_str().unwrap_or_default().into(),
             }),
     );
+    context.tests.extend(
+        state["tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| Check {
+                name: row[0].as_str().unwrap_or_default().into(),
+                detail: row[1].as_str().unwrap_or_default().into(),
+                outcome: match row[2].as_str() {
+                    Some("passed") => Outcome::Passed,
+                    Some("failed") => Outcome::Failed,
+                    _ => Outcome::Unsupported,
+                },
+            }),
+    );
 }
 
 fn line_of(stack: &str) -> Option<u32> {
@@ -183,15 +320,19 @@ fn line_of(stack: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+fn too_long(limit: Duration) -> ScriptError {
+    ScriptError {
+        line: None,
+        message: format!(
+            "The script ran longer than {} seconds.",
+            limit.as_secs_f64()
+        ),
+    }
+}
+
 fn error_of(error: CaughtError<'_>, limit: Duration, timed_out: bool) -> ScriptError {
     if timed_out {
-        return ScriptError {
-            line: None,
-            message: format!(
-                "The script ran longer than {} seconds.",
-                limit.as_secs_f64()
-            ),
-        };
+        return too_long(limit);
     }
     match error {
         CaughtError::Exception(exception) => {
@@ -209,6 +350,10 @@ fn error_of(error: CaughtError<'_>, limit: Duration, timed_out: bool) -> ScriptE
                 .map(|text| text.0)
                 .unwrap_or_default(),
         },
+        CaughtError::Error(rquickjs::Error::WouldBlock) => ScriptError {
+            line: None,
+            message: "The script waits for a result that never comes.".into(),
+        },
         CaughtError::Error(error) => ScriptError {
             line: None,
             message: error.to_string(),
@@ -216,12 +361,12 @@ fn error_of(error: CaughtError<'_>, limit: Duration, timed_out: bool) -> ScriptE
     }
 }
 
-fn evaluate(ctx: &Ctx<'_>, code: &str) -> rquickjs::Result<()> {
+fn evaluate<'js>(ctx: &Ctx<'js>, code: &str) -> rquickjs::Result<Promise<'js>> {
     let mut options = EvalOptions::default();
     options.global = true;
     options.strict = false;
     options.filename = Some("script".into());
-    ctx.eval_with_options::<(), _>(code, options)
+    ctx.eval_with_options(format!("(async () => {{{code}\n}})()"), options)
 }
 
 pub fn run_with_limit(
@@ -229,25 +374,56 @@ pub fn run_with_limit(
     context: &mut Context,
     limit: Duration,
 ) -> Result<(), ScriptError> {
+    execute(code, "[]", context, limit)
+}
+
+fn execute(
+    code: &str,
+    assertions: &str,
+    context: &mut Context,
+    limit: Duration,
+) -> Result<(), ScriptError> {
     let runtime = Runtime::new().expect("QuickJS starts");
     runtime.set_memory_limit(64 * 1024 * 1024);
     let deadline = Instant::now() + limit;
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+    let late = move || Instant::now() > deadline;
+    runtime.set_interrupt_handler(Some(Box::new(late)));
     let js = JsContext::full(&runtime).expect("QuickJS context starts");
-    js.with(|ctx| {
-        ctx.globals()
+    let started = js.with(|ctx| {
+        let globals = ctx.globals();
+        globals
             .set("__input", input(context))
             .expect("input is set");
+        globals.set("__shown", SHOWN).expect("limit is set");
+        globals.set("__chaiSource", CHAI).expect("Chai is set");
+        globals
+            .set("__assertions", assertions)
+            .expect("assertions are set");
         ctx.eval::<(), _>(PRELUDE).expect("prelude runs");
-        let result = evaluate(&ctx, code)
+        evaluate(&ctx, code)
+            .and_then(|promise| globals.set("__promise", promise))
             .catch(&ctx)
-            .map_err(|e| error_of(e, limit, Instant::now() > deadline));
+            .map_err(|e| error_of(e, limit, late()))
+    });
+    js.with(|ctx| drop(ctx.drain_jobs()));
+    let timed_out = late();
+    runtime.set_interrupt_handler(None);
+    js.with(|ctx| {
         let state: String = ctx.eval("JSON.stringify(__s)").expect("state is JSON");
         apply(
             &serde_json::from_str(&state).expect("state is JSON"),
             context,
         );
-        result
+        started?;
+        if timed_out {
+            return Err(too_long(limit));
+        }
+        let promise: Promise = ctx.globals().get("__promise").expect("promise is set");
+        promise
+            .result::<()>()
+            .unwrap_or(Err(rquickjs::Error::WouldBlock))
+            .catch(&ctx)
+            .map_err(|e| error_of(e, limit, timed_out))
     })
 }
 

@@ -1,22 +1,29 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
-use collection::OAuth2;
 use collection::{
-    AuthField, AuthSource, Collection, HttpDetails, MemoryStore, RequestFile, SecretStore,
-    Variable, load_collection, save_environment,
+    AuthField, AuthSource, Collection, Environment, HttpDetails, MemoryStore, RequestFile,
+    SecretStore, Variable, load_collection, save_environment,
 };
+use collection::{OAuth2, OAuth2Flow};
 use eframe::egui;
 use engine::{EngineError, Response, TokenState, Variables};
+use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
 use crate::env_editor::{self, EnvEditor};
-use crate::pipeline::{self, Outcome};
+use crate::preferences::{self, Preferences};
 use crate::response::{self, ResponseView};
-use crate::runner::{self, Prepared, Runner};
+use crate::run_window::{self, Runner};
 use crate::tree::{self, Action};
+
+const SIGN_IN_WAIT: Duration = Duration::from_secs(180);
 
 pub struct RequestTab {
     path: PathBuf,
@@ -25,12 +32,67 @@ pub struct RequestTab {
     response: Option<ResponseView>,
     in_flight: Option<Receiver<Outcome>>,
     token: TokenJob,
+    notice: Option<String>,
 }
 
 #[derive(Default)]
 struct TokenJob {
     receiver: Option<Receiver<Result<(), EngineError>>>,
     error: Option<String>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl TokenJob {
+    fn cancel(&self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        config: &OAuth2,
+        root: &Path,
+        options: &engine::Options,
+    ) {
+        self.error = None;
+        let authorization = if config.flow == OAuth2Flow::AuthorizationCode {
+            match engine::start_authorization(config) {
+                Ok(authorization) => Some(authorization),
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(authorization) = &authorization {
+            ctx.open_url(egui::OpenUrl::new_tab(&authorization.url));
+            self.cancel = Some(cancel.clone());
+        }
+        let (sender, receiver) = mpsc::channel();
+        let (config, options) = (config.clone(), options.clone());
+        let (root, ctx) = (root.to_path_buf(), ctx.clone());
+        thread::spawn(move || {
+            let _ = sender.send(match authorization {
+                Some(authorization) => {
+                    authorization.finish(&config, &root, &options, &cancel, SIGN_IN_WAIT)
+                }
+                None => engine::get_token(&config, &root, &options),
+            });
+            ctx.request_repaint();
+        });
+        self.receiver = Some(receiver);
+    }
+}
+
+impl Drop for TokenJob {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 impl RequestTab {
@@ -51,7 +113,12 @@ impl RequestTab {
     fn poll(&mut self) -> Option<(Variables, Variables)> {
         let receiver = self.in_flight.as_ref()?;
         let (view, changes) = match receiver.try_recv() {
-            Ok(outcome) => (outcome.view, Some((outcome.runtime, outcome.env_changes))),
+            Ok(outcome) => {
+                let mut view = ResponseView::new(outcome.tests, outcome.result);
+                view.console = outcome.console;
+                view.script_error = outcome.script_error;
+                (view, Some((outcome.runtime, outcome.env_changes)))
+            }
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => (
                 ResponseView::new(
@@ -104,6 +171,8 @@ pub struct App {
     environment: Option<String>,
     runtime: Variables,
     runner: Option<Runner>,
+    preferences: Preferences,
+    preferences_editor: Option<preferences::Editor>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -118,6 +187,10 @@ pub enum NewKind {
     Collection,
     Folder,
     Request,
+    Curl {
+        folder: Option<PathBuf>,
+        text: String,
+    },
     Rename(PathBuf),
 }
 
@@ -233,6 +306,7 @@ impl App {
             response: None,
             in_flight: None,
             token: TokenJob::default(),
+            notice: None,
         });
         self.active = self.tabs.len() - 1;
     }
@@ -369,18 +443,23 @@ impl App {
         let Some(root) = self.collection.as_ref().map(|c| c.root.clone()) else {
             return;
         };
-        let folder = self
+        let selected = self
             .selected()
             .and_then(Path::parent)
             .map_or(root, Path::to_path_buf);
         let result = match kind {
-            NewKind::Folder => collection::create_folder(&folder, name),
-            _ => collection::create_request(&folder, name),
+            NewKind::Folder => collection::create_folder(&selected, name),
+            NewKind::Curl { folder, text } => {
+                let (http, _) = collection::from_curl(text).unwrap_or_default();
+                let folder = folder.as_ref().unwrap_or(&selected);
+                collection::create_request_with(folder, name, &http)
+            }
+            _ => collection::create_request(&selected, name),
         };
         match result {
             Ok(path) => {
                 self.reload();
-                if *kind == NewKind::Request {
+                if *kind != NewKind::Folder {
                     self.select(path);
                 }
             }
@@ -397,10 +476,11 @@ impl App {
 
     fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
         let naming = self.naming.as_mut()?;
-        let (title, button) = match naming.kind {
+        let (title, button) = match &naming.kind {
             NewKind::Collection => ("Name of the new collection", "Create"),
             NewKind::Folder => ("Name of the new folder", "Create"),
             NewKind::Request => ("Name of the new request", "Create"),
+            NewKind::Curl { .. } => ("Import a cURL command as a new request", "Create"),
             NewKind::Rename(_) => ("New name", "Rename"),
         };
         let (create, cancel) = egui::Modal::new(egui::Id::unique("naming"))
@@ -408,8 +488,18 @@ impl App {
                 ui.label(title);
                 ui.add(egui::TextEdit::singleline(&mut naming.name).hint_text("Name"))
                     .accessible_name("Name");
+                if naming.kind == NewKind::Request && ui.button("Import cURL").clicked() {
+                    naming.kind = NewKind::Curl {
+                        folder: None,
+                        text: String::new(),
+                    };
+                }
+                let mut valid = true;
+                if let NewKind::Curl { text, .. } = &mut naming.kind {
+                    valid = curl_field(ui, text);
+                }
                 ui.horizontal(|ui| {
-                    let ready = !naming.name.trim().is_empty();
+                    let ready = valid && !naming.name.trim().is_empty();
                     let create = ui.add_enabled(ready, egui::Button::new(button)).clicked();
                     (create, ui.button("Cancel").clicked())
                 })
@@ -432,6 +522,26 @@ impl App {
         None
     }
 
+    pub fn with_preferences(mut self, path: PathBuf) -> Self {
+        self.preferences = Preferences::load(path).unwrap_or_else(|(preferences, error)| {
+            self.error = Some(error);
+            preferences
+        });
+        self
+    }
+
+    fn preferences_window(&mut self, ctx: &egui::Context) {
+        let Some(editor) = &mut self.preferences_editor else {
+            return;
+        };
+        if let Some(saved) = editor.show(ctx) {
+            if saved {
+                self.preferences = editor.edit.clone();
+            }
+            self.preferences_editor = None;
+        }
+    }
+
     fn start_run(&mut self, scope: PathBuf, title: String, ctx: &egui::Context) {
         let Some(collection) = &self.collection else {
             return;
@@ -440,7 +550,9 @@ impl App {
             .environment
             .as_deref()
             .and_then(|name| collection.environment(name));
-        let jobs = runner::jobs(collection, &scope, environment, &self.runtime);
+        let mut jobs = runner::jobs(collection, &scope, environment, &self.runtime);
+        let tls = self.preferences.tls();
+        jobs.iter_mut().for_each(|job| job.set_tls(&tls));
         self.runner = Some(Runner::start(
             title,
             jobs,
@@ -523,7 +635,7 @@ impl App {
         };
         let close = egui::Window::new("Runner")
             .collapsible(false)
-            .show(ctx, |ui| runner::show(ui, runner))
+            .show(ctx, |ui| run_window::show(ui, runner))
             .and_then(|r| r.inner)
             .unwrap_or(false);
         let changes = std::mem::take(&mut runner.changes);
@@ -587,7 +699,19 @@ impl App {
                 egui::Key::Enter,
             ))
         });
+        let preferences_key = ui.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Comma,
+            ))
+        });
         egui::Panel::top("toolbar").show(ui, |ui| {
+            if !self.preferences.verify {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "TLS certificate checks are off. Change this in the preferences.",
+                );
+            }
             ui.horizontal(|ui| {
                 let logo = self.logo.get_or_insert_with(|| load_logo(ui.ctx()));
                 egui::Frame::new()
@@ -653,27 +777,39 @@ impl App {
         let variables = self.variables();
         let mut action = None;
         let mut runtime = std::mem::take(&mut self.runtime);
-        egui::Panel::left("tree").show(ui, |ui| match &self.collection {
-            None => {
-                ui.weak("No collection open");
-            }
-            Some(collection) => {
-                ui.heading(collection.name());
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    action = tree::show(ui, &collection.items, self.selected());
-                    ui.separator();
-                    runtime_panel(ui, &mut runtime);
-                    if !collection.errors.is_empty() {
+        egui::Panel::left("tree").show(ui, |ui| {
+            egui::Panel::bottom("preferences").show(ui, |ui| {
+                if ui
+                    .button("Preferences")
+                    .on_hover_text("Command+,")
+                    .clicked()
+                    || preferences_key
+                {
+                    self.preferences_editor = Some(preferences::Editor::new(&self.preferences));
+                }
+            });
+            match &self.collection {
+                None => {
+                    ui.weak("No collection open");
+                }
+                Some(collection) => {
+                    ui.heading(collection.name());
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        action = tree::show(ui, &collection.items, self.selected());
                         ui.separator();
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            format!("{} files could not load", collection.errors.len()),
-                        );
-                        for error in &collection.errors {
-                            ui.small(error.to_string());
+                        runtime_panel(ui, &mut runtime);
+                        if !collection.errors.is_empty() {
+                            ui.separator();
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                format!("{} files could not load", collection.errors.len()),
+                            );
+                            for error in &collection.errors {
+                                ui.small(error.to_string());
+                            }
                         }
-                    }
-                });
+                    });
+                }
             }
         });
         self.runtime = runtime;
@@ -683,6 +819,15 @@ impl App {
                 self.naming = Some(Naming {
                     kind: NewKind::Rename(path),
                     name,
+                })
+            }
+            Some(Action::ImportCurl(path)) => {
+                self.naming = Some(Naming {
+                    kind: NewKind::Curl {
+                        folder: Some(path),
+                        text: String::new(),
+                    },
+                    name: String::new(),
                 })
             }
             Some(Action::Delete(path)) => self.deleting = Some(path),
@@ -749,7 +894,7 @@ impl App {
             let mut sent = http.clone();
             sent.auth = auth;
             let busy = tab.in_flight.is_some() || blocked;
-            let (send_clicked, save_clicked) = ui
+            let (send_clicked, save_clicked, copy_clicked) = ui
                 .horizontal(|ui| {
                     editor::request_line(ui, &mut http);
                     let send = ui
@@ -760,18 +905,25 @@ impl App {
                         .add_enabled(dirty, egui::Button::new("Save"))
                         .on_hover_text("Command+S")
                         .clicked();
+                    let copy = ui
+                        .add_enabled(!blocked, egui::Button::new("Copy as cURL"))
+                        .on_hover_text("Scripts do not run. Secret values stay as {{name}}.")
+                        .clicked();
                     if busy {
                         ui.spinner();
                     }
-                    (send, save)
+                    (send, save, copy)
                 })
                 .inner;
+            if let Some(notice) = &tab.notice {
+                ui.weak(notice);
+            }
             if let (true, Some(auth)) = (blocked, &sent.auth) {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
                     format!(
                         "The inherited auth type {} is not supported. Tern does not send this request.",
-                        editor::auth_name(auth)
+                        runner::auth_name(auth)
                     ),
                 );
             }
@@ -804,6 +956,23 @@ impl App {
                 .then(|| engine::interpolate(&sent, &variables).auth)
                 .flatten();
             let inherited_settings = collection.settings(&tab.path, settings.as_ref());
+            let tls = self.preferences.tls();
+            let prepare = |file: &RequestFile| {
+                runner::prepare(
+                    collection,
+                    &tab.path,
+                    file,
+                    environment.as_ref(),
+                    &self.runtime,
+                )
+                .map(|mut prepared| {
+                    prepared.options.tls = tls.clone();
+                    prepared
+                })
+            };
+            let token_options = editor::oauth2_config(token_config.as_ref())
+                .and_then(|_| prepare(&tab.edit).ok())
+                .map(|prepared| prepared.options);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 editor::show(
                     ui,
@@ -813,26 +982,31 @@ impl App {
                     &inherited,
                     &inherited_settings,
                 );
-                if let Some(config) = editor::oauth2_config(token_config.as_ref()) {
-                    token_row(ui, config, &mut tab.token);
+                if let (Some(config), Some(options)) = (
+                    editor::oauth2_config(token_config.as_ref()),
+                    &token_options,
+                ) {
+                    token_row(ui, config, &collection.root, options, &mut tab.token);
                 }
             });
             if settings != tab.edit.settings {
                 tab.edit.settings = settings;
             }
-            if send_clicked || (send_key && !busy) {
+            let send_now = send_clicked || (send_key && !busy);
+            if send_now || copy_clicked {
                 let mut file = tab.edit.clone();
                 file.http = Some(http.clone());
-                tab.response = None;
-                tab.in_flight = runner::prepare(
-                    collection,
-                    &tab.path,
-                    &file,
-                    environment.as_ref(),
-                    &self.runtime,
-                )
-                .ok()
-                .map(|prepared| spawn_send(prepared, collection.root.clone(), ui.ctx().clone()));
+                let prepared = prepare(&file);
+                tab.notice = None;
+                if let (true, Ok(prepared)) = (copy_clicked, &prepared) {
+                    let secrets = environment.as_ref().map(secret_names).unwrap_or_default();
+                    let notice = copy_curl(ui.ctx(), prepared, &collection.root, &secrets);
+                    tab.notice = Some(notice);
+                }
+                if send_now {
+                    tab.response = None;
+                    tab.in_flight = prepared.ok().map(|prepared| spawn_send(prepared, collection.root.clone(), ui.ctx().clone()));
+                }
             }
             if http != original {
                 tab.edit.http = Some(http);
@@ -846,6 +1020,7 @@ impl App {
         }
         self.runner_window(ui.ctx());
         self.env_editor_window(ui.ctx());
+        self.preferences_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
@@ -853,10 +1028,72 @@ impl App {
     }
 }
 
+fn secret_names(environment: &Environment) -> BTreeSet<String> {
+    environment
+        .variables
+        .iter()
+        .filter(|v| v.secret == Some(true))
+        .filter_map(|v| v.name.clone())
+        .collect()
+}
+
+fn copy_curl(
+    ctx: &egui::Context,
+    prepared: &Prepared,
+    root: &Path,
+    secrets: &BTreeSet<String>,
+) -> String {
+    match engine::to_curl(&prepared.http, root, &prepared.options, secrets) {
+        Ok((text, kept)) => {
+            ctx.copy_text(text);
+            if kept.is_empty() {
+                return "Copied.".into();
+            }
+            let names: Vec<String> = kept.iter().map(|n| format!("{{{{{n}}}}}")).collect();
+            format!(
+                "Copied. Replace {} before you run the command.",
+                names.join(", ")
+            )
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
+fn curl_field(ui: &mut egui::Ui, text: &mut String) -> bool {
+    egui::ScrollArea::vertical()
+        .max_height(200.0)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .code_editor()
+                    .hint_text("curl https://example.com"),
+            )
+            .accessible_name("cURL command");
+        });
+    if text.trim().is_empty() {
+        return false;
+    }
+    match collection::from_curl(text) {
+        Ok((_, ignored)) => {
+            if !ignored.is_empty() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("Tern ignores: {}", ignored.join(", ")),
+                );
+            }
+            true
+        }
+        Err(error) => {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            false
+        }
+    }
+}
+
 fn spawn_send(prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> Receiver<Outcome> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(pipeline::execute(&prepared, &base_dir));
+        let _ = sender.send(runner::execute(&prepared, &base_dir));
         ctx.request_repaint();
     });
     receiver
@@ -870,10 +1107,17 @@ fn token_label(state: TokenState) -> &'static str {
     }
 }
 
-fn token_row(ui: &mut egui::Ui, config: &OAuth2, job: &mut TokenJob) {
+fn token_row(
+    ui: &mut egui::Ui,
+    config: &OAuth2,
+    root: &Path,
+    options: &engine::Options,
+    job: &mut TokenJob,
+) {
     if let Some(result) = job.receiver.as_ref().and_then(|r| r.try_recv().ok()) {
         job.error = result.err().map(|e| e.to_string());
         job.receiver = None;
+        job.cancel = None;
     }
     ui.separator();
     ui.horizontal(|ui| {
@@ -883,18 +1127,7 @@ fn token_row(ui: &mut egui::Ui, config: &OAuth2, job: &mut TokenJob) {
             .add_enabled(!busy, egui::Button::new("Get token"))
             .clicked()
         {
-            let (sender, receiver) = mpsc::channel();
-            let config = config.clone();
-            let ctx = ui.ctx().clone();
-            thread::spawn(move || {
-                let _ = sender.send(engine::get_token(
-                    &config,
-                    engine::Options::default().timeout,
-                ));
-                ctx.request_repaint();
-            });
-            job.receiver = Some(receiver);
-            job.error = None;
+            job.start(ui.ctx(), config, root, options);
         }
         if ui
             .add_enabled(!busy, egui::Button::new("Clear token"))
@@ -905,6 +1138,12 @@ fn token_row(ui: &mut egui::Ui, config: &OAuth2, job: &mut TokenJob) {
         }
         if busy {
             ui.spinner();
+        }
+        if job.cancel.is_some() {
+            ui.label("Sign in with the browser.");
+            if ui.button("Cancel").clicked() {
+                job.cancel();
+            }
         }
     });
     if let Some(error) = &job.error {
@@ -945,17 +1184,6 @@ fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &m
         })
         .response
         .accessible_name("Environment");
-}
-
-pub fn unsupported_kind(file: &RequestFile) -> Option<&str> {
-    let kind = file.info.as_ref()?.other.get("type")?.as_str()?;
-    match kind {
-        "http" => None,
-        "graphql" => Some("GraphQL"),
-        "grpc" => Some("gRPC"),
-        "websocket" => Some("WebSocket"),
-        other => Some(other),
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1534,6 +1762,210 @@ mod tests {
         );
     }
 
+    fn type_curl(harness: &mut Harness<'static, (App, Clicked)>, text: &str) {
+        harness.get_by_label("cURL command").focus();
+        harness.run();
+        harness.get_by_label("cURL command").type_text(text);
+        harness.run();
+    }
+
+    #[test]
+    fn import_curl_creates_a_request_in_the_folder() {
+        let (dir, _) = with_request("http://ping");
+        fs::create_dir(dir.path().join("users")).unwrap();
+        let mut harness = harness(opened(dir.path()));
+        harness.get_by_label("users").click_secondary();
+        harness.run();
+        harness
+            .get_all_by_label("Import cURL")
+            .last()
+            .unwrap()
+            .click();
+        harness.run();
+        type_curl(&mut harness, "wget http://x");
+        harness.get_by_label("This is not a cURL command.");
+        harness.state_mut().0.naming.as_mut().unwrap().name = "Add user".into();
+        harness.run();
+        let create = harness.get_by_label("Create");
+        assert!(create.accesskit_node().is_disabled());
+        harness.state_mut().0.naming.as_mut().unwrap().kind = NewKind::Curl {
+            folder: Some(dir.path().join("users")),
+            text: String::new(),
+        };
+        harness.run();
+        type_curl(&mut harness, "curl -k http://x/users -d '{\"a\":1}'");
+        harness.get_by_label("Tern ignores: -k");
+        harness.get_by_label("Create").click();
+        harness.run();
+        let path = dir.path().join("users/add-user.yml");
+        assert_eq!(file_url(&path).as_deref(), Some("http://x/users"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("method: POST"), "{text}");
+        assert!(text.contains("type: json"), "{text}");
+        assert_eq!(harness.state().0.selected(), Some(path.as_path()));
+    }
+
+    #[test]
+    fn preferences_apply_to_requests_and_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let app = shop().with_preferences(path.clone());
+        let mut harness = harness(app);
+        pick(&mut harness, "Environment", "production");
+        let right = harness.get_by_label("Run collection").rect().right();
+        assert!(right <= 800.0, "{right}");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        harness.run();
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.state().0.preferences_editor.is_none());
+        harness.get_by_label("Preferences").click();
+        harness.run();
+        harness.get_by_label("CA certificate").focus();
+        harness.run();
+        harness
+            .get_by_label("CA certificate")
+            .type_text(" /no/ca.pem ");
+        harness.run();
+        harness.get_by_label("Verify TLS certificates").click();
+        harness.run();
+        harness.get_by_label("Save preferences").click();
+        harness.run();
+        harness.get_by_label("The file was not found: /no/ca.pem");
+        assert!(harness.state().0.preferences.verify);
+        let editor = harness.state_mut().0.preferences_editor.as_mut().unwrap();
+        editor.edit.ca_certificate.clear();
+        harness.get_by_label("Save preferences").click();
+        harness.run();
+        harness.get_by_label("TLS certificate checks are off. Change this in the preferences.");
+        let app = App::default().with_preferences(path.clone());
+        assert!(app.preferences.tls().insecure);
+        fs::write(&path, "{").unwrap();
+        let app = App::default().with_preferences(path);
+        assert!(app.preferences.verify);
+        assert!(app.error.unwrap().starts_with("Could not read"));
+    }
+
+    #[test]
+    fn a_missing_ca_certificate_stops_sends_runs_and_tokens() {
+        let (_dir, mut app) = with_file(
+            "info:\n  name: r\nhttp:\n  url: http://127.0.0.1:1\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: http://127.0.0.1:1/token\n    credentials:\n      clientId: no-ca\n",
+        );
+        app.preferences.ca_certificate = "/no/ca.pem".into();
+        app.tabs[0].editor_tab = editor::Tab::Auth;
+        let mut harness = harness(app);
+        let message = "The file was not found: /no/ca.pem";
+        harness.get_by_label("Get token").click();
+        harness.step();
+        wait_for_token(&mut harness);
+        harness.get_by_label(message);
+        harness.state_mut().0.tabs[0].token.error = None;
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label(message);
+        harness.state_mut().0.tabs[0].response = None;
+        harness.get_by_label("Run collection").click();
+        harness.step();
+        wait_for_run(&mut harness);
+        harness.get_by_label(message);
+    }
+
+    #[test]
+    fn request_buttons_fit_in_the_window() {
+        let harness = harness(shop());
+        for label in ["Send", "Save", "Copy as cURL"] {
+            let right = harness.get_by_label(label).rect().right();
+            assert!(right <= 800.0, "{label}: {right}");
+        }
+    }
+
+    #[test]
+    fn import_curl_from_the_new_request_dialog() {
+        let (dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        harness.get_by_label("New request").click();
+        harness.run();
+        harness.get_by_label("Import cURL").click();
+        harness.run();
+        type_curl(&mut harness, "curl http://x");
+        harness.state_mut().0.naming.as_mut().unwrap().name = "X".into();
+        harness.run();
+        harness.get_by_label("Create").click();
+        harness.run();
+        assert_eq!(
+            file_url(&dir.path().join("x.yml")).as_deref(),
+            Some("http://x")
+        );
+    }
+
+    fn copied(harness: &Harness<'static, (App, Clicked)>) -> Option<String> {
+        harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+    }
+
+    fn copy_curl(harness: &mut Harness<'static, (App, Clicked)>) -> Option<String> {
+        harness.get_by_label("Copy as cURL").click();
+        for _ in 0..5 {
+            harness.step();
+            if let Some(text) = copied(harness) {
+                harness.run();
+                return Some(text);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn copy_as_curl_keeps_secrets_out() {
+        let store = MemoryStore::default();
+        let (dir, _) = with_secret(store.clone());
+        store
+            .set(&secret_key(dir.path(), "local", "token"), "s3cret")
+            .unwrap();
+        fs::write(
+            dir.path().join("r.yml"),
+            "info:\n  name: r\nhttp:\n  url: \"{{host}}/?t={{token}}\"\n",
+        )
+        .unwrap();
+        let mut app = App::with_store(Box::new(store));
+        app.open(dir.path());
+        app.select(dir.path().join("r.yml"));
+        app.environment = Some("local".into());
+        let mut harness = harness(app);
+        let text = copy_curl(&mut harness).unwrap();
+        assert!(text.contains("'http://h/?t={{token}}'"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+        harness.get_by_label("Copied. Replace {{token}} before you run the command.");
+    }
+
+    #[test]
+    fn copy_as_curl_shows_errors_and_plain_copies() {
+        let (_dir, app) = with_request("http://ping");
+        let mut harness = harness(app);
+        assert!(
+            copy_curl(&mut harness)
+                .unwrap()
+                .starts_with("curl http://ping/")
+        );
+        harness.get_by_label("Copied.");
+        harness.state_mut().0.tabs[0]
+            .edit
+            .http
+            .as_mut()
+            .unwrap()
+            .url = Some(String::new());
+        harness.run();
+        assert_eq!(copy_curl(&mut harness), None);
+        harness.get_by_label("The URL is empty.");
+    }
+
     #[test]
     fn create_error_is_shown() {
         let (dir, mut app) = with_request("http://ping");
@@ -1901,6 +2333,92 @@ mod tests {
         harness.get_by_label("Clear token").click();
         harness.run();
         harness.get_by_label("Token: none");
+    }
+
+    fn browser_flow(base: &str) -> (tempfile::TempDir, u16, Harness<'static, (App, Clicked)>) {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (dir, mut app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: {base}/me\n  auth:\n    type: oauth2\n    flow: authorization_code\n    authorizationUrl: http://auth.test/authorize\n    accessTokenUrl: {base}/token\n    callbackUrl: http://127.0.0.1:{port}/callback\n    state: fixed\n    credentials:\n      clientId: window-{port}\n"
+        ));
+        app.tabs[0].editor_tab = editor::Tab::Auth;
+        (dir, port, harness(app))
+    }
+
+    fn opened_url(harness: &mut Harness<'static, (App, Clicked)>) -> String {
+        for _ in 0..5 {
+            harness.step();
+            let commands = &harness.output().platform_output.commands;
+            if let Some(egui::OutputCommand::OpenUrl(open)) = commands.first() {
+                return open.url.clone();
+            }
+        }
+        panic!("no address was opened");
+    }
+
+    #[test]
+    fn get_token_opens_the_browser() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/token");
+            then.status(200).body("{\"access_token\":\"t\"}");
+        });
+        let (_dir, port, mut harness) = browser_flow(&server.base_url());
+        harness.get_by_label("Get token").click();
+        let url = opened_url(&mut harness);
+        assert!(url.starts_with("http://auth.test/authorize?response_type=code"));
+        harness.step();
+        harness.get_by_label("Sign in with the browser.");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        std::io::Write::write_all(
+            &mut stream,
+            b"GET /callback?state=fixed&code=c HTTP/1.1\r\n\r\n",
+        )
+        .unwrap();
+        wait_for_token(&mut harness);
+        harness.get_by_label("Token: valid");
+        assert!(harness.query_by_label("Cancel").is_none());
+    }
+
+    #[test]
+    fn the_browser_sign_in_can_be_cancelled() {
+        let (_dir, port, mut harness) = browser_flow("http://127.0.0.1:1");
+        harness.get_by_label("Get token").click();
+        opened_url(&mut harness);
+        harness.step();
+        harness.get_by_label("Cancel").click();
+        harness.step();
+        wait_for_token(&mut harness);
+        harness.get_by_label("OAuth 2: You stopped the sign-in.");
+        harness.get_by_label("Get token").click();
+        opened_url(&mut harness);
+        harness.state_mut().0.tabs.clear();
+        for _ in 0..200 {
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the port is still in use");
+    }
+
+    #[test]
+    fn a_wrong_callback_url_opens_no_browser() {
+        let (_dir, _, mut harness) = browser_flow("http://127.0.0.1:1");
+        let app = &mut harness.state_mut().0;
+        let auth = &mut app.tabs[0].edit.http.as_mut().unwrap().auth;
+        let Some(AuthField::Known(collection::Auth::Oauth2(config))) = auth else {
+            panic!("not oauth2");
+        };
+        config.callback_url = None;
+        harness.run();
+        harness.get_by_label("Get token").click();
+        harness.run();
+        harness.get_by_label_contains("Tern needs a local callback URL");
+        assert!(harness.state().0.tabs[0].token.receiver.is_none());
     }
 
     #[test]
