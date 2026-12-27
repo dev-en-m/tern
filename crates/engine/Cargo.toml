@@ -4,6 +4,8 @@ version = "1.2.1"
 edition = "2024"
 
 [dependencies]
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.23.1"
 collection = { version = "1.2.1", path = "../collection" }
 cookie = "0.18.4"
 fastrand = "2.5.0"

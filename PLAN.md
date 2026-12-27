@@ -1097,7 +1097,7 @@ Environments can also have `clientCertificates`. Version 1.3 keeps that key and 
 | 2 | `feature/cli` | The `runner` and `cli` crates. | Done |
 | 3 | `feature/curl` | cURL import and copy. | Done |
 | 4 | `feature/network` | Proxy and certificates. | Done |
-| 5 | `feature/oauth2-code` | Authorization code with PKCE. | Open |
+| 5 | `feature/oauth2-code` | Authorization code with PKCE. | Done |
 | 6 | `release/1.3.0` | README with new images, demo, version 1.3.0, tag `v1.3.0`. | Open |
 
 Finish, test and merge each target before the next one starts.
@@ -1215,6 +1215,8 @@ Design:
 - `https://oauth.usebruno.com/callback` sends the user to the Bruno application, so Tern cannot use it. Tern shows a message that says which address to use.
 - PKCE is on with `S256`, unless the file says something else. `state` comes from the file, or is random. Tern rejects a callback with the wrong `state`.
 - `state` and the PKCE verifier come from the random generator of the operating system, not from `fastrand`.
+- Tern opens only an `http` or `https` authorization URL, because a collection can contain any text.
+- A client with no secret sends its `client_id` in the body (RFC 6749, section 4.1.3). The token request of this flow has no `scope`.
 - Only "Get token" opens a browser. A send, the runner and `tern run` use the token in memory or its refresh token. With no token, they give an error.
 
 Tests:

@@ -19,7 +19,7 @@ pub enum TokenState {
     Expired,
 }
 
-struct Token {
+pub(crate) struct Token {
     access: String,
     refresh: Option<String>,
     expires: Option<Instant>,
@@ -40,7 +40,7 @@ fn expired(token: &Token) -> bool {
     token.expires.is_some_and(|at| at <= Instant::now())
 }
 
-fn error(message: impl Into<String>) -> EngineError {
+pub(crate) fn error(message: impl Into<String>) -> EngineError {
     EngineError::OAuth2(message.into())
 }
 
@@ -60,7 +60,7 @@ pub fn get_token(config: &OAuth2, base_dir: &Path, options: &Options) -> Result<
     fetch_new(config, base_dir, options).map(drop)
 }
 
-fn store(config: &OAuth2, token: Token) -> String {
+pub(crate) fn store(config: &OAuth2, token: Token) -> String {
     let access = token.access.clone();
     TOKENS.lock().unwrap().insert(key(config), token);
     access
@@ -68,6 +68,11 @@ fn store(config: &OAuth2, token: Token) -> String {
 
 fn fetch_new(config: &OAuth2, base_dir: &Path, options: &Options) -> Result<String, EngineError> {
     let form = match config.flow {
+        OAuth2Flow::AuthorizationCode => {
+            return Err(error(
+                "There is no token, and this flow needs a browser. Select Get token in the Auth tab.",
+            ));
+        }
         OAuth2Flow::ClientCredentials => vec![("grant_type", "client_credentials".into())],
         OAuth2Flow::ResourceOwnerPasswordCredentials => {
             let owner = config.resource_owner.clone().unwrap_or_default();
@@ -123,7 +128,7 @@ fn access_token(
     fetch_new(config, base_dir, options)
 }
 
-fn request(
+pub(crate) fn request(
     config: &OAuth2,
     mut form: Vec<(&str, String)>,
     url: Option<&str>,
@@ -133,7 +138,12 @@ fn request(
     let url = url
         .filter(|u| !u.is_empty())
         .ok_or_else(|| error("The access token URL is empty."))?;
-    if let Some(scope) = config.scope.clone().filter(|s| !s.is_empty()) {
+    let in_browser = config.flow == OAuth2Flow::AuthorizationCode;
+    if let Some(scope) = config
+        .scope
+        .clone()
+        .filter(|s| !s.is_empty() && !in_browser)
+    {
         form.push(("scope", scope));
     }
     let credentials = config.credentials.clone().unwrap_or_default();
@@ -143,7 +153,10 @@ fn request(
         .build()
         .and_then(|client| {
             let request = client.post(url);
-            let request = if credentials.placement == Some(CredentialPlacement::Body) {
+            let request = if in_browser && secret.is_empty() {
+                form.push(("client_id", id));
+                request
+            } else if credentials.placement == Some(CredentialPlacement::Body) {
                 form.push(("client_id", id));
                 form.push(("client_secret", secret));
                 request
