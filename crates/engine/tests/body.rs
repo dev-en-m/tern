@@ -97,6 +97,55 @@ fn invalid_json_is_not_sent() {
 }
 
 #[test]
+fn json_comments_are_removed() {
+    for (text, expected) in [
+        ("{\"a\": 1}", "{\"a\": 1}"),
+        ("{\n  \"a\": 1 // one\r\n}", "{\n  \"a\": 1 \n}"),
+        ("[1, /* two\n */ 2]", "[1,  \n 2]"),
+        ("[1] // end", "[1] "),
+        (
+            "{\"u\": \"https://a/*b*/\"} // c",
+            "{\"u\": \"https://a/*b*/\"} ",
+        ),
+        (r#"["a\"//b", "c\\"] // "d""#, r#"["a\"//b", "c\\"] "#),
+        ("[\"é\", /* ü */ 1]", "[\"é\",   1]"),
+        ("[1 / 2]", "[1 / 2]"),
+        ("[1] /* open", "[1] /* open"),
+        ("[\"open // a", "[\"open // a"),
+    ] {
+        assert_eq!(engine::strip_json_comments(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn json_with_comments_is_sent_without_them() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "application/json")
+            .body("{\n  \"a\": 1\n\n}");
+        then.status(200);
+    });
+    send_in(
+        here(),
+        &server,
+        "  type: json\n  data: |-\n    {\n      \"a\": 1\n    //   \"b\": 2\n    }\n",
+    )
+    .unwrap();
+    mock.assert();
+}
+
+#[test]
+fn json_with_only_a_comment_sends_no_body() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header_missing("content-type").body("");
+        then.status(200);
+    });
+    send_in(here(), &server, "  type: json\n  data: '// none'\n").unwrap();
+    mock.assert();
+}
+
+#[test]
 fn empty_json_body_sends_no_body() {
     let server = MockServer::start();
     let mock = server.mock(|when, then| {
