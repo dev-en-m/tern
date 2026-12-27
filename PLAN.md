@@ -1098,7 +1098,7 @@ Environments can also have `clientCertificates`. Version 1.3 keeps that key and 
 | 3 | `feature/curl` | cURL import and copy. | Done |
 | 4 | `feature/network` | Proxy and certificates. | Done |
 | 5 | `feature/oauth2-code` | Authorization code with PKCE. | Done |
-| 6 | `release/1.3.0` | README with new images, demo, version 1.3.0, tag `v1.3.0`. | In review |
+| 6 | `release/1.3.0` | README with new images, demo, version 1.3.0, tag `v1.3.0`. | Done |
 
 Finish, test and merge each target before the next one starts.
 
@@ -1236,7 +1236,7 @@ Tests:
 - [x] The demo has a test script. All demo requests pass in `tern run` and in the Bruno CLI after a Tern save.
 - [x] The same assertions and tests give the same results in Tern and in the Bruno CLI.
 - [x] The README sections and images are correct for version 1.3.
-- [ ] `release/1.3.0` is merged into `main` (by the owner) and `develop`. Tag `v1.3.0` is on `main`.
+- [x] `release/1.3.0` is merged into `main` (by the owner) and `develop`. Tag `v1.3.0` is on `main`.
 
 ### 13.10 Decisions
 
