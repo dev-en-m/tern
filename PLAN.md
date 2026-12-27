@@ -1273,7 +1273,7 @@ Answers for target 1 (Bruno CLI 4.4.0, 81 assertions and 4 tests in both program
 
 ## 14. Version 1.4: environment manager
 
-Status: built. The release step is open.
+Status: done.
 
 ### 14.1 Goal
 
@@ -1302,4 +1302,4 @@ Global environments, environment `extends`, colors, and import or export of envi
 - [x] A rename and a copy keep unknown fields and secret values. No secret value goes into a file.
 - [x] The window fits in 800 points.
 - [x] The README describes the manager.
-- [ ] `release/1.4.0` is merged into `main` (by the owner) and `develop`. Tag `v1.4.0` is on `main`.
+- [x] `release/1.4.0` is merged into `main` (by the owner) and `develop`. Tag `v1.4.0` is on `main`.
