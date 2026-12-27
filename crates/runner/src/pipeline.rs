@@ -31,9 +31,8 @@ impl Outcome {
 
 fn text_body(http: &HttpDetails) -> Option<String> {
     match &http.body {
-        Some(BodyField::Known(Body::Json { data } | Body::Text { data } | Body::Xml { data })) => {
-            Some(data.clone())
-        }
+        Some(BodyField::Known(Body::Json { data })) => Some(engine::strip_json_comments(data)),
+        Some(BodyField::Known(Body::Text { data } | Body::Xml { data })) => Some(data.clone()),
         _ => None,
     }
 }
@@ -480,6 +479,21 @@ mod tests {
         let outcome = run(&dir, &Variables::new());
         assert!(outcome.result.is_err());
         assert!(outcome.console.is_empty());
+    }
+
+    #[test]
+    fn scripts_see_json_without_comments() {
+        let mut http = HttpDetails {
+            body: Some(BodyField::Known(Body::Json {
+                data: "[1] // one".into(),
+            })),
+            ..Default::default()
+        };
+        let before = text_body(&http);
+        assert_eq!(before.as_deref(), Some("[1] "));
+        let original = http.clone();
+        apply_body(&mut http, before.clone(), before);
+        assert_eq!(http, original);
     }
 
     #[test]

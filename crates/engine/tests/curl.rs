@@ -275,3 +275,14 @@ fn settings_and_errors() {
     let json = serde_json::to_value(back.body).unwrap();
     assert_eq!(json["data"][1]["value"], serde_json::json!(["/b"]));
 }
+
+#[test]
+fn json_comments_are_not_copied() {
+    let (command, _) = copy(
+        "method: POST\nurl: https://a.example/\nbody:\n  type: json\n  data: '[1] // one'\n",
+        &[],
+        &[],
+    );
+    assert!(command.contains("[1]"), "{command}");
+    assert!(!command.contains("one"), "{command}");
+}
