@@ -206,7 +206,7 @@ fn combo_reserve(ui: &Ui) -> f32 {
 ///
 /// A grid cell caps `TextEdit::desired_width` at the width of the previous frame,
 /// so the field would stay narrow. A sized layout has no such cap.
-fn add_field(ui: &mut Ui, width: f32, edit: TextEdit) -> egui::Response {
+pub fn add_field(ui: &mut Ui, width: f32, edit: TextEdit) -> egui::Response {
     ui.add_sized([width, ui.spacing().interact_size.y], edit)
 }
 

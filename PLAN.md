@@ -1270,3 +1270,35 @@ Answers for target 1 (Bruno CLI 4.4.0, 81 assertions and 4 tests in both program
 - `in` and `notIn` take `a, b` or `[a, b]`. `between` takes `min, max`. `length` takes a number. `matches` takes a pattern, with or without `/` at both ends.
 - `isTruthy` and `isFalsy` accept only `true` and `false`.
 - Chai loads in QuickJS. A script that uses it takes about 5 ms more (release build).
+
+## 14. Version 1.4: environment manager
+
+Status: built. Not in a release yet.
+
+### 14.1 Goal
+
+Create, rename, copy and delete environments in Tern. In version 1.3, a user must add the first environment file by hand or in Bruno.
+
+### 14.2 Design
+
+- `collection`: `create_environment`, `copy_environment`, `rename_environment` and `delete_environment`. Each function takes the collection folder and the path of the environment file.
+- The file name is the environment name plus `.yml`, because the Bruno CLI finds an environment by its file name.
+- A name is not valid when it is empty, starts or ends with a dot, or contains a control character or one of `/ \ : * ? " < > |`. Two environments cannot have the same name. Uppercase and lowercase letters are equal in this check, because the macOS file system does not see a difference.
+- Secret values follow the environment. A copy gets a copy of each value. A rename writes the values under the new name first, changes the file, and then deletes the old values. A delete removes the values and the file.
+- `app`: an "Environments" button in the toolbar. It shows when a collection is open, also when no environment is selected. It replaces "Edit environment". The environment list has a fixed width, so that a long name does not push the other buttons out of the window.
+- `app`: one window. The left side has the list and the buttons "New environment", "Rename", "Copy" and "Delete". The right side is the variable editor.
+- Delete asks for confirmation.
+- While the variables have changes that are not saved, the left side is disabled. "Discard changes" goes back to the saved variables.
+- A new environment becomes the selected environment when none is selected. A rename keeps the selection. A delete of the selected environment gives "No environment".
+
+### 14.3 Out of scope
+
+Global environments, environment `extends`, colors, and import or export of environments.
+
+### 14.4 Definition of done
+
+- [x] All checks pass, and the new code has 100% coverage.
+- [x] The Bruno CLI runs a request with an environment that Tern created, and with one that Tern renamed.
+- [x] A rename and a copy keep unknown fields and secret values. No secret value goes into a file.
+- [x] The window fits in 800 points.
+- [x] The README describes the manager.

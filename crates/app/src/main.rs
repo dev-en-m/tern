@@ -1,6 +1,7 @@
 mod app;
 mod editor;
 mod env_editor;
+mod env_manager;
 mod preferences;
 mod response;
 mod run_window;

@@ -278,6 +278,124 @@ pub fn save_environment(
     save_file(&environment.path, &file)
 }
 
+fn environment_path(root: &Path, name: &str, current: Option<&Path>) -> Result<PathBuf, SaveError> {
+    let invalid = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
+    if name.is_empty() || name.starts_with('.') || name.ends_with('.') || name.contains(invalid) {
+        return Err(SaveError::Name(
+            r#"The name is not valid. Do not use / \ : * ? " < > | or a dot at the start or the end."#
+                .into(),
+        ));
+    }
+    let dir = root.join("environments");
+    let path = dir.join(format!("{name}.yml"));
+    let name_used = load_environments(&dir, &mut Vec::new())
+        .iter()
+        .any(|e| Some(e.path.as_path()) != current && e.name.to_lowercase() == name.to_lowercase());
+    let same_file =
+        current.is_some_and(|c| fs::canonicalize(c).ok() == fs::canonicalize(&path).ok());
+    if name_used || (path.exists() && !same_file) {
+        return Err(SaveError::Name(format!(
+            "An environment with the name {name} exists."
+        )));
+    }
+    Ok(path)
+}
+
+fn secret_names(environment: &Environment) -> Vec<String> {
+    environment
+        .variables
+        .iter()
+        .filter(|v| v.is_secret())
+        .filter_map(|v| v.name.clone())
+        .collect()
+}
+
+fn copy_secrets(
+    root: &Path,
+    environment: &Environment,
+    name: &str,
+    store: &dyn SecretStore,
+) -> Result<(), SaveError> {
+    for variable in secret_names(environment) {
+        if let Some(value) = store.get(&secret_key(root, &environment.name, &variable)) {
+            store
+                .set(&secret_key(root, name, &variable), &value)
+                .map_err(SaveError::Secret)?;
+        }
+    }
+    Ok(())
+}
+
+fn delete_secrets(
+    root: &Path,
+    environment: &Environment,
+    store: &dyn SecretStore,
+) -> Result<(), SaveError> {
+    for variable in secret_names(environment) {
+        store
+            .delete(&secret_key(root, &environment.name, &variable))
+            .map_err(SaveError::Secret)?;
+    }
+    Ok(())
+}
+
+pub fn create_environment(root: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let name = name.trim();
+    let path = environment_path(root, name, None)?;
+    let dir = root.join("environments");
+    fs::create_dir_all(&dir).map_err(io_error(&dir))?;
+    write_new(&path, &serde_json::json!({ "name": name, "variables": [] }))?;
+    Ok(path)
+}
+
+pub fn copy_environment(
+    root: &Path,
+    source: &Path,
+    name: &str,
+    store: &dyn SecretStore,
+) -> Result<PathBuf, SaveError> {
+    let name = name.trim();
+    let mut environment: Environment = load_yaml(source)?;
+    let path = environment_path(root, name, None)?;
+    copy_secrets(root, &environment, name, store)?;
+    environment.name = name.into();
+    save_file(&path, &environment)?;
+    Ok(path)
+}
+
+pub fn rename_environment(
+    root: &Path,
+    source: &Path,
+    name: &str,
+    store: &dyn SecretStore,
+) -> Result<PathBuf, SaveError> {
+    let name = name.trim();
+    let old: Environment = load_yaml(source)?;
+    if old.name == name {
+        return Ok(source.to_path_buf());
+    }
+    let path = environment_path(root, name, Some(source))?;
+    copy_secrets(root, &old, name, store)?;
+    let renamed = Environment {
+        name: name.into(),
+        ..old.clone()
+    };
+    save_file(source, &renamed)?;
+    fs::rename(source, &path).map_err(io_error(source))?;
+    delete_secrets(root, &old, store)?;
+    Ok(path)
+}
+
+pub fn delete_environment(
+    root: &Path,
+    path: &Path,
+    store: &dyn SecretStore,
+) -> Result<(), SaveError> {
+    let environment: Environment = load_yaml(path)?;
+    delete_secrets(root, &environment, store)?;
+    delete_item(path)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -801,6 +919,8 @@ pub enum SaveError {
     Load(#[from] LoadError),
     #[error("cannot save a secret value: {0}")]
     Secret(String),
+    #[error("{0}")]
+    Name(String),
 }
 
 pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
