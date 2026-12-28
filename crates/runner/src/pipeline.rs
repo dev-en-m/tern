@@ -32,7 +32,9 @@ impl Outcome {
 fn text_body(http: &HttpDetails) -> Option<String> {
     match &http.body {
         Some(BodyField::Known(Body::Json { data })) => Some(engine::strip_json_comments(data)),
-        Some(BodyField::Known(Body::Text { data } | Body::Xml { data })) => Some(data.clone()),
+        Some(BodyField::Known(
+            Body::Text { data } | Body::Xml { data } | Body::Sparql { data },
+        )) => Some(data.clone()),
         _ => None,
     }
 }
@@ -42,9 +44,9 @@ fn apply_body(http: &mut HttpDetails, before: Option<String>, after: Option<Stri
         return;
     };
     match &mut http.body {
-        Some(BodyField::Known(Body::Json { data } | Body::Text { data } | Body::Xml { data })) => {
-            *data = text
-        }
+        Some(BodyField::Known(
+            Body::Json { data } | Body::Text { data } | Body::Xml { data } | Body::Sparql { data },
+        )) => *data = text,
         body => {
             *body = Some(BodyField::Known(
                 if serde_json::from_str::<serde_json::Value>(&text).is_ok() {

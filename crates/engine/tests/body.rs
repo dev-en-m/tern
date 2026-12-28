@@ -256,6 +256,65 @@ fn unsupported_body_sends_no_body() {
         when.header_missing("content-type").body("");
         then.status(200);
     });
-    send_in(here(), &server, "  type: sparql\n  data: SELECT\n").unwrap();
+    send_in(here(), &server, "  type: new\n  data: SELECT\n").unwrap();
     mock.assert();
+}
+
+#[test]
+fn sparql_body() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "application/sparql-query")
+            .body("SELECT \"x\"");
+        then.status(200);
+    });
+    send_in(here(), &server, "  type: sparql\n  data: SELECT \"x\"\n").unwrap();
+    mock.assert();
+}
+
+#[test]
+fn file_body() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.bin"), [0, 159, 146, 150]).unwrap();
+    let own = "headers:\n  - {name: Content-Type, value: a/b}\n";
+    let file = |kind: &str, selected: bool| {
+        format!(
+            "  type: file\n  data:\n    - {{filePath: no.bin, contentType: x/y, selected: false}}\n    - {{filePath: a.bin, contentType: '{kind}', selected: {selected}}}\n"
+        )
+    };
+    for (headers, body, content_type, size) in [
+        ("", file("image/png", true), "image/png", "4"),
+        (own, file("image/png", true), "image/png", "4"),
+        (own, file("", true), "a/b", "4"),
+        ("", file("", true), "application/octet-stream", "4"),
+        (
+            "",
+            file("image/png", false),
+            "application/octet-stream",
+            "0",
+        ),
+        ("", "  type: file\n".into(), "application/octet-stream", "0"),
+    ] {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header("content-type", content_type)
+                .header_count("content-type", ".*", 1)
+                .header("content-length", size);
+            then.status(200);
+        });
+        send_with_headers(dir.path(), &server, headers, &body).unwrap();
+        mock.assert();
+    }
+}
+
+#[test]
+fn missing_body_file_is_an_error() {
+    let server = MockServer::start();
+    let error = send_in(
+        here(),
+        &server,
+        "  type: file\n  data:\n    - {filePath: missing.bin, contentType: a/b, selected: true}\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "The file was not found: ./missing.bin");
 }

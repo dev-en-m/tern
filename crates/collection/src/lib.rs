@@ -544,17 +544,74 @@ pub struct KeyValue {
 #[serde(untagged)]
 pub enum BodyField {
     Known(Body),
+    Variants(Vec<BodyVariant>),
     Unsupported(Value),
+}
+
+impl BodyField {
+    pub fn selected(self) -> Option<BodyField> {
+        let BodyField::Variants(mut variants) = self else {
+            return Some(self);
+        };
+        let index = selected_variant(&variants);
+        (index < variants.len()).then(|| BodyField::Known(variants.swap_remove(index).body))
+    }
+}
+
+pub fn selected_variant(variants: &[BodyVariant]) -> usize {
+    variants
+        .iter()
+        .position(|v| v.selected == Some(true))
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BodyVariant {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    pub body: Body,
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Body {
-    Json { data: String },
-    Text { data: String },
-    Xml { data: String },
-    FormUrlencoded { data: Vec<KeyValue> },
-    MultipartForm { data: Vec<MultipartEntry> },
+    Json {
+        data: String,
+    },
+    Text {
+        data: String,
+    },
+    Xml {
+        data: String,
+    },
+    Sparql {
+        data: String,
+    },
+    FormUrlencoded {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        data: Vec<KeyValue>,
+    },
+    MultipartForm {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        data: Vec<MultipartEntry>,
+    },
+    File {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        data: Vec<FileEntry>,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FileEntry {
+    pub file_path: String,
+    pub content_type: String,
+    pub selected: bool,
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

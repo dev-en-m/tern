@@ -10,6 +10,7 @@ use reqwest::Url;
 use crate::{EngineError, Options, build_url, enabled, interpolate, missing_variables, oauth2};
 
 const TOKEN: &str = "access_token";
+const RAW: &str = "--data-raw";
 
 fn quote(text: &str) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "-._~/:=@%+,".contains(c);
@@ -92,6 +93,7 @@ pub fn to_curl(
     let mut http = interpolate(http, &variables);
     oauth2::place_token(&mut http, &token);
     crate::drop_replaced_header(&mut http);
+    crate::place_file_type(&mut http);
     let url = build_url(&http, options.encode_url)?.to_string();
 
     let mut args: Vec<(&str, String)> = Vec::new();
@@ -137,30 +139,40 @@ pub fn to_curl(
         .iter()
         .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
     let before_body = args.len();
-    let mut raw = |data: &str, kind: &str| {
+    let mut raw = |flag: &'static str, data: &str, kind: &str| {
         if !has_content_type {
             args.push(("--header", format!("Content-Type: {kind}")));
         }
-        args.push(("--data-raw", data.to_string()));
+        args.push((flag, data.to_string()));
     };
     match &http.body {
         Some(BodyField::Known(Body::Json { data })) => {
             let data = crate::strip_json_comments(data);
             if !data.trim().is_empty() {
-                raw(&data, "application/json");
+                raw(RAW, &data, "application/json");
             }
         }
-        Some(BodyField::Known(Body::Text { data })) => raw(data, "text/plain"),
-        Some(BodyField::Known(Body::Xml { data })) => raw(data, "application/xml"),
-        Some(BodyField::Known(Body::FormUrlencoded { data })) => {
-            args.push(("--data-raw", form(data)))
-        }
+        Some(BodyField::Known(Body::Text { data })) => raw(RAW, data, "text/plain"),
+        Some(BodyField::Known(Body::Xml { data })) => raw(RAW, data, "application/xml"),
+        Some(BodyField::Known(Body::Sparql { data })) => raw(RAW, data, crate::SPARQL_TYPE),
+        Some(BodyField::Known(Body::File { data })) => match crate::selected_file(data) {
+            Some(file) => {
+                let path = base_dir.join(&file.file_path);
+                raw(
+                    "--data-binary",
+                    &format!("@{}", path.display()),
+                    crate::FILE_TYPE,
+                );
+            }
+            None => raw(RAW, "", crate::FILE_TYPE),
+        },
+        Some(BodyField::Known(Body::FormUrlencoded { data })) => args.push((RAW, form(data))),
         Some(BodyField::Known(Body::MultipartForm { data })) => {
             for entry in data.iter().filter(|e| enabled(e.disabled)) {
                 args.extend(parts(entry, base_dir));
             }
         }
-        Some(BodyField::Unsupported(_)) | None => {}
+        Some(BodyField::Variants(_) | BodyField::Unsupported(_)) | None => {}
     }
     let has_body = args.len() > before_body;
     let method = http.method.as_deref().unwrap_or("GET").to_uppercase();

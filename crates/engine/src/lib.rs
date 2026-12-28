@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use collection::{
-    Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind, MultipartValue,
-    ParamKind, Placement, Settings,
+    Auth, AuthField, Body, BodyField, FileEntry, HttpDetails, KeyValue, MultipartEntry,
+    MultipartKind, MultipartValue, ParamKind, Placement, Settings,
 };
 use reqwest::Url;
 use reqwest::blocking::RequestBuilder;
@@ -31,6 +31,8 @@ pub use oauth2::{TokenState, clear_token, get_token, token_state};
 pub type Variables = BTreeMap<String, String>;
 
 const NESTING: usize = 5;
+const SPARQL_TYPE: &str = "application/sparql-query";
+const FILE_TYPE: &str = "application/octet-stream";
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -284,7 +286,7 @@ pub enum EngineError {
 
 enum Payload {
     Empty,
-    Raw(String, &'static str),
+    Raw(reqwest::blocking::Body, &'static str),
     Form(Vec<(String, String)>),
     Multipart(Form),
 }
@@ -327,6 +329,27 @@ fn string_end(text: &str) -> usize {
         .map_or(text.len(), |end| end + 2)
 }
 
+fn selected_file(files: &[FileEntry]) -> Option<&FileEntry> {
+    files.iter().find(|file| file.selected)
+}
+
+fn place_file_type(http: &mut HttpDetails) {
+    let Some(BodyField::Known(Body::File { data })) = &http.body else {
+        return;
+    };
+    let kind = selected_file(data).map(|file| file.content_type.clone());
+    if let Some(value) = kind.filter(|kind| !kind.is_empty()) {
+        http.headers
+            .retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
+        http.headers.push(KeyValue {
+            name: "Content-Type".into(),
+            value,
+            disabled: None,
+            other: Default::default(),
+        });
+    }
+}
+
 fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> {
     let Some(BodyField::Known(body)) = &http.body else {
         return Ok(Payload::Empty);
@@ -339,10 +362,21 @@ fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> 
             }
             serde_json::from_str::<serde_json::Value>(&data)
                 .map_err(|e| EngineError::InvalidJson(e.to_string()))?;
-            Payload::Raw(data, "application/json")
+            Payload::Raw(data.into(), "application/json")
         }
-        Body::Text { data } => Payload::Raw(data.clone(), "text/plain"),
-        Body::Xml { data } => Payload::Raw(data.clone(), "application/xml"),
+        Body::Text { data } => Payload::Raw(data.clone().into(), "text/plain"),
+        Body::Xml { data } => Payload::Raw(data.clone().into(), "application/xml"),
+        Body::Sparql { data } => Payload::Raw(data.clone().into(), SPARQL_TYPE),
+        Body::File { data } => {
+            let content = match selected_file(data) {
+                Some(file) => {
+                    let path = base_dir.join(&file.file_path);
+                    std::fs::read(&path).map_err(|_| EngineError::FileNotFound(path))?
+                }
+                None => Vec::new(),
+            };
+            Payload::Raw(content.into(), FILE_TYPE)
+        }
         Body::FormUrlencoded { data } => Payload::Form(
             data.iter()
                 .filter(|e| enabled(e.disabled))
@@ -478,6 +512,7 @@ pub fn send(
     let mut http = interpolate(http, &options.variables);
     oauth2::authorize(&mut http, base_dir, options)?;
     drop_replaced_header(&mut http);
+    place_file_type(&mut http);
     let url = build_url(&http, options.encode_url)?;
     if let Some(cookies) = &options.cookies {
         for header in &mut http.headers {

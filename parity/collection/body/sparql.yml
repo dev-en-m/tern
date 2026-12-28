@@ -1,0 +1,11 @@
+info:
+  name: sparql
+  type: http
+  seq: 15
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/sparql"
+  body:
+    type: sparql
+    data: "SELECT ?s WHERE { ?s ?p {{userId}} }"
