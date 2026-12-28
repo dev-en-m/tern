@@ -116,3 +116,22 @@ fn text_is_interpolated() {
     let variables = Variables::from([("id".to_string(), "7".to_string())]);
     assert_eq!(interpolate_text("a{{id}}", &variables), "a7");
 }
+
+#[test]
+fn prompts_are_named_once() {
+    let http: collection::HttpDetails = serde_saphyr::from_str(
+        "url: \"http://x/{{?User}}/{{id}}/{{none}}\"\nheaders:\n  - {name: a, value: \"{{?User}} {{?Pass word}} {{?}}\"}\n  - {name: b, value: \"{{?Off}}\", disabled: true}\n",
+    )
+    .unwrap();
+    let mut variables = engine::Variables::from([
+        ("id".to_string(), "{{?Id}}".to_string()),
+        ("unused".to_string(), "{{?Unused}}".to_string()),
+    ]);
+    assert_eq!(
+        engine::prompts(&http, &variables),
+        ["Id", "Pass word", "User"]
+    );
+    assert_eq!(engine::missing_variables(&http, &variables), ["none"]);
+    variables.insert("?Id".into(), String::new());
+    assert_eq!(engine::prompts(&http, &variables), ["Pass word", "User"]);
+}
