@@ -25,7 +25,7 @@ fn joined(parts: usize, separator: &str, part: impl Fn() -> String) -> String {
         .join(separator)
 }
 
-fn uuid() -> String {
+pub(crate) fn uuid() -> String {
     let mut bytes: [u8; 16] = std::array::from_fn(|_| fastrand::u8(..));
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;

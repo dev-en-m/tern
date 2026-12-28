@@ -75,10 +75,12 @@ pub enum AuthKind {
     Bearer,
     Apikey,
     OAuth2,
+    AwsV4,
+    EdgeGrid,
     Unsupported,
 }
 
-const AUTH_KINDS: [(AuthKind, &str); 8] = [
+const AUTH_KINDS: [(AuthKind, &str); 10] = [
     (AuthKind::None, "No auth"),
     (AuthKind::Inherit, "Inherit"),
     (AuthKind::Basic, "Basic"),
@@ -87,6 +89,8 @@ const AUTH_KINDS: [(AuthKind, &str); 8] = [
     (AuthKind::Bearer, "Bearer"),
     (AuthKind::Apikey, "API key"),
     (AuthKind::OAuth2, "OAuth 2"),
+    (AuthKind::AwsV4, "AWS Signature 4"),
+    (AuthKind::EdgeGrid, "Akamai EdgeGrid"),
 ];
 
 const FLOWS: [(OAuth2Flow, &str); 3] = [
@@ -147,6 +151,8 @@ pub fn auth_kind(auth: &Option<AuthField>) -> AuthKind {
         Some(AuthField::Known(Auth::Bearer { .. })) => AuthKind::Bearer,
         Some(AuthField::Known(Auth::Apikey { .. })) => AuthKind::Apikey,
         Some(AuthField::Known(Auth::Oauth2(_))) => AuthKind::OAuth2,
+        Some(AuthField::Known(Auth::Awsv4(_))) => AuthKind::AwsV4,
+        Some(AuthField::Known(Auth::EdgeGrid(_))) => AuthKind::EdgeGrid,
         Some(AuthField::Keyword(_) | AuthField::Unsupported(_)) => AuthKind::Unsupported,
     }
 }
@@ -195,6 +201,8 @@ pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
             value: None,
             placement: None,
         },
+        AuthKind::AwsV4 => Auth::Awsv4(Box::default()),
+        AuthKind::EdgeGrid => Auth::EdgeGrid(Box::default()),
         AuthKind::OAuth2 => Auth::Oauth2(Box::new(OAuth2 {
             flow: OAuth2Flow::ClientCredentials,
             authorization_url: None,
@@ -267,6 +275,13 @@ fn text_option(ui: &mut Ui, value: &mut Option<String>, hint: &str, password: bo
     if add_field(ui, width, edit).accessible_name(hint).changed() {
         *value = Some(text);
     }
+}
+
+fn auth_row(ui: &mut Ui, label: &str, value: &mut Option<String>, width: f32) {
+    ui.label(label);
+    let password = ["Secret access key", "Client secret"].contains(&label);
+    text_option(ui, value, label, password, width);
+    ui.end_row();
 }
 
 pub fn rows<T>(
@@ -635,6 +650,7 @@ pub fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: Option<&str>, 
         .find(|(k, _)| *k == kind)
         .map_or("Not supported", |(_, label)| label);
     egui::ComboBox::from_id_salt("auth-kind")
+        .height(400.0)
         .selected_text(selected)
         .show_ui(ui, |ui| {
             for (option, label) in AUTH_KINDS {
@@ -712,6 +728,34 @@ pub fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: Option<&str>, 
                     ui.end_row();
                 }
                 Auth::Oauth2(config) => oauth2_fields(ui, config, width),
+                Auth::Awsv4(config) => {
+                    for (label, value) in [
+                        ("Access key ID", &mut config.access_key_id),
+                        ("Secret access key", &mut config.secret_access_key),
+                        ("Session token", &mut config.session_token),
+                        ("Service", &mut config.service),
+                        ("Region", &mut config.region),
+                        ("Profile name", &mut config.profile_name),
+                    ] {
+                        auth_row(ui, label, value, width);
+                    }
+                }
+                Auth::EdgeGrid(config) => {
+                    for (label, value) in [
+                        ("Access token", &mut config.access_token),
+                        ("Client token", &mut config.client_token),
+                        ("Client secret", &mut config.client_secret),
+                        ("Nonce", &mut config.nonce),
+                        ("Timestamp", &mut config.timestamp),
+                        ("Base URL", &mut config.base_url),
+                        ("Headers to sign", &mut config.headers_to_sign),
+                    ] {
+                        auth_row(ui, label, value, width);
+                    }
+                    ui.label("Max body size");
+                    number_field(ui, &mut config.max_body_size, "Max body size");
+                    ui.end_row();
+                }
             });
         }
     }
@@ -1343,6 +1387,30 @@ mod tests {
     }
 
     #[test]
+    fn signed_auth_can_be_edited() {
+        let mut aws = harness("{}\n", Tab::Auth);
+        pick(&mut aws, "Auth type", "AWS Signature 4");
+        type_into(&mut aws, "Access key ID", 0, "id");
+        type_into(&mut aws, "Region", 0, "eu-west-1");
+        let expected = "{type: awsv4, accessKeyId: id, region: eu-west-1}";
+        assert_eq!(
+            http(&aws).auth,
+            Some(serde_saphyr::from_str(expected).unwrap())
+        );
+        let mut edge = harness("{}\n", Tab::Auth);
+        pick(&mut edge, "Auth type", "Akamai EdgeGrid");
+        type_into(&mut edge, "Base URL", 0, "https://h");
+        type_into(&mut edge, "Max body size", 0, "9");
+        let expected = "{type: akamai-edgegrid, baseURL: 'https://h', maxBodySize: 9}";
+        assert_eq!(
+            http(&edge).auth,
+            Some(serde_saphyr::from_str(expected).unwrap())
+        );
+        edge.run();
+        assert_eq!(auth_kind(&http(&edge).auth), AuthKind::EdgeGrid);
+    }
+
+    #[test]
     fn digest_and_wsse_can_be_edited() {
         for (label, kind) in [("Digest", "digest"), ("WSSE", "wsse")] {
             let mut harness = harness("{}\n", Tab::Auth);
@@ -1462,7 +1530,12 @@ mod tests {
             label("type: basic", &folder),
             "Inherited from folder Admin: Basic."
         );
-        for (kind, name) in [("digest", "Digest"), ("wsse", "WSSE")] {
+        for (kind, name) in [
+            ("digest", "Digest"),
+            ("wsse", "WSSE"),
+            ("awsv4", "AWS Signature 4"),
+            ("akamai-edgegrid", "Akamai EdgeGrid"),
+        ] {
             assert_eq!(
                 label(&format!("type: {kind}"), &folder),
                 format!("Inherited from folder Admin: {name}.")

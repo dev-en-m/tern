@@ -22,6 +22,7 @@ mod digest;
 mod dynamic;
 mod hash;
 mod oauth2;
+mod signed;
 
 pub use authorization::{Authorization, code_challenge, start_authorization};
 pub use client::Tls;
@@ -29,6 +30,7 @@ pub use cookies::Cookies;
 pub use curl::to_curl;
 pub use dynamic::iso_timestamp;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
+pub use signed::aws_files;
 
 pub type Variables = BTreeMap<String, String>;
 
@@ -46,6 +48,7 @@ pub struct Options {
     pub config: serde_json::Value,
     pub tls: Tls,
     pub cookies: Option<Cookies>,
+    pub aws_files: Vec<PathBuf>,
 }
 
 impl Default for Options {
@@ -59,6 +62,7 @@ impl Default for Options {
             config: serde_json::Value::Null,
             tls: Tls::default(),
             cookies: None,
+            aws_files: Vec::new(),
         }
     }
 }
@@ -290,6 +294,8 @@ pub enum EngineError {
     Script(String),
     #[error("{0}")]
     Network(String),
+    #[error("{0}")]
+    Auth(String),
     #[error("OAuth 2: {0}")]
     OAuth2(String),
 }
@@ -467,6 +473,13 @@ fn component(text: &str) -> String {
         .collect()
 }
 
+fn target(url: &Url) -> String {
+    match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_string(),
+    }
+}
+
 fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
     let raw = http.url.as_deref().unwrap_or_default().trim();
     if raw.is_empty() {
@@ -556,16 +569,19 @@ pub fn send(
     if let Some(cookies) = &options.cookies {
         builder = builder.cookie_provider(Arc::new(cookies.clone()));
     }
-    let client = builder
-        .redirect(options.redirect_policy())
-        .build()
-        .map_err(request_error)?;
+    let redirect = if signed::is_signed(&http) {
+        reqwest::redirect::Policy::none()
+    } else {
+        options.redirect_policy()
+    };
+    let client = builder.redirect(redirect).build().map_err(request_error)?;
     let start = Instant::now();
-    let mut response = exchange(client.request(method.clone(), url.clone()), &http, base_dir)?;
+    let first = client.request(method.clone(), url.clone());
+    let mut response = exchange(first, &http, base_dir, &options.aws_files)?;
     if let Some(answer) = digest::answer(&http, &method_text, &url, &response)? {
         http.headers.push(header("Authorization", answer));
         let request = client.request(method, response.url().clone());
-        response = exchange(request, &http, base_dir)?;
+        response = exchange(request, &http, base_dir, &options.aws_files)?;
     }
     let status = response.status();
     let headers: Vec<(String, String)> = response
@@ -600,6 +616,7 @@ fn exchange(
     request: RequestBuilder,
     http: &HttpDetails,
     base_dir: &Path,
+    aws_files: &[PathBuf],
 ) -> Result<reqwest::blocking::Response, EngineError> {
     let has_content_type = http
         .headers
@@ -613,7 +630,10 @@ fn exchange(
         Payload::Form(pairs) => request.form(&pairs),
         Payload::Multipart(form) => request.multipart(form),
     };
-    request.send().map_err(request_error)
+    let (client, request) = request.build_split();
+    let mut request = request.map_err(request_error)?;
+    signed::sign(http, &mut request, aws_files)?;
+    client.execute(request).map_err(request_error)
 }
 
 fn header(name: &str, value: String) -> KeyValue {
@@ -640,6 +660,9 @@ fn drop_replaced_header(http: &mut HttpDetails) {
     let name = match &http.auth {
         Some(AuthField::Known(Auth::Basic { .. } | Auth::Bearer { .. })) => "authorization",
         Some(AuthField::Known(Auth::Wsse { .. })) => "x-wsse",
+        Some(AuthField::Known(Auth::EdgeGrid(_) | Auth::Awsv4(_))) if signed::is_signed(http) => {
+            "authorization"
+        }
         Some(AuthField::Known(Auth::Apikey {
             key: Some(key),
             placement: None | Some(Placement::Header),
@@ -675,9 +698,7 @@ fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> Req
                 value,
                 placement: None | Some(Placement::Header),
             } => request.header(key, value.as_deref().unwrap_or_default()),
-            Auth::Apikey { .. } | Auth::Oauth2(_) | Auth::Digest { .. } | Auth::Wsse { .. } => {
-                request
-            }
+            _ => request,
         };
     }
     request

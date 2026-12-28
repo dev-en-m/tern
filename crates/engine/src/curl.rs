@@ -7,7 +7,9 @@ use collection::{
 };
 use reqwest::Url;
 
-use crate::{EngineError, Options, build_url, enabled, interpolate, missing_variables, oauth2};
+use crate::{
+    EngineError, Options, build_url, enabled, interpolate, missing_variables, oauth2, signed,
+};
 
 const TOKEN: &str = "access_token";
 const RAW: &str = "--data-raw";
@@ -94,13 +96,13 @@ pub fn to_curl(
     oauth2::place_token(&mut http, &token);
     crate::drop_replaced_header(&mut http);
     crate::place_file_type(&mut http);
-    let url = build_url(&http, options.encode_url)?.to_string();
+    let url = build_url(&http, options.encode_url)?;
 
     let mut args: Vec<(&str, String)> = Vec::new();
-    if url.contains(['[', ']', '{', '}']) {
+    if url.as_str().contains(['[', ']', '{', '}']) {
         args.push(("--globoff", String::new()));
     }
-    if options.follow_redirects && options.max_redirects > 0 {
+    if options.follow_redirects && options.max_redirects > 0 && !signed::is_signed(&http) {
         args.push(("--location", String::new()));
     }
     for h in http.headers.iter().filter(|h| enabled(h.disabled)) {
@@ -136,7 +138,17 @@ pub fn to_curl(
                 "--header",
                 header(key, value.as_deref().unwrap_or_default()),
             )),
-            Auth::Apikey { .. } | Auth::Oauth2(_) | Auth::Wsse { .. } => {}
+            Auth::Awsv4(config) => {
+                if let Some((id, secret, token)) = signed::command_keys(config) {
+                    let (service, region) = signed::aws_scope(config, &url);
+                    args.push(("--aws-sigv4", format!("aws:amz:{region}:{service}")));
+                    args.push(("--user", format!("{id}:{secret}")));
+                    if let Some(token) = token {
+                        args.push(("--header", header("X-Amz-Security-Token", token)));
+                    }
+                }
+            }
+            Auth::Apikey { .. } | Auth::Oauth2(_) | Auth::Wsse { .. } | Auth::EdgeGrid(_) => {}
         }
     }
     let has_content_type = http
@@ -202,7 +214,7 @@ pub fn to_curl(
         }
         quote(&text)
     };
-    let mut lines = vec![format!("curl {}", restore(&url))];
+    let mut lines = vec![format!("curl {}", restore(url.as_str()))];
     for (flag, value) in &args {
         let takes_value = !matches!(*flag, "--globoff" | "--location" | "--head" | "--digest");
         lines.push(if takes_value {

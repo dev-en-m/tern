@@ -1319,14 +1319,17 @@ fn copy_curl(
     match engine::to_curl(&prepared.http, root, &prepared.options, secrets) {
         Ok((text, kept)) => {
             ctx.copy_text(text);
-            let wsse = matches!(
-                &prepared.http.auth,
-                Some(AuthField::Known(Auth::Wsse { .. }))
-            );
-            let copied = if wsse {
-                "Copied without the WSSE header."
-            } else {
-                "Copied."
+            let copied = match &prepared.http.auth {
+                Some(AuthField::Known(Auth::Wsse { .. })) => "Copied without the WSSE header.",
+                Some(AuthField::Known(Auth::EdgeGrid(_))) => {
+                    "Copied without the EdgeGrid signature."
+                }
+                Some(AuthField::Known(Auth::Awsv4(config)))
+                    if config.profile_name.as_ref().is_some_and(|n| !n.is_empty()) =>
+                {
+                    "Copied without the AWS signature, because the keys are in a profile."
+                }
+                _ => "Copied.",
             };
             if kept.is_empty() {
                 return copied.into();
@@ -2395,6 +2398,23 @@ mod tests {
         assert!(text.contains("'http://h/?t={{token}}'"), "{text}");
         assert!(!text.contains("s3cret"), "{text}");
         harness.get_by_label("Copied. Replace {{token}} before you run the command.");
+    }
+
+    #[test]
+    fn copy_as_curl_names_a_missing_signature() {
+        for (auth, notice) in [
+            ("akamai-edgegrid", "Copied without the EdgeGrid signature."),
+            (
+                "awsv4, profileName: dev",
+                "Copied without the AWS signature, because the keys are in a profile.",
+            ),
+            ("awsv4, profileName: ''", "Copied."),
+        ] {
+            let (_dir, app) = with_request(&format!("http://ping\n  auth: {{type: {auth}}}"));
+            let mut harness = harness(app);
+            assert!(!copy_curl(&mut harness).unwrap().contains("aws"));
+            harness.get_by_label(notice);
+        }
     }
 
     #[test]

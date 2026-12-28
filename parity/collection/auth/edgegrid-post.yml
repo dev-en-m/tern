@@ -1,0 +1,21 @@
+info:
+  name: edgegrid-post
+  type: http
+  seq: 37
+
+http:
+  method: POST
+  url: "{{baseUrl}}/auth/edgegrid-post"
+  headers:
+    - name: X-One
+      value: "  a   b"
+  body:
+    type: json
+    data: '{"a": 1}'
+  auth:
+    type: akamai-edgegrid
+    accessToken: "at-{{userId}}"
+    clientToken: ct
+    clientSecret: parity-secret
+    headersToSign: X-One,X-Two
+    maxBodySize: 5
