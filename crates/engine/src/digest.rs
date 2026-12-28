@@ -9,7 +9,7 @@ use reqwest::{StatusCode, Url};
 
 use crate::authorization::random;
 use crate::hash::{Hash, hex};
-use crate::{EngineError, dynamic, enabled, string_end};
+use crate::{EngineError, dynamic, enabled, string_end, target};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Challenge {
@@ -145,10 +145,7 @@ pub fn answer(
     let Some(challenge) = challenge else {
         return Ok(None);
     };
-    let uri = match asked.query() {
-        Some(query) => format!("{}?{query}", asked.path()),
-        None => asked.path().to_string(),
-    };
+    let uri = target(asked);
     let login = (username, password.as_deref().unwrap_or_default());
     Ok(Some(challenge.answer(login, method, &uri, &random()?)))
 }

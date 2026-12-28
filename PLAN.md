@@ -1601,7 +1601,7 @@ Design of target 5, filter and search:
 | 1 | `feature/body-types` | `file` and `sparql` bodies, body variants, and form bodies with no entries. | Done |
 | 2 | `feature/graphql` | GraphQL requests: query, variables, send, run and copy as cURL. | Done |
 | 3 | `feature/digest-wsse` | Digest and WSSE auth. | Done |
-| 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Open |
+| 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Done |
 | 5 | `feature/oauth1` | OAuth 1. | Open |
 | 6 | `feature/ntlm` | NTLM. | Open |
 | 7 | `feature/streams` | Server-sent events, and the OAuth 2 implicit flow. | Open |
@@ -1668,3 +1668,23 @@ Design of target 3, Digest and WSSE:
 | `digest_after_a_redirect` | The same server, a different server, and a POST request. |
 | `wsse_header` | The parts of the header, a variable in the password, and an own header. |
 | `digest_and_wsse_can_be_edited`, `digest_in_a_curl_command` | The Auth tab, inherited auth, copy and import. |
+
+Design of target 4, AWS Signature 4 and Akamai EdgeGrid:
+
+- `engine`: the module `signed.rs` signs the finished request, so the signature is for the bytes that Tern sends. It replaces an own `Authorization` header.
+- AWS: when the service or the region is empty, Tern reads it from the host name, as Bruno does. The default region is `us-east-1`. S3 requests also get `X-Amz-Content-Sha256`.
+- AWS: when there is no profile and a key is empty, Tern sends the request without a signature, as Bruno does.
+- AWS profiles: Tern reads the keys from `~/.aws/credentials` and `~/.aws/config`, or from the files that `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` name. A profile without keys gives an error. Bruno sends the request without a signature. Profiles that use a role, SSO or another program are not supported.
+- EdgeGrid: the same fields as Bruno. When a token or the secret is empty, Tern shows an error and sends nothing, as Bruno does.
+- A signature is valid for one address only, so Tern does not follow a redirect of a signed request. It shows the redirect response. This also keeps the session token on the first server. Bruno signs again on the same server.
+- "Copy as cURL" writes `--aws-sigv4`, and the import reads it. An EdgeGrid signature and the keys of a profile are not in the command, and Tern shows that.
+
+| Test | What it checks |
+|---|---|
+| `aws_signatures_of_the_reference_library` | Signatures from `aws4`, the library that Bruno uses: path, query, body, token, S3 and a port. |
+| `edgegrid_signatures_of_akamai` | The test data of Akamai: query, body, body limit, signed headers and base URL. |
+| `service_and_region_come_from_the_host` | The host names of AWS. |
+| `aws_signs_the_request`, `edgegrid_signs_the_request` | The headers on the server, a multipart body, an own header, and errors. |
+| `aws_without_keys_sends_no_signature`, `aws_reads_the_keys_of_a_profile` | Missing keys, both files, and a profile without keys. |
+| `a_signed_request_follows_no_redirect` | The redirect response. |
+| `signed_auth_can_be_edited`, `aws_in_a_curl_command` | The Auth tab, copy and import. |

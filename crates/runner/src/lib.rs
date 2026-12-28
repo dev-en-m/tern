@@ -69,6 +69,8 @@ pub fn auth_name(auth: &AuthField) -> &str {
         AuthField::Known(Auth::Wsse { .. }) => "WSSE",
         AuthField::Known(Auth::Apikey { .. }) => "API key",
         AuthField::Known(Auth::Oauth2(_)) => "OAuth 2",
+        AuthField::Known(Auth::Awsv4(_)) => "AWS Signature 4",
+        AuthField::Known(Auth::EdgeGrid(_)) => "Akamai EdgeGrid",
         AuthField::Keyword(word) => word,
         AuthField::Unsupported(value) => value
             .get("type")
@@ -164,6 +166,7 @@ pub fn prepare(
                 .get("config")
                 .cloned()
                 .unwrap_or_default(),
+            aws_files: engine::aws_files(|name| std::env::var(name).ok()),
             ..Options::new(
                 variables,
                 Some(&collection.settings(path, file.settings.as_ref()).settings),

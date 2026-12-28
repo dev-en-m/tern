@@ -1,6 +1,7 @@
 import argparse
 import base64
 import hashlib
+import hmac
 import http.server
 import json
 import pathlib
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
 CLIENT_HEADERS = {
@@ -60,6 +62,58 @@ def checked_auth(method, name, value):
     return f"{value.split()[0]} {sorted(kept.items())}"
 
 
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def hmac256(key, text):
+    return hmac.new(key, text.encode(), hashlib.sha256).digest()
+
+
+def right_aws(method, target, headers, body, value):
+    match = re.fullmatch(r"AWS4-HMAC-SHA256 Credential=[^/]+/(\S+), SignedHeaders=(\S+), Signature=(\w+)", value)
+    if not match:
+        return False
+    scope, names, signature = match.groups()
+    path, _, query = target.partition("?")
+    service = scope.split("/")[2]
+    if service != "s3":
+        path = urllib.parse.quote(re.sub("/{2,}", "/", path), safe="/-_.~")
+    quote = lambda text: urllib.parse.quote(text, safe="-_.~")
+    pairs = sorted((quote(k), quote(v)) for k, v in urllib.parse.parse_qsl(query, keep_blank_values=True))
+    lines = "".join(f"{name}:{' '.join(headers[name].split())}\n" for name in names.split(";"))
+    parts = [method, path, "&".join(f"{k}={v}" for k, v in pairs), lines, names, sha256(body)]
+    key = f"AWS4{PASSWORD}".encode()
+    for part in scope.split("/"):
+        key = hmac256(key, part)
+    text = ["AWS4-HMAC-SHA256", headers["x-amz-date"], scope, sha256("\n".join(parts).encode())]
+    return hmac256(key, "\n".join(text)).hex() == signature
+
+
+def right_edgegrid(method, target, headers, body, value):
+    start, _, signature = value.partition("signature=")
+    time = re.search(r"timestamp=([^;]+)", start)
+    if not time:
+        return False
+    encode = lambda data: base64.b64encode(data).decode()
+    limit = 5 if target.endswith("-post") else 131072
+    digest = encode(hashlib.sha256(body[:limit]).digest()) if method == "POST" and body else ""
+    signed = f"x-one:{' '.join(headers['x-one'].split())}" if "x-one" in headers else ""
+    text = "\t".join([method, "http", headers.get("host", ""), target, signed, digest, start])
+    key = encode(hmac256(PASSWORD.encode(), time[1])).encode()
+    return encode(hmac256(key, text)) == signature
+
+
+def checked_signature(method, target, headers, body, value):
+    fields = {name.lower(): text for name, text in headers}
+    if value.startswith("AWS4-") and right_aws(method, target, fields, body, value):
+        credential = re.search(r"Credential=([^/]+)/\d+/(\S+),", value)
+        return f"AWS4 RIGHT {credential[1]} {credential[2]}"
+    if value.startswith("EG1-") and right_edgegrid(method, target, fields, body, value):
+        return "EG1 RIGHT " + re.sub(r"timestamp=.*", "", value)
+    return value
+
+
 def normalize(method, target, headers, body):
     text = body.decode("utf-8", "replace")
     kept = []
@@ -72,6 +126,10 @@ def normalize(method, target, headers, body):
         if value == "application/x-www-form-urlencoded":
             text = text.replace("+", "%20")
         value = checked_auth(method, name, value)
+        if name == "authorization":
+            value = checked_signature(method, target, headers, body, value)
+        if name == "x-amz-date" and re.fullmatch(r"\d{8}T\d{6}Z", value):
+            value = "TIME"
         if name == "cookie":
             value = "; ".join(sorted(value.split("; ")))
         if name not in CLIENT_HEADERS and not (name == "accept" and value in DEFAULT_ACCEPT):
@@ -123,7 +181,7 @@ class Server:
         class Handler(http.server.BaseHTTPRequestHandler):
             def reply(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                log.append(normalize(self.command, self.path, self.headers.items(), body))
+                log.append(normalize(self.command, self.path, list(self.headers.items()), body))
                 path = log[-1]["path"]
                 data = {"path": path, "token": "from-response"}
                 if path.endswith("/token"):

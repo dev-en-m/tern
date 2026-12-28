@@ -44,6 +44,35 @@ class Compare(unittest.TestCase):
         self.assertEqual(header("a", compare.PASSWORD), header("b", compare.PASSWORD))
         self.assertNotEqual(header("a", compare.PASSWORD), header("a", "wrong"))
 
+    def test_normalize_checks_an_aws_signature(self):
+        secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+        code = "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+
+        def header(signature, scope="20150830/us-east-1/service/aws4_request"):
+            text = f"AWS4-HMAC-SHA256 Credential=ID/{scope}, SignedHeaders=host;x-amz-date, Signature={signature}"
+            sent = [("Host", "example.amazonaws.com"), ("X-Amz-Date", "20150830T123600Z"), ("Authorization", text)]
+            return record("/", headers=sent)["headers"]
+
+        with mock.patch.object(compare, "PASSWORD", secret):
+            right = [("authorization", "AWS4 RIGHT ID us-east-1/service/aws4_request"), ("x-amz-date", "TIME")]
+            self.assertEqual(header(code), right)
+            self.assertIn("Signature=bad", header("bad")[0][1])
+        self.assertEqual(record(headers=[("Authorization", "AWS4-broken")])["headers"][0][1], "AWS4-broken")
+
+    def test_normalize_checks_an_edgegrid_signature(self):
+        def header(body, sent=b"dataA", start="EG1-HMAC-SHA256 client_token=c;timestamp=1;nonce=n;"):
+            encode = lambda data: base64.b64encode(data).decode()
+            digest = encode(hashlib.sha256(body).digest())
+            text = "\t".join(["POST", "http", "h", "/a-post", "x-one:a b", digest, start])
+            key = encode(compare.hmac256(compare.PASSWORD.encode(), "1")).encode()
+            value = f"{start}signature={encode(compare.hmac256(key, text))}"
+            fields = [("Host", "h"), ("X-One", " a  b"), ("Authorization", value)]
+            return record("/a-post", fields, sent, "POST")["headers"][0][1]
+
+        self.assertEqual(header(b"dataA", b"dataA and more"), "EG1 RIGHT EG1-HMAC-SHA256 client_token=c;")
+        self.assertIn("signature=", header(b"dataB"))
+        self.assertIn("signature=", header(b"dataA", start="EG1-broken;"))
+
     def test_normalize_keeps_an_explicit_accept_header(self):
         self.assertEqual(record(headers=[("Accept", "text/csv")])["headers"], [("accept", "text/csv")])
 
