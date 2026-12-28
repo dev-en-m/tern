@@ -8,9 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use collection::{
-    AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, LoadError, MemoryStore,
-    RequestFile, SecretStore, Variable, copy_environment, create_environment, delete_environment,
-    load_collection, rename_environment, save_environment,
+    Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, LoadError,
+    MemoryStore, RequestFile, SecretStore, Variable, copy_environment, create_environment,
+    delete_environment, load_collection, rename_environment, save_environment,
 };
 use collection::{OAuth2, OAuth2Flow};
 use eframe::egui;
@@ -1319,12 +1319,21 @@ fn copy_curl(
     match engine::to_curl(&prepared.http, root, &prepared.options, secrets) {
         Ok((text, kept)) => {
             ctx.copy_text(text);
+            let wsse = matches!(
+                &prepared.http.auth,
+                Some(AuthField::Known(Auth::Wsse { .. }))
+            );
+            let copied = if wsse {
+                "Copied without the WSSE header."
+            } else {
+                "Copied."
+            };
             if kept.is_empty() {
-                return "Copied.".into();
+                return copied.into();
             }
             let names: Vec<String> = kept.iter().map(|n| format!("{{{{{n}}}}}")).collect();
             format!(
-                "Copied. Replace {} before you run the command.",
+                "{copied} Replace {} before you run the command.",
                 names.join(", ")
             )
         }
@@ -2386,6 +2395,15 @@ mod tests {
         assert!(text.contains("'http://h/?t={{token}}'"), "{text}");
         assert!(!text.contains("s3cret"), "{text}");
         harness.get_by_label("Copied. Replace {{token}} before you run the command.");
+    }
+
+    #[test]
+    fn copy_as_curl_names_a_missing_wsse_header() {
+        let (_dir, app) = with_request("http://ping\n  auth: {type: wsse, username: u}");
+        let mut harness = harness(app);
+        let text = copy_curl(&mut harness).unwrap();
+        assert!(!text.to_lowercase().contains("wsse"), "{text}");
+        harness.get_by_label("Copied without the WSSE header.");
     }
 
     #[test]

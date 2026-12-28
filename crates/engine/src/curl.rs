@@ -106,16 +106,21 @@ pub fn to_curl(
     for h in http.headers.iter().filter(|h| enabled(h.disabled)) {
         args.push(("--header", header(&h.name, &h.value)));
     }
+    if matches!(http.auth, Some(AuthField::Known(Auth::Digest { .. }))) {
+        args.push(("--digest", String::new()));
+    }
     if let Some(AuthField::Known(auth)) = &http.auth {
         match auth {
-            Auth::Basic { username, password } => args.push((
-                "--user",
-                format!(
-                    "{}:{}",
-                    username.as_deref().unwrap_or_default(),
-                    password.as_deref().unwrap_or_default()
-                ),
-            )),
+            Auth::Basic { username, password } | Auth::Digest { username, password } => {
+                args.push((
+                    "--user",
+                    format!(
+                        "{}:{}",
+                        username.as_deref().unwrap_or_default(),
+                        password.as_deref().unwrap_or_default()
+                    ),
+                ))
+            }
             Auth::Bearer { token } => args.push((
                 "--header",
                 format!(
@@ -131,7 +136,7 @@ pub fn to_curl(
                 "--header",
                 header(key, value.as_deref().unwrap_or_default()),
             )),
-            Auth::Apikey { .. } | Auth::Oauth2(_) => {}
+            Auth::Apikey { .. } | Auth::Oauth2(_) | Auth::Wsse { .. } => {}
         }
     }
     let has_content_type = http
@@ -199,7 +204,7 @@ pub fn to_curl(
     };
     let mut lines = vec![format!("curl {}", restore(&url))];
     for (flag, value) in &args {
-        let takes_value = !matches!(*flag, "--globoff" | "--location" | "--head");
+        let takes_value = !matches!(*flag, "--globoff" | "--location" | "--head" | "--digest");
         lines.push(if takes_value {
             format!("{flag} {}", restore(value))
         } else {

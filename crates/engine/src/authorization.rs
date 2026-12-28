@@ -24,9 +24,10 @@ pub struct Authorization {
     verifier: Option<String>,
 }
 
-fn random() -> Result<String, EngineError> {
+pub(crate) fn random() -> Result<String, EngineError> {
     let mut bytes = [0; 32];
-    rand::fill(&mut bytes).map_err(|_| error("The system gave no random data."))?;
+    rand::fill(&mut bytes)
+        .map_err(|_| EngineError::Request("The system gave no random data.".into()))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 

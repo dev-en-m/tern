@@ -18,7 +18,9 @@ mod certificate;
 mod client;
 mod cookies;
 mod curl;
+mod digest;
 mod dynamic;
+mod hash;
 mod oauth2;
 
 pub use authorization::{Authorization, code_challenge, start_authorization};
@@ -366,12 +368,7 @@ fn place_file_type(http: &mut HttpDetails) {
     if let Some(value) = kind.filter(|kind| !kind.is_empty()) {
         http.headers
             .retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
-        http.headers.push(KeyValue {
-            name: "Content-Type".into(),
-            value,
-            disabled: None,
-            other: Default::default(),
-        });
+        http.headers.push(header("Content-Type", value));
     }
 }
 
@@ -551,51 +548,38 @@ pub fn send(
             }
         }
     }
-    let http = &http;
+    place_wsse(&mut http)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
         .map_err(|_| EngineError::BadMethod(method_text.clone()))?;
-    let payload = payload(http, base_dir)?;
-    let has_content_type = http
-        .headers
-        .iter()
-        .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
-
     let mut builder = client::client(url.as_str(), base_dir, options)?;
     if let Some(cookies) = &options.cookies {
         builder = builder.cookie_provider(Arc::new(cookies.clone()));
     }
-    let result = builder
+    let client = builder
         .redirect(options.redirect_policy())
         .build()
-        .and_then(|client| {
-            let request = with_headers_and_auth(client.request(method, url), http);
-            let request = match payload {
-                Payload::Empty => request,
-                Payload::Raw(data, _) if has_content_type => request.body(data),
-                Payload::Raw(data, content_type) => {
-                    request.header(CONTENT_TYPE, content_type).body(data)
-                }
-                Payload::Form(pairs) => request.form(&pairs),
-                Payload::Multipart(form) => request.multipart(form),
-            };
-            let start = Instant::now();
-            let response = request.send()?;
-            let status = response.status();
-            let headers: Vec<(String, String)> = response
-                .headers()
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.to_string(),
-                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                    )
-                })
-                .collect();
-            let body = response.bytes()?.to_vec();
-            Ok((status, headers, body, start.elapsed()))
-        });
-    let (status, headers, body, duration) = result.map_err(request_error)?;
+        .map_err(request_error)?;
+    let start = Instant::now();
+    let mut response = exchange(client.request(method.clone(), url.clone()), &http, base_dir)?;
+    if let Some(answer) = digest::answer(&http, &method_text, &url, &response)? {
+        http.headers.push(header("Authorization", answer));
+        let request = client.request(method, response.url().clone());
+        response = exchange(request, &http, base_dir)?;
+    }
+    let status = response.status();
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let body = response.bytes().map_err(request_error)?.to_vec();
+    let duration = start.elapsed();
 
     Ok(Response {
         status: status.as_u16(),
@@ -612,9 +596,50 @@ pub fn send(
     })
 }
 
+fn exchange(
+    request: RequestBuilder,
+    http: &HttpDetails,
+    base_dir: &Path,
+) -> Result<reqwest::blocking::Response, EngineError> {
+    let has_content_type = http
+        .headers
+        .iter()
+        .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
+    let request = with_headers_and_auth(request, http);
+    let request = match payload(http, base_dir)? {
+        Payload::Empty => request,
+        Payload::Raw(data, _) if has_content_type => request.body(data),
+        Payload::Raw(data, content_type) => request.header(CONTENT_TYPE, content_type).body(data),
+        Payload::Form(pairs) => request.form(&pairs),
+        Payload::Multipart(form) => request.multipart(form),
+    };
+    request.send().map_err(request_error)
+}
+
+fn header(name: &str, value: String) -> KeyValue {
+    KeyValue {
+        name: name.into(),
+        value,
+        disabled: None,
+        other: Default::default(),
+    }
+}
+
+fn place_wsse(http: &mut HttpDetails) -> Result<(), EngineError> {
+    if let Some(AuthField::Known(Auth::Wsse { username, password })) = &http.auth {
+        let value = digest::wsse(
+            username.as_deref().unwrap_or_default(),
+            password.as_deref().unwrap_or_default(),
+        )?;
+        http.headers.push(header("X-WSSE", value));
+    }
+    Ok(())
+}
+
 fn drop_replaced_header(http: &mut HttpDetails) {
     let name = match &http.auth {
         Some(AuthField::Known(Auth::Basic { .. } | Auth::Bearer { .. })) => "authorization",
+        Some(AuthField::Known(Auth::Wsse { .. })) => "x-wsse",
         Some(AuthField::Known(Auth::Apikey {
             key: Some(key),
             placement: None | Some(Placement::Header),
@@ -650,7 +675,9 @@ fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> Req
                 value,
                 placement: None | Some(Placement::Header),
             } => request.header(key, value.as_deref().unwrap_or_default()),
-            Auth::Apikey { .. } | Auth::Oauth2(_) => request,
+            Auth::Apikey { .. } | Auth::Oauth2(_) | Auth::Digest { .. } | Auth::Wsse { .. } => {
+                request
+            }
         };
     }
     request
