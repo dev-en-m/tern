@@ -742,6 +742,14 @@ pub enum Auth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<Placement>,
     },
+    Ntlm {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
+    },
     Oauth1(Box<OAuth1>),
     Oauth2(Box<OAuth2>),
     Awsv4(Box<AwsV4>),

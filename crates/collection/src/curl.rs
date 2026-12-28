@@ -324,6 +324,7 @@ struct Command {
     get: bool,
     head: bool,
     digest: bool,
+    ntlm: bool,
     aws: Option<String>,
     ignored: Vec<String>,
 }
@@ -393,6 +394,7 @@ impl Command {
                 }));
             }
             "--digest" => self.digest = true,
+            "--ntlm" => self.ntlm = true,
             "--aws-sigv4" => self.aws = Some(value()?),
             "--oauth2-bearer" => {
                 let token = Some(value()?);
@@ -458,6 +460,18 @@ impl Command {
                     service: parts.next(),
                     ..AwsV4::default()
                 }))))
+            }
+            Some(AuthField::Known(Auth::Basic { username, password })) if self.ntlm => {
+                let name = username.unwrap_or_default();
+                let (domain, name) = match name.split_once('\\') {
+                    Some((domain, name)) => (Some(domain.to_string()), name.to_string()),
+                    None => (None, name),
+                };
+                Some(AuthField::Known(Auth::Ntlm {
+                    username: Some(name),
+                    password,
+                    domain,
+                }))
             }
             Some(AuthField::Known(Auth::Basic { username, password })) if self.digest => {
                 Some(AuthField::Known(Auth::Digest { username, password }))

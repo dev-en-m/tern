@@ -1,5 +1,7 @@
 import base64
 import hashlib
+import hmac
+import struct
 import unittest
 import urllib.error
 import urllib.request
@@ -73,6 +75,25 @@ class Compare(unittest.TestCase):
         self.assertIn("signature=", header(b"dataB"))
         self.assertIn("signature=", header(b"dataA", start="EG1-broken;"))
 
+    def test_normalize_checks_an_ntlm_message(self):
+        def header(data):
+            text = f"NTLM {base64.b64encode(data).decode()}"
+            return record(headers=[("Authorization", text)])["headers"][0][1]
+
+        def answer(secret):
+            name, domain = "u".encode("utf-16-le"), "D".encode("utf-16-le")
+            key = hmac.new(secret, "UD".encode("utf-16-le"), "md5").digest()
+            proof = hmac.new(key, compare.SERVER_NONCE + b"blob", "md5").digest() + b"blob"
+            head, body = b"NTLMSSP\0" + struct.pack("<I", 3), b""
+            for part in (b"", proof, domain, name):
+                head += struct.pack("<HHI", len(part), len(part), 44 + len(body))
+                body += part
+            return header(head + body)
+
+        self.assertEqual(header(b"NTLMSSP\0" + struct.pack("<I", 1)), "NTLM hello")
+        self.assertEqual(answer(compare.NT_HASH), "NTLM RIGHT D u")
+        self.assertEqual(answer(b"other"), "NTLM WRONG D u")
+
     def test_normalize_keeps_an_explicit_accept_header(self):
         self.assertEqual(record(headers=[("Accept", "text/csv")])["headers"], [("accept", "text/csv")])
 
@@ -126,6 +147,12 @@ class Compare(unittest.TestCase):
                 with caught.exception as error:
                     self.assertEqual(error.code, 401)
                     self.assertEqual("qop=" in error.headers["WWW-Authenticate"], qop)
+            hello = "NTLM " + base64.b64encode(b"NTLMSSP\0" + struct.pack("<I", 1)).decode()
+            for headers, length in (({}, 4), ({"Authorization": hello}, 50)):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(urllib.request.Request(base + "/ntlm", headers=headers))
+                with caught.exception as error:
+                    self.assertGreaterEqual(len(error.headers["WWW-Authenticate"]), length)
             log = server.take()[:4]
             self.assertEqual([r["path"] for r in log], ["/oauth/token", "/redirect/start", "/redirect/end", "/cookies/set"])
             self.assertEqual(log[0]["body"], "a=1")

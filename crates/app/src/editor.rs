@@ -74,6 +74,7 @@ pub enum AuthKind {
     Wsse,
     Bearer,
     Apikey,
+    Ntlm,
     OAuth1,
     OAuth2,
     AwsV4,
@@ -81,11 +82,12 @@ pub enum AuthKind {
     Unsupported,
 }
 
-const AUTH_KINDS: [(AuthKind, &str); 11] = [
+const AUTH_KINDS: [(AuthKind, &str); 12] = [
     (AuthKind::None, "No auth"),
     (AuthKind::Inherit, "Inherit"),
     (AuthKind::Basic, "Basic"),
     (AuthKind::Digest, "Digest"),
+    (AuthKind::Ntlm, "NTLM"),
     (AuthKind::Wsse, "WSSE"),
     (AuthKind::Bearer, "Bearer"),
     (AuthKind::Apikey, "API key"),
@@ -152,6 +154,7 @@ pub fn auth_kind(auth: &Option<AuthField>) -> AuthKind {
         Some(AuthField::Known(Auth::Wsse { .. })) => AuthKind::Wsse,
         Some(AuthField::Known(Auth::Bearer { .. })) => AuthKind::Bearer,
         Some(AuthField::Known(Auth::Apikey { .. })) => AuthKind::Apikey,
+        Some(AuthField::Known(Auth::Ntlm { .. })) => AuthKind::Ntlm,
         Some(AuthField::Known(Auth::Oauth1(_))) => AuthKind::OAuth1,
         Some(AuthField::Known(Auth::Oauth2(_))) => AuthKind::OAuth2,
         Some(AuthField::Known(Auth::Awsv4(_))) => AuthKind::AwsV4,
@@ -203,6 +206,11 @@ pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
             key: None,
             value: None,
             placement: None,
+        },
+        AuthKind::Ntlm => Auth::Ntlm {
+            username: None,
+            password: None,
+            domain: None,
         },
         AuthKind::OAuth1 => Auth::Oauth1(Box::default()),
         AuthKind::AwsV4 => Auth::Awsv4(Box::default()),
@@ -283,7 +291,7 @@ fn text_option(ui: &mut Ui, value: &mut Option<String>, hint: &str, password: bo
 
 fn auth_row(ui: &mut Ui, label: &str, value: &mut Option<String>, width: f32) {
     ui.label(label);
-    let password = label.to_lowercase().contains("secret");
+    let password = label == "Password" || label.to_lowercase().contains("secret");
     text_option(ui, value, label, password, width);
     ui.end_row();
 }
@@ -693,6 +701,15 @@ pub fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: Option<&str>, 
                     ui.label("Password");
                     text_option(ui, password, "Password", true, width);
                     ui.end_row();
+                }
+                Auth::Ntlm {
+                    username,
+                    password,
+                    domain,
+                } => {
+                    auth_row(ui, "Username", username, width);
+                    auth_row(ui, "Password", password, width);
+                    auth_row(ui, "Domain", domain, width);
                 }
                 Auth::Bearer { token } => {
                     ui.label("Token");
@@ -1491,6 +1508,20 @@ mod tests {
     }
 
     #[test]
+    fn ntlm_can_be_edited() {
+        let mut harness = harness("{}\n", Tab::Auth);
+        pick(&mut harness, "Auth type", "NTLM");
+        for name in ["Username", "Password", "Domain"] {
+            type_into(&mut harness, name, 0, &name[..1]);
+        }
+        let expected = "{type: ntlm, username: U, password: P, domain: D}";
+        assert_eq!(
+            http(&harness).auth,
+            Some(serde_saphyr::from_str(expected).unwrap())
+        );
+    }
+
+    #[test]
     fn oauth1_can_be_edited() {
         let mut harness = harness("{}\n", Tab::Auth);
         let choose = |harness: &mut Harness<'static, State>, combo: &str, option: &str| {
@@ -1670,6 +1701,7 @@ mod tests {
         for (kind, name) in [
             ("digest", "Digest"),
             ("wsse", "WSSE"),
+            ("ntlm", "NTLM"),
             ("oauth1", "OAuth 1"),
             ("awsv4", "AWS Signature 4"),
             ("akamai-edgegrid", "Akamai EdgeGrid"),
