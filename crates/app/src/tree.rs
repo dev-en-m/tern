@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use collection::{Item, ItemKind};
 use eframe::egui;
 
+use crate::search::contains;
+
 const MOVE_MENU_HEIGHT: f32 = 300.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +18,20 @@ pub enum Action {
     Duplicate(PathBuf, String),
     Shift { path: PathBuf, down: bool },
     MoveTo(PathBuf, PathBuf),
+}
+
+pub fn matches(item: &Item, filter: &str) -> bool {
+    contains(&item.name, filter)
+        || match &item.kind {
+            ItemKind::Folder(children, _) => children.iter().any(|item| matches(item, filter)),
+            ItemKind::Request(file) => file.http.iter().any(|http| {
+                let texts = [&http.method, &http.url];
+                texts
+                    .into_iter()
+                    .flatten()
+                    .any(|text| contains(text, filter))
+            }),
+        }
 }
 
 fn move_menu(
@@ -58,16 +74,27 @@ pub fn show(
     items: &[Item],
     selected: Option<&Path>,
     folders: &[(PathBuf, String)],
+    filter: &str,
 ) -> Option<Action> {
     let mut action = None;
     for (i, item) in items.iter().enumerate() {
+        if !matches(item, filter) {
+            continue;
+        }
         let response = match &item.kind {
             ItemKind::Folder(children, _) => {
+                let inner = if contains(&item.name, filter) {
+                    ""
+                } else {
+                    filter
+                };
                 egui::CollapsingHeader::new(&item.name)
-                    .id_salt(&item.path)
+                    .id_salt((&item.path, !filter.is_empty()))
                     .default_open(true)
                     .show(ui, |ui| {
-                        action = action.take().or(show(ui, children, selected, folders));
+                        action = action
+                            .take()
+                            .or(show(ui, children, selected, folders, inner));
                     })
                     .header_response
             }

@@ -1497,7 +1497,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | 2 | `feature/item-settings` | A settings window for the collection and for a folder: headers, auth, variables, scripts, tests, docs, tags and request settings. | Done |
 | 3 | `feature/network-settings` | The proxy and the client certificates of the collection. A control for the parent of an environment. | Done |
 | 4 | `feature/tree-edit` | Duplicate a request or a folder. Move it up, down, or into a different folder. | Done |
-| 5 | `feature/search` | A filter for the tree, and a search in the response body. | |
+| 5 | `feature/search` | A filter for the tree, and a search in the response body. | Done |
 
 Target 1 comes first, because target 2 uses the same editors.
 
@@ -1575,3 +1575,17 @@ Design of target 4, duplicate and move:
 | `an_item_moves_to_a_folder` | A request, a folder, a file name in use, and a folder into itself. |
 | `tabs_follow_a_move` | The path of open tabs, unsaved changes, and no false change mark. |
 | `the_tree_menu_duplicates_and_moves` | Each menu item in the window. |
+
+Design of target 5, filter and search:
+
+- The field "Filter requests" above the tree shows the requests with the text in their name, method or URL. A folder shows when its name or one of its items matches. All folders are open during a filter, and get their earlier state back after it. Upper and lower case are the same.
+- The Body and the Raw tab of a response have a search field, the number of matches, "Previous" and "Next". Command+F selects the field. Enter goes to the next match, and Shift+Enter to the previous one.
+- Tern marks each match and scrolls to the current one. It stops at 1000 matches, because a mark on each letter of a large body is slow.
+- The search in a response ignores the case of the letters A to Z only.
+
+| Test | What it checks |
+|---|---|
+| `find_ignores_the_case_and_has_a_limit`, `matches_split_the_colored_parts` | The positions of the matches and the marks over JSON colors. |
+| `a_response_can_be_searched` | The number of matches, next and previous, Enter, no match, and the change to the Raw tab. |
+| `the_search_scrolls_to_the_match` | A match at the end of a long body. |
+| `the_tree_can_be_filtered` | Name, method, URL, folder name, no match, and the state of a closed folder. |

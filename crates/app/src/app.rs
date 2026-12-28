@@ -179,6 +179,7 @@ pub struct App {
     cookies_open: bool,
     asking: Option<Asking>,
     item_settings: Option<ItemSettings>,
+    filter: String,
 }
 
 struct Asking {
@@ -224,6 +225,7 @@ impl App {
             Ok(mut collection) => {
                 collection.load_secrets(self.secrets.0.as_ref());
                 self.env_manager = None;
+                self.filter.clear();
                 self.runtime.clear();
                 self.environment = self
                     .environment
@@ -972,12 +974,34 @@ impl App {
                             collection_settings = true;
                         }
                     });
+                    ui.horizontal(|ui| {
+                        let clear = !self.filter.is_empty() && ui.button("Clear").clicked();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .hint_text("Filter requests")
+                                .desired_width(ui.available_width()),
+                        )
+                        .accessible_name("Filter requests");
+                        if clear {
+                            self.filter.clear();
+                        }
+                    });
+                    let filter = self.filter.trim();
                     egui::ScrollArea::vertical().show(ui, |ui| {
+                        if !filter.is_empty()
+                            && !collection
+                                .items
+                                .iter()
+                                .any(|item| tree::matches(item, filter))
+                        {
+                            ui.weak("No request matches.");
+                        }
                         action = tree::show(
                             ui,
                             &collection.items,
                             self.selected(),
                             &collection.folder_paths(),
+                            filter,
                         );
                         ui.separator();
                         runtime_panel(ui, &mut runtime);
@@ -3035,6 +3059,48 @@ mod tests {
             harness.get_by_label_contains(label).click();
             harness.run();
         }
+    }
+
+    #[test]
+    fn the_tree_can_be_filtered() {
+        let (_dir, mut harness) = in_folder();
+        let app = &mut harness.state_mut().0;
+        app.tabs.clear();
+        let collection = app.collection.as_mut().unwrap();
+        for item in &mut collection.items {
+            if let collection::ItemKind::Request(file) = &mut item.kind {
+                let http = file.http.as_mut().unwrap();
+                http.method = Some("PATCH".into());
+                http.url = Some("http://shop.test".into());
+            }
+        }
+        harness.run();
+        harness.get_by_label("users").click();
+        harness.run();
+        for (filter, shown) in [
+            ("", vec!["r", "users"]),
+            ("LIST", vec!["users", "list"]),
+            ("user", vec!["users", "list"]),
+            ("patch", vec!["r"]),
+            ("Shop.", vec!["r"]),
+            ("zzz", vec!["No request matches."]),
+            ("", vec!["r", "users"]),
+        ] {
+            harness.state_mut().0.filter = filter.into();
+            harness.run();
+            for label in ["r", "users", "list", "No request matches."] {
+                let found = harness.query_by_label(label).is_some();
+                assert_eq!(found, shown.contains(&label), "{filter}: {label}");
+            }
+        }
+        harness.get_by_label("Filter requests").focus();
+        harness.run();
+        harness.get_by_label("Filter requests").type_text("list");
+        harness.run();
+        assert_eq!(harness.state().0.filter, "list");
+        harness.get_by_label("Clear").click();
+        harness.run();
+        assert_eq!(harness.state().0.filter, "");
     }
 
     #[test]

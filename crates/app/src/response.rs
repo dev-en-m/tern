@@ -1,9 +1,12 @@
 use std::time::Duration;
 
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32};
-use egui_extras::syntax_highlighting::{CodeTheme, code_view_ui};
+use egui_extras::syntax_highlighting::{CodeTheme, highlight};
 use engine::{EngineError, Response};
 use script::{Check, ConsoleLine, Level, Outcome};
+
+use crate::search::Search;
 
 pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -105,6 +108,11 @@ fn outcome_label(ui: &mut egui::Ui, outcome: Outcome) {
     ui.colored_label(color, text);
 }
 
+fn plain_job(ui: &egui::Ui, text: &str) -> LayoutJob {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    LayoutJob::simple(text.into(), font, ui.visuals().text_color(), f32::INFINITY)
+}
+
 fn console_view(ui: &mut egui::Ui, console: &[ConsoleLine]) {
     if console.is_empty() {
         ui.weak("No console output");
@@ -156,6 +164,7 @@ pub struct ResponseView {
     pub tab: Tab,
     pub console: Vec<ConsoleLine>,
     pub script_error: Option<String>,
+    search: Search,
 }
 
 impl ResponseView {
@@ -177,6 +186,7 @@ impl ResponseView {
             tab: Tab::Body,
             console: Vec::new(),
             script_error: None,
+            search: Search::default(),
         }
     }
 }
@@ -191,6 +201,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
         tab,
         console,
         script_error,
+        search,
     } = view;
     let response = match result {
         Ok(response) => response,
@@ -209,6 +220,10 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
     if let Some(error) = script_error {
         ui.colored_label(ui.visuals().error_fg_color, error.as_str());
     }
+    let find = Search::shortcut(ui);
+    if find && *tab != Tab::Raw {
+        *tab = Tab::Body;
+    }
     ui.horizontal(|ui| {
         ui.selectable_value(tab, Tab::Body, "Body");
         ui.selectable_value(tab, Tab::Headers, "Headers");
@@ -218,6 +233,10 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
         ui.selectable_value(tab, Tab::Console, "Console");
         save_clicked = ui.button("Save response").clicked();
     });
+    let has_text = !response.body.is_empty() && !large;
+    if *tab == Tab::Raw || (*tab == Tab::Body && has_text) {
+        ui.horizontal(|ui| search.bar(ui, find));
+    }
     ui.separator();
     egui::ScrollArea::both()
         .auto_shrink(false)
@@ -231,13 +250,12 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
             Tab::Body => match pretty {
                 Some(json) => {
                     let theme = CodeTheme::from_memory(ui.ctx(), ui.style());
-                    code_view_ui(ui, &theme, json, "json");
+                    let job = highlight(ui.ctx(), ui.style(), &theme, json, "json");
+                    search.text(ui, 0, job);
                 }
                 None => {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(text.as_str()).monospace())
-                            .selectable(true),
-                    );
+                    let job = plain_job(ui, text);
+                    search.text(ui, 0, job);
                 }
             },
             Tab::Headers => {
@@ -282,10 +300,8 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
                 if large {
                     ui.weak("Showing the first 2 MB.");
                 }
-                ui.add(
-                    egui::Label::new(egui::RichText::new(raw.as_str()).monospace())
-                        .selectable(true),
-                );
+                let job = plain_job(ui, raw);
+                search.text(ui, 1, job);
             }
         });
     save_clicked
@@ -324,6 +340,82 @@ mod tests {
             level,
             text: text.into(),
         }
+    }
+
+    fn searchable(body: &str) -> Harness<'static, ResponseView> {
+        let response = with_body(Some("application/json"), body.as_bytes());
+        let view = ResponseView::new(Vec::new(), Ok(response));
+        Harness::new_ui_state(
+            |ui, view| {
+                show(ui, view);
+            },
+            view,
+        )
+    }
+
+    fn find(harness: &mut Harness<'static, ResponseView>, text: &str) {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        harness.run();
+        harness.get_by_label("Find in response").type_text(text);
+        harness.run();
+    }
+
+    #[test]
+    fn a_response_can_be_searched() {
+        let mut harness = searchable(r#"{"id":1,"ID":2,"x":"id"}"#);
+        harness.state_mut().tab = Tab::Headers;
+        harness.run();
+        assert!(harness.query_by_label("Find in response").is_none());
+        find(&mut harness, "id");
+        harness.get_by_label("1 of 3");
+        for (button, status) in [
+            ("Next", "2 of 3"),
+            ("Previous", "1 of 3"),
+            ("Previous", "3 of 3"),
+        ] {
+            harness.get_by_label(button).click();
+            harness.run();
+            harness.get_by_label(status);
+        }
+        harness.get_by_label("Find in response").focus();
+        harness.run();
+        for (modifiers, status) in [
+            (egui::Modifiers::NONE, "1 of 3"),
+            (egui::Modifiers::SHIFT, "3 of 3"),
+        ] {
+            harness.key_press_modifiers(modifiers, egui::Key::Enter);
+            harness.run();
+            harness.get_by_label(status);
+        }
+        find(&mut harness, "zz");
+        harness.get_by_label("No match");
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        harness.get_by_label("No match");
+    }
+
+    #[test]
+    fn the_raw_tab_has_its_own_matches() {
+        let mut harness = searchable(&"1".repeat(2000));
+        find(&mut harness, "1");
+        harness.get_by_label("1 of 1000+");
+        harness.get_by_label("Raw").click();
+        harness.run();
+        find(&mut harness, "x");
+        harness.get_by_label("No match");
+        assert_eq!(harness.state().tab, Tab::Raw);
+    }
+
+    #[test]
+    fn the_search_scrolls_to_the_match() {
+        let mut harness = searchable(&format!("{}needle", "line\n".repeat(500)));
+        let top = |harness: &Harness<'static, ResponseView>| {
+            harness.get_by_label_contains("needle").rect().top()
+        };
+        let before = top(&harness);
+        find(&mut harness, "needle");
+        harness.get_by_label("1 of 1");
+        assert!(top(&harness) < before - 1000.0);
     }
 
     #[test]
