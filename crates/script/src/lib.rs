@@ -1,8 +1,13 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
-use rquickjs::{CatchResultExt, CaughtError, Coerced, Context as JsContext, Ctx, Promise, Runtime};
+use rquickjs::{
+    CatchResultExt, CaughtError, Coerced, Context as JsContext, Ctx, Function, Promise, Runtime,
+};
 use serde_json::{Value, json};
 
 pub type Map = BTreeMap<String, String>;
@@ -13,14 +18,37 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    pub timeout_ms: u64,
+    pub max_redirects: Option<u64>,
+    pub raw_response: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Response {
     pub status: u16,
+    pub status_text: String,
+    pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
     pub time_ms: u64,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Info {
+    pub name: String,
+    pub tags: Vec<String>,
+    pub auth: String,
+    pub mode: String,
+    pub path_params: Vec<(String, String)>,
+    pub environment: Option<String>,
+    pub collection: String,
+    pub folder: String,
+    pub variables: Map,
+    pub original_environment: Map,
+    pub collection_variables: Map,
+    pub folder_variables: Map,
+    pub request_variables: Map,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +66,7 @@ pub struct ConsoleLine {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Context {
+    pub info: Info,
     pub request: Request,
     pub response: Option<Response>,
     pub runtime: Map,
@@ -76,10 +105,15 @@ pub struct ScriptError {
 }
 
 pub const TIME_LIMIT: Duration = Duration::from_secs(5);
+const SLEEP_LIMIT: Duration = Duration::from_secs(60);
 
 const SHOWN: usize = 200;
 
 const CHAI: &str = include_str!("../vendor/chai.js");
+
+const STATE: &str = "JSON.stringify(__s, (_, v) => (typeof v === 'string' ? v.toWellFormed() : v))";
+
+const FUNCTIONS: &str = include_str!("functions.js");
 
 const CHECKS: &str = r#"
 const literal = (t) => {
@@ -166,13 +200,18 @@ const __s = JSON.parse(__input);
 const __text = (v) => (typeof v === "string" ? v : JSON.stringify(v));
 const __parse = (t) => { try { return JSON.parse(t); } catch (e) { return t; } };
 const __short = (t) => { const c = [...t]; return c.length > __shown ? c.slice(0, __shown).join("") + "…" : t; };
+const __name = (n) => {
+  if (!n) throw new Error("A variable needs a name.");
+  if (!/^[\w-.]*$/.test(n)) {
+    throw new Error(`Variable name: "${n}" contains invalid characters! Names must only contain alpha-numeric characters, "-", "_", "."`);
+  }
+};
 const __print = (level) => (...a) => { __s.console.push([level, a.map(__text).join(" ")]); };
 globalThis.console = { log: __print("log"), info: __print("log"), warn: __print("warn"), error: __print("error") };
 globalThis.bru = {
-  getVar: (n) => __s.vars[n],
-  setVar: (n, v) => { __s.vars[n] = __text(v); },
-  getEnvVar: (n) => (__s.env ? __s.env[n] : undefined),
+  setVar: (n, v) => { __name(n); __s.vars[n] = __text(v); },
   setEnvVar: (n, v) => {
+    __name(n);
     if (!__s.env) throw new Error("No environment is selected.");
     __s.env[n] = __text(v);
     __s.envChanges[n] = __text(v);
@@ -211,17 +250,6 @@ globalThis.test = async (name, fn) => {
     __s.tests.push([String(name), String(e && e.message !== undefined ? e.message : e), "failed"]);
   }
 };
-if (__s.res) {
-  const r = __s.res;
-  globalThis.res = {
-    status: r.status, headers: r.headers, body: __parse(r.body), responseTime: r.time,
-    getStatus: () => r.status,
-    getHeader: (n) => r.headers[String(n).toLowerCase()],
-    getHeaders: () => r.headers,
-    getBody: () => __parse(r.body),
-    getResponseTime: () => r.time,
-  };
-}
 "#;
 
 fn pairs(list: &[(String, String)]) -> Value {
@@ -230,19 +258,43 @@ fn pairs(list: &[(String, String)]) -> Value {
 
 fn input(context: &Context) -> String {
     let response = context.response.as_ref().map(|r| {
-        let headers: serde_json::Map<String, Value> = r
-            .headers
-            .iter()
-            .map(|(k, v)| (k.to_lowercase(), Value::String(v.clone())))
-            .collect();
-        json!({"status": r.status, "headers": headers, "body": r.body, "time": r.time_ms})
+        json!({
+            "status": r.status,
+            "statusText": r.status_text,
+            "url": r.url,
+            "headers": pairs(&r.headers),
+            "body": r.body,
+            "time": r.time_ms,
+            "size": r.size,
+        })
     });
+    let info = &context.info;
     json!({
+        "info": {
+            "name": info.name,
+            "tags": info.tags,
+            "auth": info.auth,
+            "mode": info.mode,
+            "pathParams": pairs(&info.path_params),
+            "environment": info.environment,
+            "collection": info.collection,
+            "folder": info.folder,
+            "variables": info.variables,
+            "originalEnvironment": info.original_environment,
+            "levels": {
+                "Collection": info.collection_variables,
+                "Folder": info.folder_variables,
+                "Request": info.request_variables,
+            },
+        },
         "req": {
             "method": context.request.method,
             "url": context.request.url,
             "headers": pairs(&context.request.headers),
             "body": context.request.body,
+            "timeout": context.request.timeout_ms,
+            "maxRedirects": context.request.max_redirects,
+            "raw": context.request.raw_response,
         },
         "res": response,
         "vars": context.runtime,
@@ -280,6 +332,12 @@ fn apply(state: &Value, context: &mut Context) {
         })
         .collect();
     context.request.body = request["body"].as_str().map(String::from);
+    context.request.timeout_ms = request["timeout"].as_u64().unwrap_or_default();
+    context.request.max_redirects = request["maxRedirects"].as_u64();
+    context.request.raw_response = request["raw"] == Value::Bool(true);
+    if let Some(response) = &mut context.response {
+        response.body = state["res"]["body"].as_str().unwrap_or_default().into();
+    }
     context.runtime = strings(&state["vars"]);
     context.environment = state["env"].is_object().then(|| strings(&state["env"]));
     context.env_changes = strings(&state["envChanges"]);
@@ -385,9 +443,25 @@ fn execute(
 ) -> Result<(), ScriptError> {
     let runtime = Runtime::new().expect("QuickJS starts");
     runtime.set_memory_limit(64 * 1024 * 1024);
-    let deadline = Instant::now() + limit;
-    let late = move || Instant::now() > deadline;
-    runtime.set_interrupt_handler(Some(Box::new(late)));
+    let deadline = Rc::new(Cell::new(Instant::now() + limit));
+    let clock = deadline.clone();
+    let late = move || Instant::now() > clock.get();
+    runtime.set_interrupt_handler(Some(Box::new(late.clone())));
+    let left = Cell::new(SLEEP_LIMIT);
+    let sleep = move |ms: f64| {
+        let wanted = Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default();
+        let allowed = wanted <= left.get();
+        if allowed {
+            thread::sleep(wanted);
+            left.set(left.get() - wanted);
+            deadline.set(deadline.get() + wanted);
+        }
+        allowed
+    };
+    let fill = |text: String, variables: String| {
+        let variables = serde_json::from_str(&variables).unwrap_or_default();
+        engine::interpolate_text(&text, &variables)
+    };
     let js = JsContext::full(&runtime).expect("QuickJS context starts");
     let started = js.with(|ctx| {
         let globals = ctx.globals();
@@ -399,7 +473,14 @@ fn execute(
         globals
             .set("__assertions", assertions)
             .expect("assertions are set");
+        globals
+            .set("__sleep", Function::new(ctx.clone(), sleep))
+            .expect("sleep is set");
+        globals
+            .set("__fill", Function::new(ctx.clone(), fill))
+            .expect("fill is set");
         ctx.eval::<(), _>(PRELUDE).expect("prelude runs");
+        ctx.eval::<(), _>(FUNCTIONS).expect("functions run");
         evaluate(&ctx, code)
             .and_then(|promise| globals.set("__promise", promise))
             .catch(&ctx)
@@ -409,7 +490,7 @@ fn execute(
     let timed_out = late();
     runtime.set_interrupt_handler(None);
     js.with(|ctx| {
-        let state: String = ctx.eval("JSON.stringify(__s)").expect("state is JSON");
+        let state: String = ctx.eval(STATE).expect("state is JSON");
         apply(
             &serde_json::from_str(&state).expect("state is JSON"),
             context,

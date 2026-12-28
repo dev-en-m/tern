@@ -32,7 +32,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
 - Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomFirstName}}`. All variables of Bruno have a value. The word lists come from [Faker](https://fakerjs.dev/) (MIT license).
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
-- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
+- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `bru.interpolate`, `bru.sleep`, `req`, `res`, and `console`. `req` and `res` have the functions of Bruno, for example `req.getPath()`, `req.deleteHeader()`, `req.setTimeout()`, `res.getSize()`, and `res('orders.items.id')`. The output shows in the Console tab of the response.
 - Editors for all parts of a request: variables, "after the response" variables, scripts, assertions, tests, docs (Markdown text), and tags.
 - Settings of a collection and of a folder: headers, auth, variables, scripts, tests, docs, and request settings. Use the **Settings** button next to the name of the collection, or **Settings** in the menu of a folder.
 - Proxy and client certificates: change them in the settings of the collection.
@@ -59,7 +59,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.7
+## Not supported
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
@@ -69,7 +69,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - NTLM with extended protection (channel binding), and Kerberos.
 - AWS profiles that use a role, SSO, or another program for the keys.
-- `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
+- `bru.runRequest`, `bru.sendRequest`, `bru.runner`, `bru.getTestResults`, `req.onFail`, `res.getDataBuffer`, `require`, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
 - The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
 - gRPC and WebSocket requests, and the schema of a GraphQL server.
 - `.bru` collections.
@@ -84,7 +84,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
 - Cookies stay in memory only. They are lost when you close Tern. The "Cookies" button next to "Preferences" shows and deletes them.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
-- Scripts run in an embedded JavaScript engine (QuickJS) with no access to the file system or the network. A script stops after 5 seconds and can use at most 64 MB of memory.
+- Scripts run in an embedded JavaScript engine (QuickJS) with no access to the file system or the network. A script stops after 5 seconds, without the time of `bru.sleep`, and can use at most 64 MB of memory.
 - A script can read and change the request, the variables, and the environment. Open only collections that you trust.
 
 ## Build

@@ -1,7 +1,8 @@
 use std::path::Path;
+use std::time::Duration;
 
 use collection::{
-    Auth, AuthField, Body, BodyField, GraphqlBody, HttpDetails, KeyValue, ScriptLevel,
+    Auth, AuthField, Body, BodyField, GraphqlBody, HttpDetails, KeyValue, ParamKind, ScriptLevel,
 };
 use engine::{EngineError, Response, Variables};
 use script::{Assertion, Check, ConsoleLine, Context, ScriptError};
@@ -79,6 +80,24 @@ fn apply_body(http: &mut HttpDetails, before: Option<String>, after: Option<Stri
     }
 }
 
+fn auth_mode(auth: Option<&AuthField>) -> &'static str {
+    match auth {
+        Some(AuthField::Known(auth)) => match auth {
+            Auth::Basic { .. } => "basic",
+            Auth::Bearer { .. } => "bearer",
+            Auth::Digest { .. } => "digest",
+            Auth::Wsse { .. } => "wsse",
+            Auth::Apikey { .. } => "apikey",
+            Auth::Ntlm { .. } => "ntlm",
+            Auth::Oauth1(_) => "oauth1",
+            Auth::Oauth2(_) => "oauth2",
+            Auth::Awsv4(_) => "awsv4",
+            Auth::EdgeGrid(_) => "edgegrid",
+        },
+        _ => "none",
+    }
+}
+
 fn to_request(http: &HttpDetails) -> script::Request {
     script::Request {
         method: http.method.clone().unwrap_or_else(|| "GET".into()),
@@ -90,6 +109,7 @@ fn to_request(http: &HttpDetails) -> script::Request {
             .map(|h| (h.name.clone(), h.value.clone()))
             .collect(),
         body: text_body(http),
+        ..Default::default()
     }
 }
 
@@ -105,6 +125,12 @@ fn apply_request(http: &mut HttpDetails, request: script::Request) {
     let before = text_body(http);
     http.method = Some(request.method);
     http.url = Some(request.url);
+    let kept = |name: &str| {
+        let mut names = request.headers.iter().map(|(name, _)| name);
+        names.any(|other| other.eq_ignore_ascii_case(name))
+    };
+    http.headers
+        .retain(|h| h.disabled == Some(true) || kept(&h.name));
     for (name, value) in request.headers {
         match http
             .headers
@@ -126,9 +152,12 @@ fn apply_request(http: &mut HttpDetails, request: script::Request) {
 fn to_response(response: &engine::Response) -> script::Response {
     script::Response {
         status: response.status,
+        status_text: response.status_text.clone(),
+        url: response.url.clone(),
         headers: response.headers.clone(),
         body: String::from_utf8_lossy(&response.body).into_owned(),
         time_ms: response.duration.as_millis() as u64,
+        size: response.size_bytes,
     }
 }
 
@@ -194,8 +223,22 @@ fn assertions(prepared: &Prepared, variables: &Variables) -> Vec<Assertion> {
 }
 
 pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
+    let path_params = prepared.http.params.iter();
+    let path_params = path_params.filter(|p| p.kind == ParamKind::Path && p.disabled != Some(true));
     let mut context = Context {
-        request: to_request(&prepared.http),
+        info: script::Info {
+            auth: auth_mode(prepared.http.auth.as_ref()).into(),
+            path_params: path_params
+                .map(|p| (p.name.clone(), p.value.clone()))
+                .collect(),
+            variables: prepared.options.variables.clone(),
+            original_environment: prepared.environment.clone().unwrap_or_default(),
+            ..prepared.info.clone()
+        },
+        request: script::Request {
+            timeout_ms: prepared.options.timeout.as_millis() as u64,
+            ..to_request(&prepared.http)
+        },
         runtime: prepared.runtime.clone(),
         environment: prepared.environment.clone(),
         process_env: prepared.process_env.clone(),
@@ -212,6 +255,13 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         }
         apply_request(&mut http, context.request.clone());
         merge_variables(&mut options.variables, prepared, &context);
+        if context.request.timeout_ms > 0 {
+            options.timeout = Duration::from_millis(context.request.timeout_ms);
+        }
+        if let Some(count) = context.request.max_redirects {
+            options.follow_redirects = true;
+            options.max_redirects = count as usize;
+        }
         engine::send(&http, base_dir, &options)
     });
     let mut tests = Vec::new();
@@ -324,6 +374,73 @@ mod tests {
         let error = outcome.script_error.unwrap();
         assert!(error.contains("Action error (variable bad): "), "{error}");
         assert!(error.contains("Action error (variable worse): "), "{error}");
+    }
+
+    #[test]
+    fn scripts_change_headers_timeout_and_redirects() {
+        let server = MockServer::start();
+        let slow = server.mock(|when, then| {
+            when.path("/slow").header_missing("x-old");
+            then.status(200).delay(Duration::from_secs(2));
+        });
+        server.mock(|when, then| {
+            when.path("/start");
+            then.status(302).header("location", "/end");
+        });
+        server.mock(|when, then| {
+            when.path("/end");
+            then.status(200);
+        });
+        let code = "req.deleteHeader('x-old'); req.setTimeout(100);";
+        let dir = collection(
+            &request(&server.url("/slow"), &[("before-request", code)]),
+            "",
+        );
+        let outcome = run(&dir, &Variables::new());
+        assert!(matches!(outcome.result, Err(EngineError::Timeout)));
+        slow.assert();
+        for (count, status, url) in [(0, 302, "/start"), (3, 200, "/end")] {
+            let code = format!("req.setMaxRedirects({count}); req.setTimeout(0);");
+            let text = request(&server.url("/start"), &[("before-request", &code)]);
+            let dir = collection(&format!("{text}settings:\n  followRedirects: false\n"), "");
+            let response = run(&dir, &Variables::new()).result.unwrap();
+            assert_eq!((response.status, response.url), (status, server.url(url)));
+        }
+    }
+
+    #[test]
+    fn scripts_know_the_request_and_the_collection() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let code = "console.log(bru.getCollectionName(), bru.getEnvName(), bru.cwd(), req.getTags(), req.getPath(), req.getAuthMode(), req.getExecutionMode(), bru.getRequestVar('own'));";
+        for (auth, mode) in [
+            ("{type: basic}", "basic"),
+            ("{type: bearer}", "bearer"),
+            ("{type: digest}", "digest"),
+            ("{type: wsse}", "wsse"),
+            ("{type: apikey}", "apikey"),
+            ("{type: ntlm}", "ntlm"),
+            ("{type: oauth1}", "oauth1"),
+            ("{type: oauth2, flow: client_credentials}", "oauth2"),
+            ("{type: awsv4}", "awsv4"),
+            ("{type: akamai-edgegrid}", "edgegrid"),
+            ("{type: new}", "none"),
+        ] {
+            let text = format!(
+                "info: {{tags: [a, 5]}}\nhttp:\n  url: \"{}/:id\"\n  params: [{{name: id, value: \"7\", type: path}}, {{name: q, value: q, type: query}}]\n  auth: {auth}\nruntime:\n  variables: [{{name: own, value: o}}]\n  scripts:\n    - type: before-request\n      code: {code:?}\n",
+                server.base_url()
+            );
+            let dir = collection(&text, "");
+            let outcome = run(&dir, &Variables::new());
+            let root = load_collection(dir.path()).unwrap().root;
+            assert_eq!(
+                outcome.console[0].text,
+                format!("T local {} [\"a\"] /7 {mode} standalone o", root.display())
+            );
+        }
     }
 
     #[test]

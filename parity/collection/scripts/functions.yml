@@ -1,0 +1,58 @@
+info:
+  name: functions
+  type: http
+  seq: 7
+  tags:
+    - smoke
+
+http:
+  method: POST
+  url: "{{baseUrl}}/scripts/functions/:id?a=1&b=2"
+  params:
+    - name: a
+      value: "1"
+      type: query
+    - name: b
+      value: "2"
+      type: query
+    - name: id
+      value: "7"
+      type: path
+  headers:
+    - name: X-Gone
+      value: gone
+    - name: X-Kept
+      value: kept
+  body:
+    type: json
+    data: '{"a": 1}'
+  auth:
+    type: bearer
+    token: t
+runtime:
+  variables:
+    - name: own
+      value: "{{userId}}-own"
+  scripts:
+    - type: before-request
+      code: |-
+        const all = [
+          req.getPath(), req.getQueryString(), req.getAuthMode(), req.getName(), req.getTags(),
+          req.getPathParams(), req.getExecutionMode(), bru.getEnvName(), bru.getCollectionName(),
+          bru.isSafeMode(), bru.getRequestVar("own"), bru.interpolate("{{own}}/{{none}}"),
+        ];
+        req.deleteHeader("X-Gone");
+        req.headerList.add("X-List", "1");
+        req.headerList.upsert({ key: "X-Kept", value: "new" });
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));
+        await bru.sleep(5);
+    - type: after-response
+      code: |-
+        const all = [
+          res("path"), res.getStatusText(), res.getHeader("Content-Type"), res.getUrl().split("/scripts")[1],
+          res.headerList.get("content-type"), res.getSize(),
+        ];
+        all.push(res("..token"), res("[?].path", { token: "from-response" }), res("[?]", (r) => r.path));
+        res.setBody({ changed: true });
+        all.push(res.getBody());
+        bru.setVar("functions", encodeURIComponent(JSON.stringify(all)));

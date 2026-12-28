@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use script::{
-    ConsoleLine, Context, Level, Map, Request, Response, ScriptError, run, run_with_limit,
+    ConsoleLine, Context, Info, Level, Map, Request, Response, ScriptError, run, run_with_limit,
 };
 
 fn map(pairs: &[(&str, &str)]) -> Map {
@@ -18,10 +18,31 @@ fn context() -> Context {
             url: "{{host}}/users".into(),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some(r#"{"name":"ada"}"#.into()),
+            timeout_ms: 3000,
+            ..Default::default()
         },
         runtime: map(&[("a", "1")]),
         environment: Some(map(&[("host", "http://h")])),
         process_env: map(&[("SECRET", "p")]),
+        info: Info {
+            name: "Create".into(),
+            tags: vec!["smoke".into()],
+            auth: "basic".into(),
+            mode: "cli".into(),
+            path_params: vec![("id".into(), "7".into()), ("empty".into(), "".into())],
+            environment: Some("local".into()),
+            collection: "Shop".into(),
+            folder: "/shop".into(),
+            variables: map(&[
+                ("host", "http://h"),
+                ("team", "{{host}}/t"),
+                ("over", "own"),
+            ]),
+            original_environment: map(&[("host", "http://h"), ("over", "env")]),
+            collection_variables: map(&[("team", "{{host}}/t")]),
+            folder_variables: map(&[("f", "1")]),
+            request_variables: map(&[("over", "own")]),
+        },
         ..Default::default()
     }
 }
@@ -29,12 +50,15 @@ fn context() -> Context {
 fn response() -> Response {
     Response {
         status: 201,
+        status_text: "Created".into(),
+        url: "http://h/users".into(),
         headers: vec![
             ("Content-Type".into(), "application/json".into()),
             ("X-Id".into(), "7".into()),
         ],
         body: r#"{"token":"t1","user":{"id":7}}"#.into(),
         time_ms: 42,
+        size: 30,
     }
 }
 
@@ -132,6 +156,8 @@ fn req_interface() {
                 ("X-Trace".into(), "9".into())
             ],
             body: Some(r#"{"name":"grace"}"#.into()),
+            timeout_ms: 3000,
+            ..Default::default()
         }
     );
     let mut c = Context::default();
@@ -274,4 +300,327 @@ fn scripts_do_not_share_state() {
 fn memory_is_limited() {
     let e = error("const a = []; while (true) { a.push(new Array(1000000).fill(1)); }");
     assert!(e.message.contains("memory"), "{}", e.message);
+}
+
+fn log(code: &str, context: &mut Context) -> String {
+    context.console.clear();
+    ok(&format!("console.log({code})"), context);
+    context.console.last().unwrap().text.clone()
+}
+
+fn answered() -> Context {
+    Context {
+        response: Some(response()),
+        ..context()
+    }
+}
+
+#[test]
+fn request_functions() {
+    let mut c = context();
+    c.request.url = "https://me:pw@API.test:8080/users/:id/:empty/:other?a=1&b=2?#top".into();
+    for (code, expected) in [
+        ("req.getHost()", "api.test:8080"),
+        ("req.getPath()", "/users/7/:empty/:other"),
+        ("req.getQueryString()", "a=1&b=2?"),
+        (
+            "req.getPathParams()[0]",
+            r#"{"name":"id","value":"7","type":"path"}"#,
+        ),
+        ("req.getAuthMode(), req.getExecutionMode()", "basic cli"),
+        ("req.getName(), req.name", "Create Create"),
+        ("req.getTags(), req.tags", r#"["smoke"] ["smoke"]"#),
+        ("req.getTimeout(), req.timeout", "3000 3000"),
+        ("req.method, req.body.name", "POST ada"),
+        ("req.headers", r#"{"Content-Type":"application/json"}"#),
+    ] {
+        assert_eq!(log(code, &mut c), expected, "{code}");
+    }
+    c.request.url = "{{Host}}".into();
+    assert_eq!(
+        log("req.getHost() + '|' + req.getPath() + '|'", &mut c),
+        "{{Host}}||"
+    );
+    c.request.url = "http://a.test?x".into();
+    assert_eq!(log("req.getPath() + req.getQueryString()", &mut c), "/x");
+    ok("req.setTimeout(50.7); req.setMaxRedirects(2)", &mut c);
+    assert_eq!(
+        (c.request.timeout_ms, c.request.max_redirects),
+        (50, Some(2))
+    );
+    ok("req.setTimeout('x'); req.setMaxRedirects(-1)", &mut c);
+    assert_eq!(
+        (c.request.timeout_ms, c.request.max_redirects),
+        (0, Some(0))
+    );
+}
+
+#[test]
+fn request_header_functions() {
+    let mut c = context();
+    ok("req.setHeaders({ a: 1, B: 'x', c: 'y' })", &mut c);
+    assert_eq!(
+        log("req.getHeaders()", &mut c),
+        r#"{"a":"1","B":"x","c":"y"}"#
+    );
+    ok(
+        "req.deleteHeader('b'); req.deleteHeaders(['A', 'none'])",
+        &mut c,
+    );
+    assert_eq!(c.request.headers, [("c".to_string(), "y".to_string())]);
+}
+
+#[test]
+fn response_functions() {
+    let mut c = answered();
+    let headers = &mut c.response.as_mut().unwrap().headers;
+    for value in ["a=1", "b=2"] {
+        headers.push(("Set-Cookie".into(), value.into()));
+        headers.push(("X-Id".into(), value.into()));
+    }
+    for (code, expected) in [
+        ("res.getStatusText(), res.statusText", "Created Created"),
+        ("res.getUrl(), res.url", "http://h/users http://h/users"),
+        ("res.getHeader('SET-cookie')", r#"["a=1","b=2"]"#),
+        ("res.headers['x-id']", "7, a=1, b=2"),
+        ("res.getSize()", r#"{"header":121,"body":30,"total":151}"#),
+        ("typeof res, res('user.id')", "function 7"),
+    ] {
+        assert_eq!(log(code, &mut c), expected, "{code}");
+    }
+    ok(
+        "res.setBody({ a: 'é' }); console.log(res.body.a, res.getBody().a)",
+        &mut c,
+    );
+    assert_eq!(c.console.last().unwrap().text, "é é");
+    assert_eq!(log("res.getBody().a", &mut c), "é");
+    assert_eq!(
+        log("(res.setBody('é\\ud800'), res.getSize().body)", &mut c),
+        "5"
+    );
+    assert_eq!(log("(res.setBody(null), res.getSize().body)", &mut c), "0");
+    let mut c = answered();
+    ok("req.disableParsingResponseJson()", &mut c);
+    assert!(c.request.raw_response);
+    assert_eq!(
+        log("typeof res.body, typeof res.getBody()", &mut c),
+        "string string"
+    );
+}
+
+#[test]
+fn the_body_query_of_bruno() {
+    let mut c = answered();
+    c.response.as_mut().unwrap().body = r#"{"id":0,"orders":[{"id":1,"items":[{"id":10,"n":2},{"id":11,"n":null}]},{"id":2,"items":[{"id":20,"n":5}]},null]}"#.into();
+    for (code, expected) in [
+        ("res('orders.id')", "[1,2]"),
+        ("res('orders.items.id')", "[10,11,20]"),
+        ("res('orders[1].items[0].n')", "5"),
+        ("res('orders.0.id')", "1"),
+        ("res('..id')", "[0,1,10,11,2,20]"),
+        ("res('..items[0].id')", "10"),
+        ("res('orders[?].id', { id: 2 })", "[2]"),
+        ("res('..items[?].id', (i) => i.n > 1)", "[10,20]"),
+        ("res('..items[?]', (i) => i.n)", "[2,5]"),
+        ("res('orders[1][?]', (o) => o.id === 9)", "undefined"),
+        ("res('none.id')", "undefined"),
+        ("res('id.deeper')", "undefined"),
+        ("res('orders.none')", "undefined"),
+    ] {
+        assert_eq!(
+            log(&format!("String(JSON.stringify({code}))"), &mut c),
+            expected,
+            "{code}"
+        );
+    }
+    let e = run("res('orders[?]')", &mut c).unwrap_err();
+    assert_eq!(e.message, "Error: missing function for orders");
+}
+
+#[test]
+fn header_lists() {
+    let mut c = answered();
+    c.request.headers = vec![("A".into(), "1".into()), ("b".into(), "2".into())];
+    for (code, expected) in [
+        ("l.get('a'), l.get('x')", "1 "),
+        ("l.one('B')", r#"{"key":"b","value":"2"}"#),
+        ("l.idx(1).key, l.count()", "b 2"),
+        (
+            "l.has('B'), l.has('B', '3'), l.has({ key: 'a' })",
+            "true false true",
+        ),
+        (
+            "l.indexOf('B'), l.indexOf({ key: 'b', value: '3' }), l.indexOf('x')",
+            "1 -1 -1",
+        ),
+        ("l.find((h) => h.value === '2').key", "b"),
+        ("l.filter((h) => h.value > 1).length", "1"),
+        ("l.map((h) => h.key)", r#"["A","b"]"#),
+        ("l.reduce((sum, h) => sum + h.value, '')", "12"),
+        ("l.toObject()", r#"{"A":"1","b":"2"}"#),
+        (
+            "l.toString()",
+            "A: 1
+b: 2
+",
+        ),
+        ("l", r#"[{"key":"A","value":"1"},{"key":"b","value":"2"}]"#),
+        ("res.headerList.get('X-ID')", "7"),
+    ] {
+        assert_eq!(
+            log(&format!("...((l) => [{code}])(req.headerList)"), &mut c),
+            expected,
+            "{code}"
+        );
+    }
+    for (code, expected) in [
+        (
+            "l.each((h) => l.add(h.key + 'x', h.value)); l.remove('A')",
+            "b=2 Ax=1 bx=2",
+        ),
+        (
+            "console.log(l.upsert('a', 3), l.upsert({ key: 'n', value: 4 }), l.upsert({}))",
+            "a=3 b=2 n=4",
+        ),
+        (
+            "l.add('c: 5'); l.add('bad'); l.remove({ key: 'b' })",
+            "A=1 c=5",
+        ),
+        ("l.remove((h) => h.value === '1')", "b=2"),
+        ("l.populate('a: 9\\nz: 8\\n'); l.populate(5)", "A=1 b=2 z=8"),
+        ("l.repopulate([{ key: 'q', value: 1 }, null])", "q=1"),
+        ("l.assimilate([{ key: 'B', value: 7 }], true)", "B=7"),
+        (
+            "l.assimilate(res.headerList); l.assimilate(5, true)",
+            "A=1 b=2 content-type=application/json x-id=7",
+        ),
+    ] {
+        let mut c = c.clone();
+        ok(&format!("const l = req.headerList; {code}"), &mut c);
+        let found: Vec<String> = c
+            .request
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        assert_eq!(found.join(" "), expected, "{code}");
+    }
+    let e = run("res.headerList.add('a', 'b')", &mut c).unwrap_err();
+    assert!(e.message.contains("read-only"), "{}", e.message);
+}
+
+#[test]
+fn information_and_variable_levels() {
+    let mut c = context();
+    for (code, expected) in [
+        (
+            "bru.getEnvName(), bru.getCollectionName(), bru.cwd()",
+            "local Shop /shop",
+        ),
+        ("bru.isSafeMode()", "true"),
+        ("bru.getCollectionVar('team')", "http://h/t"),
+        ("bru.getFolderVar('f'), bru.getRequestVar('over')", "1 own"),
+        ("String(bru.getFolderVar('toString'))", "undefined"),
+        (
+            "bru.utils.minifyJson('{ \"a\": 1 }'), bru.utils.minifyJson([1, 2])",
+            r#"{"a":1} [1,2]"#,
+        ),
+        (
+            "bru.utils.minifyXml(' <a>\\n  <b>x y</b>\\n</a> ')",
+            "<a><b>x y</b></a>",
+        ),
+    ] {
+        assert_eq!(log(code, &mut c), expected, "{code}");
+    }
+    for (code, message) in [
+        ("bru.utils.minifyJson(null)", "Error: Failed to minify"),
+        (
+            "bru.utils.minifyJson('{')",
+            "Error: Failed to minify JSON: ",
+        ),
+        ("bru.utils.minifyXml(5)", "Error: Failed to minify XML: "),
+    ] {
+        let e = error(code).message;
+        assert!(e.starts_with(message), "{e}");
+    }
+    c.info.environment = None;
+    assert_eq!(log("String(bru.getEnvName())", &mut c), "undefined");
+}
+
+#[test]
+fn interpolation() {
+    let mut c = context();
+    for (code, expected) in [
+        (
+            "bru.interpolate('{{team}}/{{a}}/{{none}}')",
+            "http://h/t/1/{{none}}",
+        ),
+        ("bru.interpolate({ x: '{{a}}' })", r#"{"x":"1"}"#),
+        ("bru.interpolate('{{$guid}}').length", "36"),
+        ("bru.interpolate(5), bru.interpolate('')", "5 "),
+        ("(bru.setVar('v', '{{a}}!'), bru.getVar('v'))", "1!"),
+        (
+            "(bru.setEnvVar('host', 'new'), bru.interpolate('{{team}}'))",
+            "new/t",
+        ),
+        (
+            "(bru.setEnvVar('over', 'changed'), bru.interpolate('{{over}}'))",
+            "own",
+        ),
+        ("bru.getEnvVar('host')", "new"),
+    ] {
+        assert_eq!(log(code, &mut c), expected, "{code}");
+    }
+}
+
+#[test]
+fn variable_names_are_checked() {
+    for code in [
+        "bru.setVar('a b', 1)",
+        "bru.getVar('a b')",
+        "bru.setEnvVar('a b', 1)",
+    ] {
+        let e = error(code).message;
+        assert!(e.contains("\"a b\" contains invalid characters"), "{e}");
+    }
+    assert_eq!(
+        error("bru.setVar('', 1)").message,
+        "Error: A variable needs a name."
+    );
+}
+
+#[test]
+fn sleep_does_not_count_for_the_time_limit() {
+    let limit = Duration::from_millis(150);
+    let start = Instant::now();
+    let mut c = context();
+    let code =
+        "await bru.sleep(300); await bru.sleep('x'); await bru.sleep(-5); bru.setVar('s', 1);";
+    run_with_limit(code, &mut c, limit).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    assert_eq!(c.runtime["s"], "1");
+    let e = run_with_limit("await bru.sleep(100); while (true) {}", &mut c, limit).unwrap_err();
+    assert_eq!(e.message, "The script ran longer than 0.15 seconds.");
+    for code in [
+        "await bru.sleep(60001)",
+        "await bru.sleep(10); await bru.sleep(Infinity)",
+    ] {
+        let message = error(code).message;
+        assert_eq!(message, "Error: The script waits longer than 60 seconds.");
+    }
+    assert_eq!(
+        log("typeof __sleep, typeof __fill", &mut c),
+        "undefined undefined"
+    );
+}
+
+#[test]
+fn a_broken_character_does_not_stop_the_script() {
+    let mut c = context();
+    ok(
+        "bru.setVar('half', '\\ud83d'); console.log('\\ud83d')",
+        &mut c,
+    );
+    assert_eq!(c.runtime["half"], "\u{fffd}");
+    assert_eq!(c.console[0].text, "\u{fffd}");
 }

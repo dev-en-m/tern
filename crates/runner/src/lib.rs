@@ -5,7 +5,7 @@ use std::path::Path;
 
 use collection::{
     Assertion, Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, Item,
-    ItemKind, RequestFile, ScriptPlan, is_supported_action,
+    ItemKind, RequestFile, RequestInfo, ScriptPlan, is_supported_action, variable_map,
 };
 use engine::{Cookies, Options, Tls, Variables};
 
@@ -20,6 +20,7 @@ pub struct Prepared {
     pub scripts: ScriptPlan,
     pub actions: Vec<(String, String)>,
     pub environment: Option<Variables>,
+    pub info: script::Info,
     pub process_env: Variables,
     pub runtime: Variables,
     pub unused: Vec<&'static str>,
@@ -47,8 +48,25 @@ impl Job {
 
 #[derive(Debug, Clone, Default)]
 pub struct RunState {
+    pub in_command: bool,
     pub runtime: Variables,
     pub env_changes: Variables,
+}
+
+fn title(info: Option<&RequestInfo>, path: &Path) -> String {
+    info.and_then(|info| info.name.clone()).unwrap_or_else(|| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into()
+    })
+}
+
+fn tags(file: &RequestFile) -> Vec<String> {
+    let tags = file.info.as_ref().and_then(|info| info.other.get("tags"));
+    let tags = tags.and_then(Value::as_array).into_iter().flatten();
+    tags.filter_map(|tag| tag.as_str().map(String::from))
+        .collect()
 }
 
 pub fn unsupported_kind(file: &RequestFile) -> Option<&str> {
@@ -157,6 +175,8 @@ pub fn prepare(
     let unused = unused_parts(collection, path, file, &http, environment);
     let mut variables = collection.variables(path, environment, file);
     variables.extend(runtime.clone());
+    let [collection_variables, folder_variables, request_variables] =
+        collection.variable_levels(path, file);
     let prompts = engine::prompts(&http, &variables);
     Ok(Prepared {
         prompts,
@@ -176,13 +196,21 @@ pub fn prepare(
         },
         scripts: collection.scripts(path, file),
         actions: collection.actions(path, file),
-        environment: environment.map(|e| {
-            e.variables
-                .iter()
-                .filter(|v| v.disabled != Some(true))
-                .filter_map(|v| Some((v.name.clone()?, v.text()?)))
-                .collect()
-        }),
+        info: script::Info {
+            name: title(file.info.as_ref(), path),
+            tags: tags(file),
+            mode: "standalone".into(),
+            environment: environment
+                .map(|e| e.name.clone())
+                .filter(|name| !name.is_empty()),
+            collection: title(collection.root_file.info.as_ref(), &collection.root),
+            folder: collection.root.to_string_lossy().into_owned(),
+            collection_variables,
+            folder_variables,
+            request_variables,
+            ..Default::default()
+        },
+        environment: environment.map(|e| variable_map(&e.variables)),
         process_env: collection.process_env.clone(),
         runtime: runtime.clone(),
         unused,
@@ -246,6 +274,7 @@ pub fn run_job(job: Job, base_dir: &Path, state: &mut RunState) -> Result<Outcom
             environment.insert(name.clone(), value.clone());
         }
     }
+    prepared.info.mode = if state.in_command { "cli" } else { "runner" }.into();
     prepared.runtime.extend(state.runtime.clone());
     prepared.options.variables.extend(state.runtime.clone());
     let outcome = execute(&prepared, base_dir);

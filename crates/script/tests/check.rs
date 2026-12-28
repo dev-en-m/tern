@@ -13,6 +13,7 @@ fn context(body: &str) -> Context {
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: body.into(),
             time_ms: 42,
+            ..Default::default()
         }),
         ..Default::default()
     }
