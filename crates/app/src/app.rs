@@ -265,8 +265,9 @@ impl App {
                 let environment = self
                     .environment
                     .as_deref()
-                    .and_then(|name| collection.environment(name));
-                let mut variables = collection.variables(&tab.path, environment, &tab.edit);
+                    .and_then(|name| collection.resolved_environment(name));
+                let mut variables =
+                    collection.variables(&tab.path, environment.as_ref(), &tab.edit);
                 variables.extend(self.runtime.clone());
                 variables
             }
@@ -597,8 +598,8 @@ impl App {
         let environment = self
             .environment
             .as_deref()
-            .and_then(|name| collection.environment(name));
-        let mut jobs = runner::jobs(collection, &scope, environment, &self.runtime);
+            .and_then(|name| collection.resolved_environment(name));
+        let mut jobs = runner::jobs(collection, &scope, environment.as_ref(), &self.runtime);
         let tls = self.preferences.tls();
         let cookies = self.preferences.cookies.then_some(&self.cookies);
         jobs.iter_mut()
@@ -616,6 +617,12 @@ impl App {
         let Some(collection) = &mut self.collection else {
             return;
         };
+        let secrets = self
+            .environment
+            .as_deref()
+            .and_then(|name| collection.resolved_environment(name))
+            .map(|environment| secret_names(&environment))
+            .unwrap_or_default();
         let Some(environment) = self
             .environment
             .as_deref()
@@ -633,7 +640,7 @@ impl App {
             {
                 Some(variable) => variable.value = value,
                 None => environment.variables.push(Variable {
-                    secret: None,
+                    secret: secrets.contains(&name).then_some(true),
                     name: Some(name),
                     value,
                     disabled: None,
@@ -949,8 +956,7 @@ impl App {
             .collection
             .as_ref()
             .zip(self.environment.as_deref())
-            .and_then(|(c, name)| c.environment(name))
-            .cloned();
+            .and_then(|(c, name)| c.resolved_environment(name));
         let mut asking = None;
         let mut open_manager = None;
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1031,13 +1037,19 @@ impl App {
             if let Some(message) = runner::unused_message(&unused) {
                 ui.colored_label(ui.visuals().warn_fg_color, message);
             }
+            let (chain, broken) = self
+                .environment
+                .as_deref()
+                .map(|name| collection.environment_chain(name))
+                .unwrap_or_default();
+            if let Some(message) = broken {
+                ui.colored_label(ui.visuals().warn_fg_color, message);
+            }
             let missing = engine::missing_variables(&sent, &variables);
             if !missing.is_empty() {
-                let secret = environment.as_ref().filter(|e| {
-                    e.variables.iter().any(|v| {
-                        v.secret == Some(true)
-                            && v.name.as_ref().is_some_and(|n| missing.contains(n))
-                    })
+                let secret = chain.iter().rev().find(|e| {
+                    let names = secret_names(e);
+                    missing.iter().any(|name| names.contains(name))
                 });
                 ui.horizontal(|ui| {
                     ui.colored_label(
@@ -2734,6 +2746,53 @@ mod tests {
             Some("new")
         );
         assert!(harness.state().0.error.is_none());
+    }
+
+    #[test]
+    fn a_script_keeps_an_inherited_secret() {
+        let store = MemoryStore::default();
+        let (dir, mut app) = with_secret(store.clone());
+        let child = dir.path().join("environments/child.yml");
+        fs::write(&child, "name: child\nextends: local\n").unwrap();
+        fs::write(
+            dir.path().join("environments/lost.yml"),
+            "name: lost\nextends: gone\n",
+        )
+        .unwrap();
+        app.open(dir.path());
+        app.environment = Some("child".into());
+        app.select(dir.path().join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Missing variables: token. Tern sends them as {{name}}.");
+        harness.get_by_label("Edit secrets").click();
+        harness.run();
+        harness.get_by_label("Environment: local");
+        harness.state_mut().0.env_manager = None;
+        harness.state_mut().0.apply_changes(
+            Variables::new(),
+            Variables::from([
+                ("token".into(), "s3cret".into()),
+                ("host".into(), "http://h2".into()),
+            ]),
+        );
+        harness.run();
+        let file = fs::read_to_string(&child).unwrap();
+        assert!(file.contains("http://h2"), "{file}");
+        assert!(!file.contains("s3cret"), "{file}");
+        assert_eq!(
+            store
+                .get(&secret_key(dir.path(), "child", "token"))
+                .as_deref(),
+            Some("s3cret")
+        );
+        assert_eq!(harness.state().0.variables()["token"], "s3cret".to_string());
+        harness.get_by_label("Environments").click();
+        harness.run();
+        harness.get_by_label("The variables of the environment local also apply.");
+        harness.state_mut().0.env_manager = None;
+        harness.state_mut().0.environment = Some("lost".into());
+        harness.run();
+        harness.get_by_label("The parent environment \"gone\" was not found.");
     }
 
     #[test]

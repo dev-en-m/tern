@@ -1,0 +1,9 @@
+name: base
+extends: root
+variables:
+  - name: userId
+    value: from-base
+  - name: fromBase
+    value: base
+  - name: "off"
+    value: from-base

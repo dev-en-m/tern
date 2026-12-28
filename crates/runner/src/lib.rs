@@ -106,10 +106,6 @@ pub fn unused_parts(
         ),
         (actions, "actions"),
         (
-            of_environment("extends").is_some(),
-            "the parent environment",
-        ),
-        (
             has_items(of_environment("clientCertificates")),
             "the client certificates of the environment",
         ),
@@ -313,10 +309,7 @@ mod tests {
                 "",
                 "",
                 "extends: base\nclientCertificates:\n  - domain: a\n",
-                vec![
-                    "the parent environment",
-                    "the client certificates of the environment",
-                ],
+                vec!["the client certificates of the environment"],
             ),
             ("", "", "", "clientCertificates: []\n", vec![]),
         ] {

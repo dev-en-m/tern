@@ -124,29 +124,32 @@ fn environment(
     collection: &mut collection::Collection,
     name: Option<&str>,
     replaced: Vec<(String, String)>,
-) -> Result<Environment, String> {
-    let mut environment = match name {
-        Some(name) => collection
-            .environment(name)
-            .cloned()
-            .ok_or_else(|| format!("The collection has no environment \"{name}\"."))?,
-        None => Environment {
-            name: String::new(),
-            variables: Vec::new(),
-            path: PathBuf::new(),
-            other: Default::default(),
-        },
+) -> Result<(Environment, Option<String>), String> {
+    let mut environment = Environment {
+        name: String::new(),
+        variables: Vec::new(),
+        path: PathBuf::new(),
+        other: Default::default(),
     };
-    let mut variables = Vec::new();
+    let mut warning = None;
+    if let Some(name) = name {
+        let (chain, broken) = collection.environment_chain(name);
+        if chain.is_empty() {
+            return Err(format!("The collection has no environment \"{name}\"."));
+        }
+        collection.environments = chain.into_iter().cloned().collect();
+        environment = collection.resolved_environment(name).unwrap_or(environment);
+        warning = broken;
+    }
+    let mut variables: Vec<Variable> = Vec::new();
     for (name, value) in replaced {
         let same = |v: &Variable| v.name.as_deref() == Some(name.as_str());
-        let secret = environment
-            .variables
-            .iter()
-            .chain(&variables)
-            .find(|v| same(v))
-            .and_then(|v| v.secret);
-        environment.variables.retain(|v| !same(v));
+        let secret = environment.variables.iter().find(|v| same(v));
+        let secret = secret.and_then(|v| v.secret);
+        variables.retain(|v| !same(v));
+        for environment in &mut collection.environments {
+            environment.variables.retain(|v| !same(v));
+        }
         variables.push(Variable {
             secret,
             name: Some(name),
@@ -155,11 +158,12 @@ fn environment(
             other: Default::default(),
         });
     }
-    collection.environments = vec![environment];
     collection.load_secrets(&Keychain);
-    let mut environment = collection.environments.remove(0);
+    if let Some(name) = name {
+        environment = collection.resolved_environment(name).unwrap_or(environment);
+    }
     environment.variables.extend(variables);
-    Ok(environment)
+    Ok((environment, warning))
 }
 
 fn say(text: &str) {
@@ -205,7 +209,10 @@ fn run(args: Args) -> Result<bool, String> {
         return Err(errors.join("\n"));
     }
     let scope = find_scope(&root, args.scope.as_deref())?;
-    let environment = environment(&mut collection, args.env.as_deref(), args.env_vars)?;
+    let (environment, warning) = environment(&mut collection, args.env.as_deref(), args.env_vars)?;
+    if let Some(warning) = warning {
+        say(&format!("warning: {warning}"));
+    }
     let mut mask = Mask::new(&environment);
     let mut jobs = runner::jobs(&collection, &scope, Some(&environment), &Default::default());
     if jobs.is_empty() {

@@ -82,6 +82,11 @@ fn row(ui: &mut Ui, variable: &mut Variable, shown: &mut bool) -> bool {
 
 pub fn show(ui: &mut Ui, editor: &mut EnvEditor) -> Option<Action> {
     ui.heading(format!("Environment: {}", editor.environment.name));
+    if let Some(parent) = editor.environment.parent() {
+        ui.weak(format!(
+            "The variables of the environment {parent} also apply."
+        ));
+    }
     let mut remove = None;
     egui::Grid::new("environment-variables")
         .num_columns(6)
