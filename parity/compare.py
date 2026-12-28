@@ -1,0 +1,168 @@
+import argparse
+import http.server
+import json
+import pathlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+HERE = pathlib.Path(__file__).resolve().parent
+CLIENT_HEADERS = {
+    "accept-encoding",
+    "connection",
+    "content-length",
+    "host",
+    "request-start-time",
+    "transfer-encoding",
+    "user-agent",
+}
+DEFAULT_ACCEPT = {"*/*", "application/json, text/plain, */*"}
+KNOWN = {
+    "/url/query-encoded": "Tern encodes & in the value of a parameter. Bruno splits the parameter.",
+    "/variables/levels": "Names differ in letter case. In Tern the nearest level wins. In Bruno the last spelling wins.",
+    "/body/json-comment": "Only the spaces around a removed comment differ.",
+    "/body/json-invalid": "Tern shows an error and does not send a JSON body that is not valid.",
+    "/body/json-empty": "Bruno sends a form content type with an empty JSON body.",
+    "/auth/key-query": "The Bruno CLI drops an API key in the query when the URL has a variable.",
+    "/scripts/action-use": "PLAN.md 15.5, target 3: actions.",
+    "/cookies/use": "PLAN.md 15.5, target 2: cookies.",
+}
+
+
+def normalize(method, target, headers, body):
+    text = body.decode("utf-8", "replace")
+    kept = []
+    for name, value in headers:
+        name = name.lower()
+        boundary = re.search(r"boundary=\"?([^\";]+)", value) if name == "content-type" else None
+        if boundary:
+            text = text.replace(boundary[1], "BOUNDARY")
+            value = value.replace(boundary[1], "BOUNDARY")
+        if value == "application/x-www-form-urlencoded":
+            text = text.replace("+", "%20")
+        if name not in CLIENT_HEADERS and not (name == "accept" and value in DEFAULT_ACCEPT):
+            kept.append((name, value))
+    return {
+        "path": target.partition("?")[0],
+        "method": method,
+        "target": target,
+        "headers": sorted(kept),
+        "body": text,
+    }
+
+
+def differences(tern, bruno):
+    found = {}
+    tern_paths = [r["path"] for r in tern]
+    bruno_paths = [r["path"] for r in bruno]
+    for path in dict.fromkeys(tern_paths + bruno_paths):
+        left = [r for r in tern if r["path"] == path]
+        right = [r for r in bruno if r["path"] == path]
+        if len(left) != len(right):
+            if left and right:
+                found[path] = [f"Tern sent it {len(left)} times, Bruno {len(right)} times"]
+            else:
+                found[path] = [f"only {'Tern' if left else 'Bruno'} sent it"]
+            continue
+        lines = [
+            f"{field}: Tern {a[field]!r}, Bruno {b[field]!r}"
+            for a, b in zip(left, right)
+            for field in ("method", "target", "headers", "body")
+            if a[field] != b[field]
+        ]
+        if lines:
+            found[path] = lines
+    if not found and tern_paths != bruno_paths:
+        found["order"] = [f"Tern {tern_paths}, Bruno {bruno_paths}"]
+    return found
+
+
+def verdict(found, known):
+    new = {path: lines for path, lines in found.items() if path not in known}
+    return new, [path for path in known if path not in found]
+
+
+class Server:
+    def __enter__(self):
+        self.log = log = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def reply(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                log.append(normalize(self.command, self.path, self.headers.items(), body))
+                path = log[-1]["path"]
+                data = {"path": path, "token": "from-response"}
+                if path.endswith("/token"):
+                    data = {"access_token": "parity-token", "token_type": "Bearer", "expires_in": 3600}
+                payload = json.dumps(data).encode()
+                self.send_response(302 if path.endswith("/start") else 200)
+                if path.endswith("/start"):
+                    self.send_header("Location", path.replace("/start", "/end"))
+                if path == "/cookies/set":
+                    self.send_header("Set-Cookie", "parity=yes; Path=/")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(payload)
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = reply
+
+            def log_message(self, *args):
+                pass
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.http.server_address[1]
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *args):
+        self.http.shutdown()
+        self.http.server_close()
+
+    def take(self):
+        taken = self.log[:]
+        self.log.clear()
+        return taken
+
+
+def main(words):
+    parser = argparse.ArgumentParser(description="Compare the requests of Tern and the Bruno CLI.")
+    parser.add_argument("--tern", default=str(HERE.parent / "target/debug/tern"))
+    parser.add_argument("--bru", default="npx --yes @usebruno/cli@4.4.0")
+    args = parser.parse_args(words)
+    logs = []
+    with Server() as server, tempfile.TemporaryDirectory() as folder:
+        base = ["--env", "local", "--env-var", f"baseUrl=http://127.0.0.1:{server.port}"]
+        for name, command in (
+            ("tern", [*shlex.split(args.tern), "run", ".", *base]),
+            ("bruno", [*shlex.split(args.bru), "run", "-r", *base]),
+        ):
+            copy = pathlib.Path(folder, name)
+            shutil.copytree(HERE / "collection", copy)
+            done = subprocess.run(
+                command, cwd=copy, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120
+            )
+            logs.append(server.take())
+            if not logs[-1]:
+                print(f"{command[0]} sent nothing, code {done.returncode}:\n{done.stdout}")
+                return 1
+    found = differences(*logs)
+    new, closed = verdict(found, KNOWN)
+    for path in found:
+        if path in KNOWN:
+            print(f"known {path}: {KNOWN[path]}")
+    for path, lines in new.items():
+        print("\n  ".join([f"DIFFERENT {path}", *lines]))
+    for path in closed:
+        print(f"CLOSED {path}: remove it from KNOWN")
+    print(f"{len(logs[0])} requests from Tern, {len(logs[1])} from Bruno, {len(new)} new differences")
+    return 1 if new or closed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

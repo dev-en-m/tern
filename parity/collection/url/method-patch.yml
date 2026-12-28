@@ -1,0 +1,8 @@
+info:
+  name: method-patch
+  type: http
+  seq: 9
+
+http:
+  method: PATCH
+  url: "{{baseUrl}}/url/method-patch"

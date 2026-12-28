@@ -17,6 +17,7 @@ A macOS desktop HTTP client for OpenCollection YAML collections (Bruno 3.1 and l
 - Run: `cargo run -p app`
 - Run a collection in the terminal: `cargo run -p cli -- run examples/demo --env httpbin`
 - Check (same as CI): `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`
+- Compare with the Bruno CLI (needs Node.js): `cargo build -p cli && uv run --no-project parity/compare.py`. Its test: `uv run --no-project parity/test_compare.py`
 - Coverage: `cargo llvm-cov --summary-only` (keep 100%)
 
 ## Rules

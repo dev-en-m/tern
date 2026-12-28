@@ -1,0 +1,8 @@
+info:
+  name: method-delete
+  type: http
+  seq: 10
+
+http:
+  method: DELETE
+  url: "{{baseUrl}}/url/method-delete"

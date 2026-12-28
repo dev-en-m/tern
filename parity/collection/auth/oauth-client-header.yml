@@ -1,0 +1,22 @@
+info:
+  name: oauth-client-header
+  type: http
+  seq: 7
+
+http:
+  method: GET
+  url: "{{baseUrl}}/auth/oauth-client-header"
+  auth:
+    type: oauth2
+    flow: client_credentials
+    accessTokenUrl: "{{baseUrl}}/oauth-client-header/token"
+    credentials:
+      clientId: "id-oauth-client-header"
+      clientSecret: "s e&c"
+      placement: basic_auth_header
+    scope: read write
+    tokenConfig:
+      placement:
+        header: Bearer
+    settings:
+      autoFetchToken: true

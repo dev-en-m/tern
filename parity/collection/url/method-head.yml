@@ -1,0 +1,8 @@
+info:
+  name: method-head
+  type: http
+  seq: 11
+
+http:
+  method: HEAD
+  url: "{{baseUrl}}/url/method-head"

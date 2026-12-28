@@ -1387,6 +1387,8 @@ The comparison test of version 1.5 found more wrong requests. Version 1.4.1 fixe
 
 Target 1 comes first, because it finds faults like the one in section 15.4 for all later targets.
 
+Target 1 is in `parity/`. `KNOWN` in `parity/compare.py` lists each difference that stays, with its reason. The script fails on a new difference, and on a known difference that no longer occurs. Each later target adds its requests to `parity/collection` and removes its line from `KNOWN`.
+
 ### 15.6 Definition of done for each version
 
 - [ ] The comparison test shows no difference that this plan does not record.

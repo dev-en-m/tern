@@ -1,0 +1,20 @@
+info:
+  name: change-request
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/scripts/change-request"
+  body:
+    type: json
+    data: "{}"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        req.setUrl(req.getUrl() + "/changed?x=1");
+        req.setMethod("PUT");
+        req.setHeader("X-Script", "{{userId}}");
+        req.setHeader("x-collection", "script");
+        req.setBody({ changed: true, id: "{{userId}}" });

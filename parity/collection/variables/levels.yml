@@ -1,0 +1,17 @@
+info:
+  name: levels
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/variables/levels"
+  headers:
+    - name: X-Level
+      value: request {{level}}
+    - name: X-Values
+      value: "{{fromCollection}} {{nested}} {{unknown}} {{off}}"
+runtime:
+  variables:
+    - name: level
+      value: request

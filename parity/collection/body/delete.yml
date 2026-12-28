@@ -1,0 +1,11 @@
+info:
+  name: delete
+  type: http
+  seq: 11
+
+http:
+  method: DELETE
+  url: "{{baseUrl}}/body/delete"
+  body:
+    type: json
+    data: "[1]"

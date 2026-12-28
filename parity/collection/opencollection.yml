@@ -1,0 +1,16 @@
+opencollection: 1.0.0
+
+info:
+  name: Parity
+request:
+  headers:
+    - name: X-Collection
+      value: "{{level}}"
+    - name: X-Level
+      value: collection
+  variables:
+    - name: level
+      value: collection
+    - name: fromCollection
+      value: c1
+bundled: false

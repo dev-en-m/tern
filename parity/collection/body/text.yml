@@ -1,0 +1,11 @@
+info:
+  name: text
+  type: http
+  seq: 6
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/text"
+  body:
+    type: text
+    data: "line {{userId}}\nsecond"

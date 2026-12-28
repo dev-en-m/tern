@@ -1,0 +1,20 @@
+info:
+  name: form
+  type: http
+  seq: 8
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/form"
+  body:
+    type: form-urlencoded
+    data:
+      - name: user
+        value: "{{spaced}}"
+      - name: city
+        value: São Paulo + ~*'()
+      - name: city
+        value: ""
+      - name: off
+        value: x
+        disabled: true

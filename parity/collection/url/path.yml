@@ -1,0 +1,15 @@
+info:
+  name: path
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{baseUrl}}/url/path/:id/x/:name"
+  params:
+    - name: id
+      value: "{{userId}}"
+      type: path
+    - name: name
+      value: a b
+      type: path
