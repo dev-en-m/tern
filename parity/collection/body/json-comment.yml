@@ -1,0 +1,15 @@
+info:
+  name: json-comment
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/json-comment"
+  body:
+    type: json
+    data: |-
+      {
+        // a comment
+        "url": "http://x/y" /* end */
+      }

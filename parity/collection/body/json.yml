@@ -1,0 +1,18 @@
+info:
+  name: json
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/json"
+  body:
+    type: json
+    data: |-
+      {
+        "id": {{userId}},
+        "name": "{{nested}}",
+        "big": 12345678901234567890,
+        "float": 1.0,
+        "text": "é \u00e9"
+      }

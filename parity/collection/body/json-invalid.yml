@@ -1,0 +1,11 @@
+info:
+  name: json-invalid
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/json-invalid"
+  body:
+    type: json
+    data: "{ not json {{userId}}"

@@ -1,0 +1,11 @@
+info:
+  name: redirect-post
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/redirect-post/start"
+  body:
+    type: json
+    data: "[1]"

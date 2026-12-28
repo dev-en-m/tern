@@ -1,0 +1,8 @@
+info:
+  name: auth
+  type: folder
+  seq: 4
+request:
+  auth:
+    type: bearer
+    token: "folder-{{userId}}"

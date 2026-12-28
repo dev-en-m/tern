@@ -1,0 +1,11 @@
+info:
+  name: patch
+  type: http
+  seq: 10
+
+http:
+  method: PATCH
+  url: "{{baseUrl}}/body/patch"
+  body:
+    type: json
+    data: "[1, 2]"

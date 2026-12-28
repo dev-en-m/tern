@@ -1,0 +1,11 @@
+info:
+  name: json-empty
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/json-empty"
+  body:
+    type: json
+    data: ""

@@ -1,0 +1,14 @@
+info:
+  name: set-variable
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{baseUrl}}/scripts/set-variable"
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        bru.setVar("saved", res.body.token);
+        bru.setEnvVar("userId", "43");
