@@ -1357,6 +1357,14 @@ Design:
 - `app`: the Headers tab shows the inherited headers, their source, and which ones the request replaces. They are read-only until version 1.6.
 - Warning: the request editor and `tern run` name the parts that Tern does not use: actions, prompt variables, environment `extends`, and the client certificates of an environment.
 
+The comparison test of version 1.5 found more wrong requests. Version 1.4.1 fixes them too:
+
+- An unquoted YAML value in a form or multipart body, for example `name: off` or `value: 42`, removed the full body. Tern now reads it as text. It uses the YAML 1.2 rules for `yes`, `no`, `on` and `off`, as Bruno does.
+- A body type or an auth type that Tern does not support gives the same warning as the other parts.
+- A text part of a multipart body keeps its content type.
+- A redirect does not send a `Referer` header.
+- An OAuth 2 token request sends `Accept: application/json`.
+
 | Test | What it checks |
 |---|---|
 | `inherited_headers` | Collection, two folder levels and request. The nearest level wins. |

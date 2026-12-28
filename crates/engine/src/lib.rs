@@ -306,20 +306,19 @@ fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, Engine
             MultipartValue::Many(values) => values.as_slice(),
         };
         for value in values {
-            form = match entry.kind {
-                MultipartKind::Text => form.text(entry.name.clone(), value.clone()),
+            let mut part = match entry.kind {
+                MultipartKind::Text => Part::text(value.clone()),
                 MultipartKind::File => {
                     let path = base_dir.join(value);
-                    let mut part =
-                        Part::file(&path).map_err(|_| EngineError::FileNotFound(path.clone()))?;
-                    if let Some(content_type) = &entry.content_type {
-                        part = part
-                            .mime_str(content_type)
-                            .map_err(|e| EngineError::Request(describe(e)))?;
-                    }
-                    form.part(entry.name.clone(), part)
+                    Part::file(&path).map_err(|_| EngineError::FileNotFound(path.clone()))?
                 }
             };
+            if let Some(content_type) = entry.content_type.as_ref().filter(|t| !t.is_empty()) {
+                part = part
+                    .mime_str(content_type)
+                    .map_err(|e| EngineError::Request(describe(e)))?;
+            }
+            form = form.part(entry.name.clone(), part);
         }
     }
     Ok(form)

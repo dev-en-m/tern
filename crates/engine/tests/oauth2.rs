@@ -39,6 +39,7 @@ fn client_credentials_token_goes_in_the_header() {
     let token = server.mock(|when, then| {
         when.method(POST)
             .path("/token")
+            .header("accept", "application/json")
             .header("authorization", "Basic aWQ6c2VjcmV0")
             .body_includes("grant_type=client_credentials")
             .body_includes("scope=read");

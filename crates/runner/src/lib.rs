@@ -4,8 +4,8 @@ mod pipeline;
 use std::path::Path;
 
 use collection::{
-    Assertion, Auth, AuthField, AuthSource, Collection, Environment, HttpDetails, Item, ItemKind,
-    RequestFile, ScriptPlan,
+    Assertion, Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, Item,
+    ItemKind, RequestFile, ScriptPlan,
 };
 use engine::{Options, Tls, Variables};
 
@@ -99,6 +99,14 @@ pub fn unused_parts(
     let prompts = serde_json::to_string(http).is_ok_and(|text| text.contains("{{?"));
     let of_environment = |key: &str| environment.and_then(|e| e.other.get(key));
     [
+        (
+            matches!(http.body, Some(BodyField::Unsupported(_))),
+            "the body",
+        ),
+        (
+            matches!(http.auth, Some(AuthField::Unsupported(_))),
+            "the auth",
+        ),
         (actions, "actions"),
         (prompts, "prompt variables"),
         (
@@ -349,6 +357,24 @@ mod tests {
             prepared: Err("x".into()),
         };
         assert!(skipped.unused().is_empty());
+    }
+
+    #[test]
+    fn a_body_or_auth_that_is_not_supported_is_named() {
+        for (http, expected) in [
+            ("body: {type: sparql, data: x}", vec!["the body"]),
+            ("auth: {type: digest, username: a}", vec!["the auth"]),
+            ("auth: inherit", vec![]),
+            ("body: {type: text, data: x}", vec![]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let text = format!("info:\n  name: r\nhttp:\n  url: u\n  {http}\n");
+            std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+            std::fs::write(dir.path().join("r.yml"), text).unwrap();
+            let collection = load_collection(dir.path()).unwrap();
+            let jobs = jobs(&collection, dir.path(), None, &Variables::new());
+            assert_eq!(jobs[0].unused(), expected, "{http}");
+        }
     }
 
     #[test]

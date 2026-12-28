@@ -33,16 +33,24 @@ fn parts(entry: &MultipartEntry, base_dir: &Path) -> Vec<(&'static str, String)>
         MultipartValue::One(value) => std::slice::from_ref(value),
         MultipartValue::Many(values) => values.as_slice(),
     };
+    let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+    let kind = entry
+        .content_type
+        .as_ref()
+        .filter(|t| !t.is_empty())
+        .map(|t| format!(";type={t}"))
+        .unwrap_or_default();
     let part = |value: &String| match entry.kind {
-        MultipartKind::Text => ("--form-string", format!("{}={value}", entry.name)),
+        MultipartKind::Text if kind.is_empty() => {
+            ("--form-string", format!("{}={value}", entry.name))
+        }
+        MultipartKind::Text => {
+            let value = quoted(value);
+            ("--form", format!("{}=\"{value}\"{kind}", entry.name))
+        }
         MultipartKind::File => {
             let path = base_dir.join(value).display().to_string();
-            let path = path.replace('\\', "\\\\").replace('"', "\\\"");
-            let kind = entry
-                .content_type
-                .as_ref()
-                .map(|t| format!(";type={t}"))
-                .unwrap_or_default();
+            let path = quoted(&path);
             ("--form", format!("{}=@\"{path}\"{kind}", entry.name))
         }
     };

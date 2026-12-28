@@ -147,6 +147,7 @@ pub(crate) fn client(
         *text = replace(text, &options.variables, NESTING);
     });
     let mut builder = Client::builder()
+        .referer(false)
         .timeout(options.timeout)
         .tls_danger_accept_invalid_certs(options.tls.insecure);
     let settings = &config["proxy"];
