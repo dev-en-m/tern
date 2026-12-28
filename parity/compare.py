@@ -208,7 +208,8 @@ class Server:
                 data = {"path": path, "token": "from-response"}
                 if path.endswith("/token"):
                     data = {"access_token": "parity-token", "token_type": "Bearer", "expires_in": 3600}
-                payload = json.dumps(data).encode()
+                stream = path.endswith("/stream")
+                payload = b"event: a\ndata: 1\n\ndata: 2\n\n" if stream else json.dumps(data).encode()
                 asks = "/digest" in path and "Authorization" not in self.headers
                 hello = log[-1]["headers"][:1] == [("authorization", "NTLM hello")]
                 login = "/ntlm" in path and (hello or "Authorization" not in self.headers)
@@ -224,7 +225,7 @@ class Server:
                 if path.startswith("/cookies/set"):
                     self.send_header("Set-Cookie", "parity=yes; Path=/")
                     self.send_header("Set-Cookie", "deep=1; Path=/cookies/deep; Secure")
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 if self.command != "HEAD":

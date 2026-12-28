@@ -7,14 +7,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
+use collection::OAuth2;
 use collection::{
     Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, LoadError,
     MemoryStore, RequestFile, SecretStore, Variable, copy_environment, create_environment,
     delete_environment, load_collection, rename_environment, save_environment,
 };
-use collection::{OAuth2, OAuth2Flow};
 use eframe::egui;
-use engine::{Cookies, EngineError, Response, TokenState, Variables};
+use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
 use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
@@ -32,9 +32,20 @@ pub struct RequestTab {
     edit: RequestFile,
     editor_tab: editor::Tab,
     response: Option<ResponseView>,
-    in_flight: Option<Receiver<Outcome>>,
+    in_flight: Option<InFlight>,
     token: TokenJob,
     notice: Option<String>,
+}
+
+struct InFlight {
+    receiver: Receiver<Outcome>,
+    live: Live,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.live.stop();
+    }
 }
 
 #[derive(Default)]
@@ -59,7 +70,7 @@ impl TokenJob {
         options: &engine::Options,
     ) {
         self.error = None;
-        let authorization = if config.flow == OAuth2Flow::AuthorizationCode {
+        let authorization = if config.flow.needs_browser() {
             match engine::start_authorization(config) {
                 Ok(authorization) => Some(authorization),
                 Err(error) => {
@@ -113,8 +124,8 @@ impl RequestTab {
     }
 
     fn poll(&mut self) -> Option<(Variables, Variables)> {
-        let receiver = self.in_flight.as_ref()?;
-        let (view, changes) = match receiver.try_recv() {
+        let in_flight = self.in_flight.as_ref()?;
+        let (view, changes) = match in_flight.receiver.try_recv() {
             Ok(outcome) => {
                 let mut view = ResponseView::new(outcome.tests, outcome.result);
                 view.console = outcome.console;
@@ -1079,7 +1090,13 @@ impl App {
                         clicked.save_response = response::show(ui, view);
                     } else {
                         ui.set_min_height(ui.available_height());
-                        ui.spinner();
+                        let live = tab.in_flight.as_ref().map(|f| f.live.clone());
+                        let live = live.unwrap_or_default();
+                        match live.view(|r| response::show_live(ui, r)) {
+                            Some(true) => live.stop(),
+                            Some(false) => {}
+                            None => _ = ui.spinner(),
+                        }
                     }
                 });
         }
@@ -1423,13 +1440,15 @@ fn cookies_window(ctx: &egui::Context, cookies: &Cookies, open: &mut bool) {
         });
 }
 
-fn spawn_send(prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> Receiver<Outcome> {
+fn spawn_send(mut prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> InFlight {
     let (sender, receiver) = mpsc::channel();
+    let live = Live::default();
+    prepared.options.live = Some(live.clone());
     thread::spawn(move || {
         let _ = sender.send(runner::execute(&prepared, &base_dir));
         ctx.request_repaint();
     });
-    receiver
+    InFlight { receiver, live }
 }
 
 fn token_label(state: TokenState) -> &'static str {
@@ -1812,11 +1831,83 @@ mod tests {
         harness.get_by_label_contains("Could not connect");
     }
 
+    fn waiting(receiver: Receiver<Outcome>) -> InFlight {
+        InFlight {
+            receiver,
+            live: Live::default(),
+        }
+    }
+
+    fn event_server(first: String) -> (u16, Receiver<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, closed) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]).unwrap();
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+            write!(stream, "{head}{first}").unwrap();
+            while stream.write_all(b": wait\n").is_ok() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            sender.send(()).unwrap();
+        });
+        (port, closed)
+    }
+
+    fn live_text(app: &App) -> bool {
+        let in_flight = app.tabs[0].in_flight.as_ref();
+        in_flight.and_then(|f| f.live.view(|r| !r.body.is_empty())) == Some(true)
+    }
+
+    #[test]
+    fn an_event_stream_shows_its_text_and_can_be_stopped() {
+        let (port, closed) = event_server("data: one\n\n".into());
+        let (_dir, app) = with_request(&format!("http://127.0.0.1:{port}"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        for _ in 0..300 {
+            harness.step();
+            if live_text(&harness.state().0) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        harness.step();
+        harness.get_by_label_contains("data: one");
+        harness.get_by_label_contains("200 OK");
+        assert!(harness.query_by_label("Showing the last 64 KB.").is_none());
+        harness.get_by_label("Stop").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label_contains("data: one");
+        assert!(harness.query_by_label("Stop").is_none());
+        closed.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn a_closed_tab_stops_its_event_stream() {
+        let (port, closed) = event_server("x".repeat(70_000));
+        let (_dir, app) = with_request(&format!("http://127.0.0.1:{port}"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        for _ in 0..300 {
+            harness.step();
+            if harness.query_by_label("Showing the last 64 KB.").is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        harness.get_by_label("Showing the last 64 KB.");
+        harness.state_mut().0.tabs.clear();
+        closed.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
     #[test]
     fn send_is_disabled_while_in_flight() {
         let (_dir, mut app) = with_request("http://127.0.0.1:1");
         let (_sender, receiver) = mpsc::channel();
-        app.tabs[0].in_flight = Some(receiver);
+        app.tabs[0].in_flight = Some(waiting(receiver));
         let mut harness = Harness::new_ui_state(
             |ui, (app, clicked): &mut (App, Clicked)| record(clicked, app.show(ui)),
             (app, Clicked::default()),
@@ -1829,7 +1920,7 @@ mod tests {
     fn stopped_request_gives_error() {
         let (_dir, mut app) = with_request("http://127.0.0.1:1");
         let (_, receiver) = mpsc::channel();
-        app.tabs[0].in_flight = Some(receiver);
+        app.tabs[0].in_flight = Some(waiting(receiver));
         let harness = harness(app);
         harness.get_by_label("The request failed: The request stopped.");
         assert!(harness.state().0.tabs[0].in_flight.is_none());
@@ -2858,6 +2949,33 @@ mod tests {
         wait_for_token(&mut harness);
         harness.get_by_label("Token: valid");
         assert!(harness.query_by_label("Cancel").is_none());
+    }
+
+    #[test]
+    fn get_token_with_the_implicit_flow() {
+        let (_dir, port, mut harness) = browser_flow("http://127.0.0.1:1");
+        let auth = &mut harness.state_mut().0.tabs[0]
+            .edit
+            .http
+            .as_mut()
+            .unwrap()
+            .auth;
+        let Some(AuthField::Known(collection::Auth::Oauth2(config))) = auth else {
+            panic!("not oauth2");
+        };
+        config.flow = collection::OAuth2Flow::Implicit;
+        harness.run();
+        harness.get_by_label("Get token").click();
+        let url = opened_url(&mut harness);
+        assert!(url.starts_with("http://auth.test/authorize?response_type=token"));
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        std::io::Write::write_all(
+            &mut stream,
+            b"GET /callback?fragment&state=fixed&access_token=t HTTP/1.1\r\n\r\n",
+        )
+        .unwrap();
+        wait_for_token(&mut harness);
+        harness.get_by_label("Token: valid");
     }
 
     #[test]

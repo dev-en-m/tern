@@ -20,8 +20,9 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Authentication: Basic, Digest, NTLM, WSSE, AWS Signature 4, Akamai EdgeGrid, OAuth 1, Bearer, API key (in a header or in the query string), and OAuth 2.
 - OAuth 1: HMAC, RSA and PLAINTEXT signatures, in the header, the query or a form body. Tern signs with a token that you have. It does not do the sign-in steps that give a token.
 - AWS Signature 4: enter the keys, or the name of a profile in `~/.aws/credentials` or `~/.aws/config`. Tern does not follow a redirect of a request that has an AWS, EdgeGrid or OAuth 1 signature. It shows the redirect response.
-- OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
-- OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
+- OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, the password flow, and the implicit flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
+- OAuth 2 authorization code and implicit: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser. The implicit flow has no refresh, so select **Get token** again when the token expires.
+- Server-sent events: when the response has the type `text/event-stream`, the window shows the text while it arrives. **Stop** ends the stream, and the scripts and tests then run. A run ends each stream after the timeout of the request and keeps the text.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Inherited headers: a request gets the headers of the collection and of its folders. The nearest level wins. The Headers tab shows each inherited header with its source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
@@ -65,7 +66,6 @@ Tern opens files with these items without an error and keeps them when it saves.
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
 - Global environments and external secret providers.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
-- The OAuth 2 implicit flow.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - NTLM with extended protection (channel binding), and Kerberos.
 - AWS profiles that use a role, SSO, or another program for the keys.
@@ -129,7 +129,7 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 
 - An HTTP status such as 404 is not a failure. Add an assertion to check the status.
 - Tern skips the requests that it does not support, for example gRPC. They do not fail the run.
-- The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow fails.
+- The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow or implicit flow fails.
 - The command never writes into the collection. `bru.setEnvVar` changes the value for the run only.
 - The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
 - The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. Tern does not hide other values.
@@ -181,7 +181,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
 - "Copy as cURL" does not contain the stored cookies.
-- OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.
+- OAuth 2 tokens are shared by all open requests with the same authorization URL, token URL, client ID, flow, and user name.
 
 ## Contributing
 
