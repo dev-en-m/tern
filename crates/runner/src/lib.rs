@@ -7,7 +7,7 @@ use collection::{
     Assertion, Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, Item,
     ItemKind, RequestFile, ScriptPlan,
 };
-use engine::{Options, Tls, Variables};
+use engine::{Cookies, Options, Tls, Variables};
 
 pub use keychain::Keychain;
 pub use pipeline::{Outcome, execute};
@@ -35,9 +35,10 @@ impl Job {
         self.prepared.as_ref().map_or(&[], |p| &p.unused)
     }
 
-    pub fn set_tls(&mut self, tls: &Tls) {
+    pub fn set_network(&mut self, tls: &Tls, cookies: Option<&Cookies>) {
         if let Ok(prepared) = &mut self.prepared {
             prepared.options.tls = tls.clone();
+            prepared.options.cookies = cookies.cloned();
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use collection::{
@@ -14,12 +15,14 @@ use reqwest::header::CONTENT_TYPE;
 
 mod authorization;
 mod client;
+mod cookies;
 mod curl;
 mod dynamic;
 mod oauth2;
 
 pub use authorization::{Authorization, code_challenge, start_authorization};
 pub use client::Tls;
+pub use cookies::Cookies;
 pub use curl::to_curl;
 pub use dynamic::iso_timestamp;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
@@ -37,6 +40,7 @@ pub struct Options {
     pub encode_url: bool,
     pub config: serde_json::Value,
     pub tls: Tls,
+    pub cookies: Option<Cookies>,
 }
 
 impl Default for Options {
@@ -49,6 +53,7 @@ impl Default for Options {
             encode_url: false,
             config: serde_json::Value::Null,
             tls: Tls::default(),
+            cookies: None,
         }
     }
 }
@@ -173,31 +178,38 @@ pub struct CookieRow {
     pub http_only: bool,
 }
 
+fn expiry(d: cookie::time::OffsetDateTime) -> String {
+    format!(
+        "{} {:02}:{:02}:{:02} UTC",
+        d.date(),
+        d.hour(),
+        d.minute(),
+        d.second()
+    )
+}
+
+impl CookieRow {
+    fn new(c: &cookie::Cookie) -> Self {
+        CookieRow {
+            name: c.name().to_string(),
+            value: c.value().to_string(),
+            domain: c.domain().unwrap_or_default().to_string(),
+            path: c.path().unwrap_or_default().to_string(),
+            expires: c
+                .expires_datetime()
+                .map_or_else(|| "Session".to_string(), expiry),
+            secure: c.secure().unwrap_or(false),
+            http_only: c.http_only().unwrap_or(false),
+        }
+    }
+}
+
 fn cookies(headers: &[(String, String)]) -> Vec<CookieRow> {
     headers
         .iter()
         .filter(|(name, _)| name == "set-cookie")
         .filter_map(|(_, value)| cookie::Cookie::parse(value.as_str()).ok())
-        .map(|c| CookieRow {
-            name: c.name().to_string(),
-            value: c.value().to_string(),
-            domain: c.domain().unwrap_or_default().to_string(),
-            path: c.path().unwrap_or_default().to_string(),
-            expires: c.expires_datetime().map_or_else(
-                || "Session".to_string(),
-                |d| {
-                    format!(
-                        "{} {:02}:{:02}:{:02} UTC",
-                        d.date(),
-                        d.hour(),
-                        d.minute(),
-                        d.second()
-                    )
-                },
-            ),
-            secure: c.secure().unwrap_or(false),
-            http_only: c.http_only().unwrap_or(false),
-        })
+        .map(|c| CookieRow::new(&c))
         .collect()
 }
 
@@ -423,8 +435,15 @@ pub fn send(
     let mut http = interpolate(http, &options.variables);
     oauth2::authorize(&mut http, base_dir, options)?;
     drop_replaced_header(&mut http);
+    let url = build_url(&http, options.encode_url)?;
+    if let Some(cookies) = &options.cookies {
+        for header in &mut http.headers {
+            if header.name.eq_ignore_ascii_case("cookie") {
+                header.value = cookies.merge(&header.value, &url);
+            }
+        }
+    }
     let http = &http;
-    let url = build_url(http, options.encode_url)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
         .map_err(|_| EngineError::BadMethod(method_text.clone()))?;
@@ -434,7 +453,11 @@ pub fn send(
         .iter()
         .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
 
-    let result = client::client(url.as_str(), base_dir, options)?
+    let mut builder = client::client(url.as_str(), base_dir, options)?;
+    if let Some(cookies) = &options.cookies {
+        builder = builder.cookie_provider(Arc::new(cookies.clone()));
+    }
+    let result = builder
         .redirect(options.redirect_policy())
         .build()
         .and_then(|client| {

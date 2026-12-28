@@ -1389,6 +1389,22 @@ Target 1 comes first, because it finds faults like the one in section 15.4 for a
 
 Target 1 is in `parity/`. `KNOWN` in `parity/compare.py` lists each difference that stays, with its reason. The script fails on a new difference, and on a known difference that no longer occurs. Each later target adds its requests to `parity/collection` and removes its line from `KNOWN`.
 
+Design of target 2, cookies:
+
+- `engine`: `Cookies` keeps the cookies of all responses in memory, also those of a redirect and of a 4xx or 5xx response. `Options::cookies` is `None` when cookies are off. `reqwest` and `cookie_store` select the cookies for a URL.
+- A `Cookie` header of the request stays. Tern adds the stored cookies to it, and a stored cookie replaces one with the same name. Bruno does the same.
+- One store for the window, for all requests and for the runner. One new store for each `tern run`. `--disable-cookies` turns it off.
+- The "Cookies" button next to "Preferences" opens a list of the stored cookies. It can delete one cookie or all cookies. The preference "Store and send cookies" turns the store off.
+- Tern does not write cookies to the disk, because they can contain a session. They are lost after a restart, as the OAuth 2 tokens are.
+- Not in this target: add or change a cookie by hand, and `bru.cookies` (version 1.8). "Copy as cURL" does not contain the stored cookies.
+
+| Test | What it checks |
+|---|---|
+| `cookies_are_sent_back` | Path, a second host, expiry, delete, and a redirect that sets a cookie. |
+| `a_cookie_header_is_merged` | The header of the request and the stored cookies. |
+| `disable_cookies` | The option of `tern run`. |
+| `cookies_window` | Send, list, delete one, delete all, and the preference. |
+
 ### 15.6 Definition of done for each version
 
 - [ ] The comparison test shows no difference that this plan does not record.

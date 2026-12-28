@@ -14,7 +14,7 @@ use collection::{
 };
 use collection::{OAuth2, OAuth2Flow};
 use eframe::egui;
-use engine::{EngineError, Response, TokenState, Variables};
+use engine::{Cookies, EngineError, Response, TokenState, Variables};
 use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
@@ -174,6 +174,8 @@ pub struct App {
     runner: Option<Runner>,
     preferences: Preferences,
     preferences_editor: Option<preferences::Editor>,
+    cookies: Cookies,
+    cookies_open: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -553,7 +555,9 @@ impl App {
             .and_then(|name| collection.environment(name));
         let mut jobs = runner::jobs(collection, &scope, environment, &self.runtime);
         let tls = self.preferences.tls();
-        jobs.iter_mut().for_each(|job| job.set_tls(&tls));
+        let cookies = self.preferences.cookies.then_some(&self.cookies);
+        jobs.iter_mut()
+            .for_each(|job| job.set_network(&tls, cookies));
         self.runner = Some(Runner::start(
             title,
             jobs,
@@ -813,14 +817,23 @@ impl App {
         let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| {
             egui::Panel::bottom("preferences").show(ui, |ui| {
-                if ui
-                    .button("Preferences")
-                    .on_hover_text("Command+,")
-                    .clicked()
-                    || preferences_key
-                {
-                    self.preferences_editor = Some(preferences::Editor::new(&self.preferences));
-                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Preferences")
+                        .on_hover_text("Command+,")
+                        .clicked()
+                        || preferences_key
+                    {
+                        self.preferences_editor = Some(preferences::Editor::new(&self.preferences));
+                    }
+                    if ui
+                        .button("Cookies")
+                        .accessible_name("Stored cookies")
+                        .clicked()
+                    {
+                        self.cookies_open = true;
+                    }
+                });
             });
             match &self.collection {
                 None => {
@@ -1015,6 +1028,8 @@ impl App {
                 )
                 .map(|mut prepared| {
                     prepared.options.tls = tls.clone();
+                    prepared.options.cookies =
+                        self.preferences.cookies.then(|| self.cookies.clone());
                     prepared
                 })
             };
@@ -1070,6 +1085,7 @@ impl App {
         self.runner_window(ui.ctx());
         self.env_manager_window(ui.ctx());
         self.preferences_window(ui.ctx());
+        cookies_window(ui.ctx(), &self.cookies, &mut self.cookies_open);
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
@@ -1137,6 +1153,53 @@ fn curl_field(ui: &mut egui::Ui, text: &mut String) -> bool {
             false
         }
     }
+}
+
+fn cookies_window(ctx: &egui::Context, cookies: &Cookies, open: &mut bool) {
+    egui::Window::new("Stored cookies")
+        .collapsible(false)
+        .default_pos([80.0, 80.0])
+        .default_width(620.0)
+        .open(open)
+        .show(ctx, |ui| {
+            let rows = cookies.rows();
+            if rows.is_empty() {
+                ui.weak("No cookies. Tern stores the cookies of each response until you close it.");
+                return;
+            }
+            egui::ScrollArea::both().max_height(400.0).show(ui, |ui| {
+                egui::Grid::new("stored-cookies")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for title in ["", "Domain", "Name", "Value", "Path", "Expires"] {
+                            ui.strong(title);
+                        }
+                        ui.end_row();
+                        for row in &rows {
+                            if ui
+                                .button("Delete")
+                                .accessible_name(format!("Delete cookie {}", row.name))
+                                .clicked()
+                            {
+                                cookies.delete(row);
+                            }
+                            ui.label(&row.domain);
+                            ui.label(&row.name);
+                            ui.scope(|ui| {
+                                ui.set_width(200.0);
+                                ui.add(egui::Label::new(&row.value).truncate())
+                                    .on_hover_text(&row.value);
+                            });
+                            ui.label(&row.path);
+                            ui.label(&row.expires);
+                            ui.end_row();
+                        }
+                    });
+            });
+            if ui.button("Delete all cookies").clicked() {
+                cookies.clear();
+            }
+        });
 }
 
 fn spawn_send(prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> Receiver<Outcome> {
@@ -1904,6 +1967,48 @@ mod tests {
         let app = App::default().with_preferences(path);
         assert!(app.preferences.verify);
         assert!(app.error.unwrap().starts_with("Could not read"));
+    }
+
+    #[test]
+    fn cookies_window_lists_and_deletes() {
+        let server = httpmock::MockServer::start();
+        server.mock(|when, then| {
+            when.path("/set");
+            then.status(200)
+                .header("set-cookie", "one=1; Path=/")
+                .header("set-cookie", "two=2; Path=/");
+        });
+        let (_dir, app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: {}\n",
+            server.url("/set")
+        ));
+        let mut harness = harness(app);
+        let send = |harness: &mut Harness<'static, (App, Clicked)>| {
+            harness.state_mut().0.tabs[0].response = None;
+            harness.get_by_label("Send").click();
+            wait_for_response(harness);
+            harness.run();
+        };
+        harness.state_mut().0.preferences.cookies = false;
+        send(&mut harness);
+        harness.get_by_label("Stored cookies").click();
+        harness.run();
+        harness.get_by_label(
+            "No cookies. Tern stores the cookies of each response until you close it.",
+        );
+        harness.state_mut().0.preferences.cookies = true;
+        send(&mut harness);
+        harness.get_by_label("Delete cookie one").click();
+        harness.run();
+        assert!(harness.query_by_label("Delete cookie one").is_none());
+        harness.get_by_label("Delete cookie two");
+        harness.get_by_label("Delete all cookies").click();
+        harness.run();
+        assert!(harness.state().0.cookies.rows().is_empty());
+        harness.get_by_label("Run collection").click();
+        harness.step();
+        wait_for_run(&mut harness);
+        assert_eq!(harness.state().0.cookies.rows().len(), 2);
     }
 
     #[test]

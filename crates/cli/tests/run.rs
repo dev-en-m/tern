@@ -228,6 +228,27 @@ fn unused_parts_give_a_warning() {
 }
 
 #[test]
+fn disable_cookies() {
+    let server = server();
+    server.mock(|when, then| {
+        when.path("/set");
+        then.status(200).header("set-cookie", "a=1; Path=/");
+    });
+    let sent = server.mock(|when, then| {
+        when.path("/show").header("cookie", "a=1");
+        then.status(200);
+    });
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, &server.url("/set"), "")),
+        ("b.yml", &request("B", 2, &server.url("/show"), "")),
+    ]);
+    tern(&["run", text(dir.path()), "--disable-cookies"]);
+    assert_eq!(sent.calls(), 0);
+    tern(&["run", text(dir.path())]);
+    assert_eq!(sent.calls(), 1);
+}
+
+#[test]
 fn an_unknown_operator_fails_the_run() {
     let server = server();
     let dir = collection(&[(

@@ -43,7 +43,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Proxy: from `config.proxy` in `opencollection.yml` (HTTP, HTTPS, and SOCKS, with a password and `bypassProxy`), or the system proxy. OAuth 2 token requests use it also.
 - Client certificates: from `config.clientCertificates`, as PEM files with a key that is not encrypted. Paths start at the collection folder.
-- Preferences (<kbd>⌘</kbd> <kbd>,</kbd>): a custom CA certificate, and a switch for the TLS certificate checks. Tern keeps them in `~/Library/Application Support/Tern`, not in the collection. The window shows a warning while the checks are off.
+- Preferences (<kbd>⌘</kbd> <kbd>,</kbd>): a custom CA certificate, and a switch for the TLS certificate checks. Another switch turns the cookie store off. Tern keeps the preferences in `~/Library/Application Support/Tern`, not in the collection. The window shows a warning while the checks are off.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
@@ -74,6 +74,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 
 - Mark a variable as **Secret** in the environment editor. Tern keeps its value in the macOS keychain (service `Tern`) and removes the value from the file.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
+- Cookies stay in memory only. They are lost when you close Tern. The "Cookies" button next to "Preferences" shows and deletes them.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
 - Scripts run in an embedded JavaScript engine (QuickJS) with no access to the file system or the network. A script stops after 5 seconds and can use at most 64 MB of memory.
 - A script can read and change the request, the variables, and the environment. Open only collections that you trust.
@@ -108,6 +109,7 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | `--delay <ms>` | Wait between requests. |
 | `--cacert <file>` | Trust the CA certificates in this PEM file. |
 | `--insecure` | Do not check TLS certificates. |
+| `--disable-cookies` | Do not store and send cookies between the requests of the run. |
 | `--reporter-junit <file>` | Write a JUnit report. |
 | `--reporter-json <file>` | Write a JSON report. |
 
@@ -170,6 +172,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 - When a request has two enabled headers with the same name, Tern sends only the last one, as Bruno does. The authentication replaces a header with the same name.
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
+- "Copy as cURL" does not contain the stored cookies.
 - OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.
 
 ## Contributing

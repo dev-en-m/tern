@@ -8,7 +8,7 @@ use std::time::Duration;
 use std::{env, fs, io, thread};
 
 use collection::{Environment, Variable, load_collection};
-use engine::Tls;
+use engine::{Cookies, Tls};
 use runner::{Keychain, RunState};
 use script::Level;
 
@@ -24,6 +24,7 @@ Options:
   --delay <ms>             Wait between requests.
   --cacert <file>          Trust the CA certificates in this PEM file.
   --insecure               Do not check TLS certificates.
+  --disable-cookies        Do not store and send cookies.
   --reporter-junit <file>  Write a JUnit report.
   --reporter-json <file>   Write a JSON report.
   -h, --help               Show this text.
@@ -41,6 +42,7 @@ struct Args {
     bail: bool,
     delay: Duration,
     tls: Tls,
+    disable_cookies: bool,
     junit: Option<String>,
     json: Option<String>,
 }
@@ -60,12 +62,13 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             Some((flag, value)) => (flag.to_string(), Some(value.to_string())),
             None => (word, None),
         };
-        if flag == "--bail" || flag == "--insecure" {
+        if ["--bail", "--insecure", "--disable-cookies"].contains(&flag.as_str()) {
             if inline.is_some() {
                 return Err(format!("{flag} takes no value."));
             }
             args.bail |= flag == "--bail";
             args.tls.insecure |= flag == "--insecure";
+            args.disable_cookies |= flag == "--disable-cookies";
             continue;
         }
         if ![
@@ -208,7 +211,9 @@ fn run(args: Args) -> Result<bool, String> {
     if jobs.is_empty() {
         return Err("No requests to run.".into());
     }
-    jobs.iter_mut().for_each(|job| job.set_tls(&args.tls));
+    let cookies = (!args.disable_cookies).then(Cookies::default);
+    jobs.iter_mut()
+        .for_each(|job| job.set_network(&args.tls, cookies.as_ref()));
     let mut state = RunState::default();
     let mut entries: Vec<Entry> = Vec::new();
     for job in jobs {

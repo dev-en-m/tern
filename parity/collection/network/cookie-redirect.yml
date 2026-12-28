@@ -1,0 +1,8 @@
+info:
+  name: cookie-redirect
+  type: http
+  seq: 8
+
+http:
+  method: GET
+  url: "{{baseUrl}}/cookies/set/start"
