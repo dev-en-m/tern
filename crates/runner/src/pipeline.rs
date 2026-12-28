@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use collection::{Body, BodyField, HttpDetails, KeyValue, ScriptLevel};
+use collection::{Auth, AuthField, Body, BodyField, HttpDetails, KeyValue, ScriptLevel};
 use engine::{EngineError, Response, Variables};
 use script::{Assertion, Check, ConsoleLine, Context, ScriptError};
 use serde_json::Value;
@@ -69,6 +69,14 @@ fn to_request(http: &HttpDetails) -> script::Request {
             .collect(),
         body: text_body(http),
     }
+}
+
+fn authorization(request: &script::Request) -> Option<&str> {
+    request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.as_str())
 }
 
 fn apply_request(http: &mut HttpDetails, request: script::Request) {
@@ -160,6 +168,11 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
     let mut http = prepared.http.clone();
     let mut options = prepared.options.clone();
     let result = before.map_err(EngineError::Script).and_then(|()| {
+        if matches!(http.auth, Some(AuthField::Known(Auth::Bearer { .. })))
+            && authorization(&context.request) != authorization(&to_request(&http))
+        {
+            http.auth = None;
+        }
         apply_request(&mut http, context.request.clone());
         merge_variables(&mut options.variables, prepared, &context);
         engine::send(&http, base_dir, &options)
@@ -465,6 +478,38 @@ mod tests {
             run(&dir, &Variables::new()).script_error.unwrap(),
             "Script error (request, after-response): a\nScript error (request, assertions): The script ran longer than 5 seconds.\nScript error (request, tests): b"
         );
+    }
+
+    #[test]
+    fn a_script_replaces_only_a_bearer_token() {
+        for (auth, script, expected) in [
+            ("bearer\n    token: T", "", "Bearer T"),
+            (
+                "bearer\n    token: T",
+                "req.setHeader(\"authorization\", \"script\")",
+                "script",
+            ),
+            (
+                "basic\n    username: u\n    password: p",
+                "req.setHeader(\"authorization\", \"script\")",
+                "Basic dTpw",
+            ),
+        ] {
+            let server = MockServer::start();
+            let mock = server.mock(|when, then| {
+                when.header("authorization", expected);
+                then.status(200);
+            });
+            let dir = collection(
+                &format!(
+                    "info:\n  name: r\nhttp:\n  url: {}\n  auth:\n    type: {auth}\nruntime:\n  scripts:\n    - type: before-request\n      code: '{script}'\n",
+                    server.url("/")
+                ),
+                "request:\n  headers:\n    - name: Authorization\n      value: static\n",
+            );
+            assert_eq!(run(&dir, &Variables::new()).status(), "200 OK");
+            mock.assert();
+        }
     }
 
     #[test]

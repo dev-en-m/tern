@@ -1351,16 +1351,18 @@ Fault: Tern does not send `request.headers` of `opencollection.yml` and `folder.
 
 Design:
 
-- `collection`: `RequestDefaults` gets `headers`. `Collection::headers(path, request)` gives the enabled headers of the collection, the folders and the request. The nearest level replaces a header with the same name. Check the details with the Bruno CLI: uppercase and lowercase names, disabled headers, and two headers with the same name.
+- `collection`: `RequestDefaults` gets `headers`. `Collection::headers(path, request)` gives the enabled headers of the collection, the folders and the request. The nearest level replaces a header with the same name. Uppercase and lowercase letters are equal. A disabled header does not hide an inherited one. When one level has two headers with the same name, the last one wins. The Bruno CLI 4.4.0 does the same.
+- `engine`: the authentication replaces a header with the same name. Before this, Tern sent both. A script can replace a bearer token with `req.setHeader`, as in Bruno.
 - `runner`: `prepare` uses the merged headers, so that the window, the runner, `tern run` and "Copy as cURL" get them. Scripts see them in `req.getHeader`.
 - `app`: the Headers tab shows the inherited headers, their source, and which ones the request replaces. They are read-only until version 1.6.
-- Warning: the request editor and `tern run` name the parts that Tern does not use: actions, prompt variables, and environment `extends`.
+- Warning: the request editor and `tern run` name the parts that Tern does not use: actions, prompt variables, environment `extends`, and the client certificates of an environment.
 
 | Test | What it checks |
 |---|---|
 | `inherited_headers` | Collection, two folder levels and request. The nearest level wins. |
 | `inherited_headers_use_variables` | A header value with `{{name}}`. |
 | `scripts_see_inherited_headers` | `req.getHeader` and `req.setHeader`. |
+| `auth_replaces_a_header_with_the_same_name` | Basic, bearer and API key, in a send and in a cURL command. |
 | `unused_parts_give_a_warning` | One warning for each part, in the window and in `tern run`. |
 
 ### 15.5 Version 1.5: the same request as Bruno

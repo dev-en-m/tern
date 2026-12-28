@@ -927,6 +927,7 @@ impl App {
             };
             let mut sent = http.clone();
             sent.auth = auth;
+            sent.headers = collection.headers(&tab.path, &http.headers);
             let busy = tab.in_flight.is_some() || blocked;
             let (send_clicked, save_clicked, copy_clicked) = ui
                 .horizontal(|ui| {
@@ -960,6 +961,16 @@ impl App {
                         runner::auth_name(auth)
                     ),
                 );
+            }
+            let unused = runner::unused_parts(
+                collection,
+                &tab.path,
+                &tab.edit,
+                &sent,
+                environment.as_ref(),
+            );
+            if let Some(message) = runner::unused_message(&unused) {
+                ui.colored_label(ui.visuals().warn_fg_color, message);
             }
             let missing = engine::missing_variables(&sent, &variables);
             if !missing.is_empty() {
@@ -1018,6 +1029,7 @@ impl App {
                     &mut tab.editor_tab,
                     &inherited,
                     &inherited_settings,
+                    &collection.inherited_headers(&tab.path),
                 );
                 if let (Some(config), Some(options)) = (
                     editor::oauth2_config(token_config.as_ref()),
@@ -2571,6 +2583,31 @@ mod tests {
         assert_eq!(harness.state().0.environment.as_deref(), Some("production"));
         pick(&mut harness, "Environment", "No environment");
         assert_eq!(harness.state().0.environment, None);
+    }
+
+    #[test]
+    fn inherited_headers_are_shown() {
+        let (dir, _) = with_file(
+            "info:\n  name: r\nhttp:\n  url: http://x\n  headers:\n    - name: X-A\n      value: own\nruntime:\n  actions:\n    - type: set-variable\n",
+        );
+        fs::write(
+            dir.path().join("opencollection.yml"),
+            "info:\n  name: c\nrequest:\n  headers:\n    - name: x-a\n      value: one\n    - name: x-b\n      value: \"{{gone}}\"\n",
+        )
+        .unwrap();
+        let mut app = App::default();
+        app.open(dir.path());
+        app.select(dir.path().join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Missing variables: gone. Tern sends them as {{name}}.");
+        harness.get_by_label("Tern does not use these parts of the request: actions.");
+        harness.get_by_label("Headers").click();
+        harness.run();
+        harness.get_by_label("Inherited headers");
+        harness.get_by_label("x-a");
+        harness.get_by_label("From the collection. The request replaces it.");
+        harness.get_by_label("x-b");
+        harness.get_by_label("From the collection.");
     }
 
     #[test]

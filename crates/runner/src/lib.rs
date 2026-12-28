@@ -11,6 +11,7 @@ use engine::{Options, Tls, Variables};
 
 pub use keychain::Keychain;
 pub use pipeline::{Outcome, execute};
+use serde_json::Value;
 
 pub struct Prepared {
     pub http: HttpDetails,
@@ -20,6 +21,7 @@ pub struct Prepared {
     pub environment: Option<Variables>,
     pub process_env: Variables,
     pub runtime: Variables,
+    pub unused: Vec<&'static str>,
 }
 
 pub struct Job {
@@ -29,6 +31,10 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn unused(&self) -> &[&'static str] {
+        self.prepared.as_ref().map_or(&[], |p| &p.unused)
+    }
+
     pub fn set_tls(&mut self, tls: &Tls) {
         if let Ok(prepared) = &mut self.prepared {
             prepared.options.tls = tls.clone();
@@ -67,6 +73,57 @@ pub fn auth_name(auth: &AuthField) -> &str {
     }
 }
 
+pub fn unused_parts(
+    collection: &Collection,
+    path: &Path,
+    file: &RequestFile,
+    http: &HttpDetails,
+    environment: Option<&Environment>,
+) -> Vec<&'static str> {
+    let has_items = |value: Option<&Value>| {
+        value.and_then(Value::as_array).is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item.get("disabled") != Some(&Value::Bool(true)))
+        })
+    };
+    let folders = collection.folders(path);
+    let actions = collection
+        .root_file
+        .request
+        .iter()
+        .chain(folders.iter().map(|(_, defaults)| *defaults))
+        .map(|defaults| &defaults.other)
+        .chain(file.runtime.iter().map(|runtime| &runtime.other))
+        .any(|other| has_items(other.get("actions")));
+    let prompts = serde_json::to_string(http).is_ok_and(|text| text.contains("{{?"));
+    let of_environment = |key: &str| environment.and_then(|e| e.other.get(key));
+    [
+        (actions, "actions"),
+        (prompts, "prompt variables"),
+        (
+            of_environment("extends").is_some(),
+            "the parent environment",
+        ),
+        (
+            has_items(of_environment("clientCertificates")),
+            "the client certificates of the environment",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(used, name)| used.then_some(name))
+    .collect()
+}
+
+pub fn unused_message(parts: &[&str]) -> Option<String> {
+    (!parts.is_empty()).then(|| {
+        format!(
+            "Tern does not use these parts of the request: {}.",
+            parts.join(", ")
+        )
+    })
+}
+
 pub fn prepare(
     collection: &Collection,
     path: &Path,
@@ -90,6 +147,8 @@ pub fn prepare(
         ));
     }
     http.auth = auth;
+    http.headers = collection.headers(path, &http.headers);
+    let unused = unused_parts(collection, path, file, &http, environment);
     let mut variables = collection.variables(path, environment, file);
     variables.extend(runtime.clone());
     Ok(Prepared {
@@ -116,6 +175,7 @@ pub fn prepare(
         }),
         process_env: collection.process_env.clone(),
         runtime: runtime.clone(),
+        unused,
         assertions: file
             .runtime
             .as_ref()
@@ -194,6 +254,101 @@ mod tests {
 
     fn names(jobs: &[Job]) -> Vec<&str> {
         jobs.iter().map(|j| j.name.as_str()).collect()
+    }
+
+    #[test]
+    fn scripts_see_and_change_inherited_headers() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header("x-col", "v").header("x-changed", "script");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("opencollection.yml"),
+            "info:\n  name: T\nrequest:\n  variables:\n    - name: n\n      value: v\n  headers:\n    - name: x-col\n      value: \"{{n}}\"\n    - name: x-changed\n      value: col\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("r.yml"),
+            format!("info:\n  name: r\nhttp:\n  url: {}\nruntime:\n  scripts:\n    - type: before-request\n      code: |-\n        console.log(req.getHeader(\"x-changed\"));\n        req.setHeader(\"x-changed\", \"script\");\n", server.url("/")),
+        )
+        .unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        assert!(job.unused().is_empty());
+        let outcome = run_job(job, dir.path(), &mut RunState::default()).unwrap();
+        assert_eq!(outcome.console[0].text, "col");
+        assert_eq!(outcome.status(), "200 OK");
+        mock.assert();
+    }
+
+    #[test]
+    fn unused_parts_are_named() {
+        let action = "actions:\n    - type: set-variable\n";
+        let off = "actions:\n    - type: set-variable\n      disabled: true\n";
+        for (root, folder, request, environment, expected) in [
+            ("", "", "", "", vec![]),
+            (off, off, off, "", vec![]),
+            (action, "", "", "", vec!["actions"]),
+            ("", action, "", "", vec!["actions"]),
+            ("", "", action, "", vec!["actions"]),
+            (
+                "headers:\n    - name: a\n      value: \"{{?Ask me}}\"\n",
+                "",
+                "",
+                "extends: base\nclientCertificates:\n  - domain: a\n",
+                vec![
+                    "prompt variables",
+                    "the parent environment",
+                    "the client certificates of the environment",
+                ],
+            ),
+            ("", "", "", "clientCertificates: []\n", vec![]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let section = |key: &str, text: &str| match text {
+                "" => String::new(),
+                text => format!("{key}:\n  {text}"),
+            };
+            std::fs::create_dir_all(dir.path().join("f")).unwrap();
+            std::fs::create_dir_all(dir.path().join("environments")).unwrap();
+            for (name, text) in [
+                (
+                    "opencollection.yml",
+                    format!("info:\n  name: T\n{}", section("request", root)),
+                ),
+                (
+                    "f/folder.yml",
+                    format!("info:\n  name: f\n{}", section("request", folder)),
+                ),
+                (
+                    "f/r.yml",
+                    format!(
+                        "info:\n  name: r\nhttp:\n  url: u\n{}",
+                        section("runtime", request)
+                    ),
+                ),
+                ("environments/e.yml", format!("name: e\n{environment}")),
+            ] {
+                std::fs::write(dir.path().join(name), text).unwrap();
+            }
+            let collection = load_collection(dir.path()).unwrap();
+            assert!(collection.errors.is_empty(), "{:?}", collection.errors);
+            let jobs = jobs(
+                &collection,
+                dir.path(),
+                collection.environment("e"),
+                &Variables::new(),
+            );
+            assert_eq!(jobs[0].unused(), expected);
+        }
+        let skipped = Job {
+            name: String::new(),
+            label: String::new(),
+            prepared: Err("x".into()),
+        };
+        assert!(skipped.unused().is_empty());
     }
 
     #[test]

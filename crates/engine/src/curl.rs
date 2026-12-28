@@ -83,6 +83,7 @@ pub fn to_curl(
     }
     let mut http = interpolate(http, &variables);
     oauth2::place_token(&mut http, &token);
+    crate::drop_replaced_header(&mut http);
     let url = build_url(&http, options.encode_url)?.to_string();
 
     let mut args: Vec<(&str, String)> = Vec::new();
