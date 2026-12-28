@@ -5,7 +5,7 @@ use reqwest::blocking::{Client, ClientBuilder};
 use reqwest::{Certificate, Identity, Proxy, Url};
 use serde_json::Value;
 
-use crate::{EngineError, NESTING, Options, component, each_string, replace};
+use crate::{EngineError, NESTING, Options, certificate, component, each_string, replace};
 
 const PROXY_PROTOCOLS: &[&str] = &["http", "https", "socks4", "socks4a", "socks5", "socks5h"];
 
@@ -101,18 +101,26 @@ fn read(path: PathBuf) -> Result<Vec<u8>, EngineError> {
     fs::read(&path).map_err(|_| EngineError::FileNotFound(path))
 }
 
+fn unreadable(path: &Path) -> EngineError {
+    error(format!(
+        "Tern cannot read {}. Check the file and the passphrase.",
+        path.display()
+    ))
+}
+
 fn identity(entry: &Value, base_dir: &Path) -> Result<Identity, EngineError> {
+    let passphrase = entry["passphrase"].as_str().unwrap_or_default();
     if entry["type"] == "pkcs12" {
-        return Err(error(
-            "PKCS 12 certificates are not supported. Convert the file to PEM: openssl pkcs12 -in file.p12 -out file.pem -nodes",
-        ));
+        let path = base_dir.join(text(&entry["pkcs12FilePath"]));
+        return certificate::pkcs12_to_pem(&read(path.clone())?, passphrase)
+            .and_then(|pem| Identity::from_pem(&pem).ok())
+            .ok_or_else(|| unreadable(&path));
     }
     let mut pem = read(base_dir.join(text(&entry["certificateFilePath"])))?;
-    let key = read(base_dir.join(text(&entry["privateKeyFilePath"])))?;
+    let path = base_dir.join(text(&entry["privateKeyFilePath"]));
+    let mut key = read(path.clone())?;
     if String::from_utf8_lossy(&key).contains("ENCRYPTED") {
-        return Err(error(
-            "Encrypted private keys are not supported. Decrypt the key: openssl pkey -in file.key -out plain.key",
-        ));
+        key = certificate::decrypt_key(&key, passphrase).ok_or_else(|| unreadable(&path))?;
     }
     pem.push(b'\n');
     pem.extend(key);

@@ -14,6 +14,7 @@ use reqwest::blocking::multipart::{Form, Part};
 use reqwest::header::CONTENT_TYPE;
 
 mod authorization;
+mod certificate;
 mod client;
 mod cookies;
 mod curl;

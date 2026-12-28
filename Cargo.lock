@@ -1360,6 +1360,7 @@ name = "engine"
 version = "1.4.0"
 dependencies = [
  "aws-lc-rs",
+ "aws-lc-sys",
  "base64 0.23.1",
  "collection",
  "cookie",
