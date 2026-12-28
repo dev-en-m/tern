@@ -1,0 +1,22 @@
+info:
+  name: oauth1-query
+  type: http
+  seq: 40
+
+http:
+  method: POST
+  url: "{{baseUrl}}/auth/oauth1-query?a=1"
+  body:
+    type: json
+    data: '{"a": 1}'
+  auth:
+    type: oauth1
+    consumerKey: "ck{{userId}}"
+    consumerSecret: "c s"
+    accessToken: at
+    accessTokenSecret: ts
+    timestamp: "1318622958"
+    nonce: N0
+    signatureMethod: HMAC-SHA512
+    placement: query
+    includeBodyHash: true

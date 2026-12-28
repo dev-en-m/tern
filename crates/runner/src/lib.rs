@@ -68,6 +68,7 @@ pub fn auth_name(auth: &AuthField) -> &str {
         AuthField::Known(Auth::Digest { .. }) => "Digest",
         AuthField::Known(Auth::Wsse { .. }) => "WSSE",
         AuthField::Known(Auth::Apikey { .. }) => "API key",
+        AuthField::Known(Auth::Oauth1(_)) => "OAuth 1",
         AuthField::Known(Auth::Oauth2(_)) => "OAuth 2",
         AuthField::Known(Auth::Awsv4(_)) => "AWS Signature 4",
         AuthField::Known(Auth::EdgeGrid(_)) => "Akamai EdgeGrid",

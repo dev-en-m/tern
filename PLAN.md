@@ -1602,7 +1602,7 @@ Design of target 5, filter and search:
 | 2 | `feature/graphql` | GraphQL requests: query, variables, send, run and copy as cURL. | Done |
 | 3 | `feature/digest-wsse` | Digest and WSSE auth. | Done |
 | 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Done |
-| 5 | `feature/oauth1` | OAuth 1. | Open |
+| 5 | `feature/oauth1` | OAuth 1. | Done |
 | 6 | `feature/ntlm` | NTLM. | Open |
 | 7 | `feature/streams` | Server-sent events, and the OAuth 2 implicit flow. | Open |
 
@@ -1688,3 +1688,20 @@ Design of target 4, AWS Signature 4 and Akamai EdgeGrid:
 | `aws_without_keys_sends_no_signature`, `aws_reads_the_keys_of_a_profile` | Missing keys, both files, and a profile without keys. |
 | `a_signed_request_follows_no_redirect` | The redirect response. |
 | `signed_auth_can_be_edited`, `aws_in_a_curl_command` | The Auth tab, copy and import. |
+
+Design of target 5, OAuth 1:
+
+- `engine`: the module `oauth1.rs` signs the finished request with the rules of RFC 5849, as Bruno does. It supports HMAC and RSA with SHA-1, SHA-256 and SHA-512, and PLAINTEXT.
+- The parameters go into the header, the query or the body. Tern does not change the text of the query or the form that the user wrote.
+- The parameters can go only into a form body or an empty body. With another body, Tern shows an error. Bruno removes the body of the user and sends only the parameters.
+- The private key is a PEM text or a file. A path starts at the collection folder. AWS-LC signs, in the module `certificate.rs`, because `aws-lc-rs` has no RSA signature with SHA-1.
+- Tern does not follow a redirect, as for the other signatures.
+- A signature is valid for one nonce, so "Copy as cURL" does not contain it, and Tern shows that.
+- Bruno has no window for the sign-in steps of OAuth 1. The fields callback URL and verifier are there for requests that the user makes for these steps.
+
+| Test | What it checks |
+|---|---|
+| `oauth1_signatures_of_the_reference_library`, `oauth1_parameters_in_the_query_and_the_body` | Results of the Bruno library: each HMAC type, PLAINTEXT, the realm, the body hash, and each place. |
+| `rsa_signatures_agree_with_openssl`, `oauth1_signs_with_a_private_key` | Each RSA type, a key as text and as a file, and errors. |
+| `oauth1_makes_its_own_nonce_and_time`, `oauth1_adds_parameters_to_the_body` | The request on the server, an own header, and a body that is not a form. |
+| `oauth1_can_be_edited`, `oauth1_is_not_in_a_curl_command` | The Auth tab and the message after a copy. |

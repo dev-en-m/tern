@@ -5,10 +5,12 @@ use std::slice;
 
 use aws_lc_sys::{
     BIO, BIO_free, BIO_mem_contents, BIO_new, BIO_new_mem_buf, BIO_s_mem, ERR_clear_error,
-    EVP_PKEY, EVP_PKEY_free, OPENSSL_sk_free, OPENSSL_sk_pop, PEM_read_bio_PrivateKey,
-    PEM_write_bio_PrivateKey, PEM_write_bio_X509, PKCS12_free, PKCS12_parse, X509, X509_free,
-    d2i_PKCS12,
+    EVP_DigestSign, EVP_DigestSignInit, EVP_MD_CTX_free, EVP_MD_CTX_new, EVP_PKEY, EVP_PKEY_free,
+    OPENSSL_sk_free, OPENSSL_sk_pop, PEM_read_bio_PrivateKey, PEM_write_bio_PrivateKey,
+    PEM_write_bio_X509, PKCS12_free, PKCS12_parse, X509, X509_free, d2i_PKCS12,
 };
+
+use crate::hash::Hash;
 
 struct Owned<T>(*mut T, unsafe extern "C" fn(*mut T));
 
@@ -45,7 +47,7 @@ fn certificate_pem(certificate: &Owned<X509>) -> Option<Vec<u8>> {
     pem(|bio| unsafe { PEM_write_bio_X509(bio, certificate.0) })
 }
 
-pub fn decrypt_key(data: &[u8], passphrase: &str) -> Option<Vec<u8>> {
+fn read_key(data: &[u8], passphrase: &str) -> Option<Owned<EVP_PKEY>> {
     let passphrase = CString::new(passphrase).ok()?;
     let length = data.len().try_into().ok()?;
     unsafe {
@@ -53,7 +55,35 @@ pub fn decrypt_key(data: &[u8], passphrase: &str) -> Option<Vec<u8>> {
         let user = passphrase.as_ptr().cast_mut().cast();
         let key = PEM_read_bio_PrivateKey(bio.0, null_mut(), None, user);
         ERR_clear_error();
-        key_pem(&Owned::new(key, EVP_PKEY_free)?)
+        Owned::new(key, EVP_PKEY_free)
+    }
+}
+
+pub fn decrypt_key(data: &[u8], passphrase: &str) -> Option<Vec<u8>> {
+    key_pem(&read_key(data, passphrase)?)
+}
+
+pub fn sign(kind: Hash, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    let key = read_key(key, "")?;
+    unsafe {
+        let context = Owned::new(EVP_MD_CTX_new(), EVP_MD_CTX_free)?;
+        let function = kind.function();
+        let mut length = 0;
+        let mut run = |out| EVP_DigestSign(context.0, out, &mut length, data.as_ptr(), data.len());
+        let ready = EVP_DigestSignInit(context.0, null_mut(), function, null_mut(), key.0) == 1;
+        let sized = ready && run(null_mut()) == 1;
+        let mut out = vec![0; if sized { length } else { 0 }];
+        let done = sized
+            && EVP_DigestSign(
+                context.0,
+                out.as_mut_ptr(),
+                &mut length,
+                data.as_ptr(),
+                data.len(),
+            ) == 1;
+        ERR_clear_error();
+        out.truncate(length);
+        done.then_some(out)
     }
 }
 

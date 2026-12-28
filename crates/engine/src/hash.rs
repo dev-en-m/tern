@@ -1,29 +1,38 @@
 use std::ptr::null_mut;
 
-use aws_lc_sys::{EVP_Digest, EVP_md5, EVP_sha1, EVP_sha256};
+use aws_lc_sys::{EVP_Digest, EVP_MD, EVP_md5, EVP_sha1, EVP_sha256, EVP_sha512};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hash {
     Md5,
     Sha1,
     Sha256,
+    Sha512,
+}
+
+impl Hash {
+    pub fn function(self) -> *const EVP_MD {
+        unsafe {
+            match self {
+                Self::Md5 => EVP_md5(),
+                Self::Sha1 => EVP_sha1(),
+                Self::Sha256 => EVP_sha256(),
+                Self::Sha512 => EVP_sha512(),
+            }
+        }
+    }
 }
 
 pub fn hash(kind: Hash, data: &[u8]) -> Vec<u8> {
     let mut out = [0; 64];
     let mut length = 0;
     let done = unsafe {
-        let kind = match kind {
-            Hash::Md5 => EVP_md5(),
-            Hash::Sha1 => EVP_sha1(),
-            Hash::Sha256 => EVP_sha256(),
-        };
         EVP_Digest(
             data.as_ptr().cast(),
             data.len(),
             out.as_mut_ptr(),
             &mut length,
-            kind,
+            kind.function(),
             null_mut(),
         )
     };

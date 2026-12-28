@@ -21,6 +21,7 @@ mod curl;
 mod digest;
 mod dynamic;
 mod hash;
+mod oauth1;
 mod oauth2;
 mod signed;
 
@@ -632,7 +633,7 @@ fn exchange(
     };
     let (client, request) = request.build_split();
     let mut request = request.map_err(request_error)?;
-    signed::sign(http, &mut request, aws_files)?;
+    signed::sign(http, &mut request, base_dir, aws_files)?;
     client.execute(request).map_err(request_error)
 }
 
