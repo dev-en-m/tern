@@ -63,7 +63,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
 - Actions (`actions`), prompt variables (`{{?Name}}`), and the client certificates of an environment. The window and `tern run` show a warning when a request has one of them.
 - GraphQL, gRPC, and WebSocket requests.
-- Body variants (a list of bodies), and the `file` and `sparql` body types.
+- Body variants (a list of bodies), and the `file` and `sparql` body types. The window and `tern run` show a warning, and Tern sends the request with no body.
 - `.bru` collections.
 - Windows and Linux.
 

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::Value;
 
 pub type Other = BTreeMap<String, Value>;
@@ -445,10 +445,20 @@ pub struct Param {
     pub other: Other,
 }
 
+fn plain_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(String::new()),
+        Value::String(text) => Ok(text),
+        value @ (Value::Bool(_) | Value::Number(_)) => Ok(value.to_string()),
+        _ => Err(D::Error::custom("The value is not text.")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyValue {
+    #[serde(deserialize_with = "plain_text")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "plain_text")]
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
@@ -483,12 +493,13 @@ pub enum MultipartKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MultipartValue {
-    One(String),
+    One(#[serde(deserialize_with = "plain_text")] String),
     Many(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MultipartEntry {
+    #[serde(deserialize_with = "plain_text")]
     pub name: String,
     #[serde(rename = "type")]
     pub kind: MultipartKind,
@@ -1004,7 +1015,8 @@ fn load_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, LoadError
         path: path.to_path_buf(),
         source,
     })?;
-    serde_saphyr::from_str(&text).map_err(|e| LoadError::Parse {
+    let options = serde_saphyr::options! { strict_booleans: true };
+    serde_saphyr::from_str_with_options(&text, options).map_err(|e| LoadError::Parse {
         path: path.to_path_buf(),
         message: e.to_string(),
     })
