@@ -97,10 +97,11 @@ const AUTH_KINDS: [(AuthKind, &str); 12] = [
     (AuthKind::EdgeGrid, "Akamai EdgeGrid"),
 ];
 
-const FLOWS: [(OAuth2Flow, &str); 3] = [
+const FLOWS: [(OAuth2Flow, &str); 4] = [
     (OAuth2Flow::AuthorizationCode, "Authorization code"),
     (OAuth2Flow::ClientCredentials, "Client credentials"),
     (OAuth2Flow::ResourceOwnerPasswordCredentials, "Password"),
+    (OAuth2Flow::Implicit, "Implicit"),
 ];
 
 pub fn oauth2_config(auth: Option<&AuthField>) -> Option<&OAuth2> {
@@ -895,7 +896,8 @@ fn oauth2_fields(ui: &mut Ui, config: &mut OAuth2, width: f32) {
         .response
         .accessible_name("OAuth 2 grant type");
     ui.end_row();
-    if config.flow == OAuth2Flow::AuthorizationCode {
+    let implicit = config.flow == OAuth2Flow::Implicit;
+    if config.flow.needs_browser() {
         for (label, hint, value) in [
             ("Authorization URL", "", &mut config.authorization_url),
             (
@@ -911,6 +913,8 @@ fn oauth2_fields(ui: &mut Ui, config: &mut OAuth2, width: f32) {
             text_option(ui, value, label, false, width);
             ui.end_row();
         }
+    }
+    if config.flow == OAuth2Flow::AuthorizationCode {
         ui.label("PKCE");
         let mut pkce = config.pkce.clone().unwrap_or_default();
         let mut enabled = pkce.disabled != Some(true);
@@ -920,28 +924,22 @@ fn oauth2_fields(ui: &mut Ui, config: &mut OAuth2, width: f32) {
         }
         ui.end_row();
     }
-    ui.label("Access token URL");
-    text_option(
-        ui,
-        &mut config.access_token_url,
-        "Access token URL",
-        false,
-        width,
-    );
-    ui.end_row();
+    if !implicit {
+        let url = &mut config.access_token_url;
+        ui.label("Access token URL");
+        text_option(ui, url, "Access token URL", false, width);
+        ui.end_row();
+    }
     let mut credentials = config.credentials.clone().unwrap_or_default();
     ui.label("Client ID");
     text_option(ui, &mut credentials.client_id, "Client ID", false, width);
     ui.end_row();
-    ui.label("Client secret");
-    text_option(
-        ui,
-        &mut credentials.client_secret,
-        "Client secret",
-        true,
-        width,
-    );
-    ui.end_row();
+    if !implicit {
+        let secret = &mut credentials.client_secret;
+        ui.label("Client secret");
+        text_option(ui, secret, "Client secret", true, width);
+        ui.end_row();
+    }
     if credentials != config.credentials.clone().unwrap_or_default() {
         config.credentials = Some(credentials);
     }
@@ -1662,6 +1660,23 @@ mod tests {
         click(&mut harness, "Use PKCE");
         assert_eq!(oauth2(&harness).pkce.unwrap().disabled, None);
         assert!(harness.query_by_label("Username").is_none());
+    }
+
+    #[test]
+    fn auth_oauth2_implicit_fields() {
+        let mut harness = harness("{}\n", Tab::Auth);
+        pick(&mut harness, "Auth type", "OAuth 2");
+        pick(&mut harness, "OAuth 2 grant type", "Implicit");
+        type_into(&mut harness, "Authorization URL", 0, "https://a/authorize");
+        type_into(&mut harness, "Callback URL", 0, "http://localhost:9876/cb");
+        type_into(&mut harness, "Client ID", 0, "id");
+        type_into(&mut harness, "Scope", 0, "read");
+        let config = oauth2(&harness);
+        assert_eq!(config.flow, OAuth2Flow::Implicit);
+        assert_eq!(config.credentials.unwrap().client_id.as_deref(), Some("id"));
+        for label in ["Use PKCE", "Access token URL", "Client secret"] {
+            assert!(harness.query_by_label(label).is_none(), "{label}");
+        }
     }
 
     #[test]

@@ -888,7 +888,14 @@ pub struct OAuth2 {
 pub enum OAuth2Flow {
     ClientCredentials,
     AuthorizationCode,
+    Implicit,
     ResourceOwnerPasswordCredentials,
+}
+
+impl OAuth2Flow {
+    pub fn needs_browser(self) -> bool {
+        matches!(self, Self::AuthorizationCode | Self::Implicit)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -132,10 +132,23 @@ fn loads_each_auth_type() {
 
 #[test]
 fn unknown_auth_does_not_fail() {
-    match auth("oauth2-implicit.yml") {
-        AuthField::Unsupported(value) => assert_eq!(value["flow"], "implicit"),
+    let auth: AuthField = serde_saphyr::from_str("type: oauth2\nflow: device\n").unwrap();
+    match auth {
+        AuthField::Unsupported(value) => assert_eq!(value["flow"], "device"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn oauth2_implicit() {
+    let AuthField::Known(Auth::Oauth2(config)) = auth("oauth2-implicit.yml") else {
+        panic!("not oauth2");
+    };
+    assert_eq!(config.flow, OAuth2Flow::Implicit);
+    assert_eq!(
+        config.authorization_url.as_deref(),
+        Some("https://auth.example.com/authorize")
+    );
 }
 
 #[test]

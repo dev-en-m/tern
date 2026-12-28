@@ -8,6 +8,7 @@ use script::{Check, ConsoleLine, Level, Outcome};
 use crate::search::{Search, plain_job};
 
 pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
+const LIVE_LIMIT: usize = 64 * 1024;
 
 pub fn format_size(bytes: usize) -> String {
     match bytes {
@@ -183,6 +184,28 @@ impl ResponseView {
             search: Search::default(),
         }
     }
+}
+
+pub fn show_live(ui: &mut egui::Ui, response: &Response) -> bool {
+    let stop = ui
+        .horizontal(|ui| {
+            ui.colored_label(status_color(response.status), status_line(response));
+            ui.button("Stop").clicked()
+        })
+        .inner;
+    let start = response.body.len().saturating_sub(LIVE_LIMIT);
+    if start > 0 {
+        ui.weak("Showing the last 64 KB.");
+    }
+    ui.separator();
+    egui::ScrollArea::both()
+        .auto_shrink(false)
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            let text = String::from_utf8_lossy(&response.body[start..]);
+            ui.label(plain_job(ui, &text));
+        });
+    stop
 }
 
 pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {

@@ -21,6 +21,7 @@ mod curl;
 mod digest;
 mod dynamic;
 mod hash;
+mod live;
 mod ntlm;
 mod oauth1;
 mod oauth2;
@@ -31,6 +32,7 @@ pub use client::Tls;
 pub use cookies::Cookies;
 pub use curl::to_curl;
 pub use dynamic::iso_timestamp;
+pub use live::Live;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
 pub use signed::aws_files;
 
@@ -51,6 +53,7 @@ pub struct Options {
     pub tls: Tls,
     pub cookies: Option<Cookies>,
     pub aws_files: Vec<PathBuf>,
+    pub live: Option<Live>,
 }
 
 impl Default for Options {
@@ -65,6 +68,7 @@ impl Default for Options {
             tls: Tls::default(),
             cookies: None,
             aws_files: Vec::new(),
+            live: None,
         }
     }
 }
@@ -615,22 +619,27 @@ pub fn send(
             )
         })
         .collect();
-    let body = response.bytes().map_err(request_error)?.to_vec();
-    let duration = start.elapsed();
-
-    Ok(Response {
+    let mut result = Response {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or_default().to_string(),
-        duration,
-        size_bytes: body.len(),
+        duration: start.elapsed(),
+        size_bytes: 0,
         content_type: headers
             .iter()
             .find(|(k, _)| k == "content-type")
             .map(|(_, v)| v.clone()),
         cookies: cookies(&headers),
         headers,
-        body,
-    })
+        body: Vec::new(),
+    };
+    if live::is_stream(result.content_type.as_deref()) {
+        let live = options.live.as_ref();
+        return Ok(live::read(response, result, start, live, options.timeout));
+    }
+    result.body = response.bytes().map_err(request_error)?.to_vec();
+    result.duration = start.elapsed();
+    result.size_bytes = result.body.len();
+    Ok(result)
 }
 
 fn exchange(

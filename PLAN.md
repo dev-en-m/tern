@@ -1604,7 +1604,7 @@ Design of target 5, filter and search:
 | 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Done |
 | 5 | `feature/oauth1` | OAuth 1. | Done |
 | 6 | `feature/ntlm` | NTLM. | Done |
-| 7 | `feature/streams` | Server-sent events, and the OAuth 2 implicit flow. | Open |
+| 7 | `feature/streams` | Server-sent events, and the OAuth 2 implicit flow. | Done |
 
 The bodies come first, because Tern sends these requests without their body. GraphQL is next, because Tern skips such requests. The design of each target is written before its code starts.
 
@@ -1724,3 +1724,26 @@ Design of target 6, NTLM:
 | `ntlm_answers_on_one_connection` | The order, the body, an own header, and 100 more requests on a server that checks the connection. |
 | `ntlm_stops_after_a_wrong_login`, `ntlm_signs_in_again_after_a_redirect` | A wrong password, a broken challenge, an empty user name, and a redirect. |
 | `ntlm_can_be_edited`, `ntlm_in_a_curl_command` | The Auth tab, copy and import, and curl on the same test server. |
+
+Design of target 7, event streams and the OAuth 2 implicit flow:
+
+- A response with the type `text/event-stream` is a stream. The collection file has no field for it.
+- `engine`: the module `live.rs` reads the stream in a thread. `Options.live` shares the response with the window and has the stop flag.
+- The window shows the last 64 KB of the text while the stream runs. **Stop** or a closed tab ends the stream. After the end, the scripts and the tests run on the full text.
+- In the window, the timeout applies only until the headers arrive. A quiet stream does not end.
+- `tern run` and the run window have no **Stop** for a stream. There, Tern ends a stream after the timeout of the request and keeps the text, so a run does not wait without end.
+- When the connection breaks, Tern keeps the text that arrived and shows no error.
+- After **Stop**, a quiet connection can stay open until the timeout passes one more time. Then the thread ends.
+- Tern shows the events as text. It has no table of events.
+- The implicit flow sends `response_type=token` and no PKCE. There is no token request.
+- The token is in the fragment of the callback URL, and a browser does not send the fragment. The callback page has a small script that removes the fragment from the address and sends it to Tern on the local port.
+- The flow gives no refresh token. A send with an expired token shows the message for **Get token**.
+- The key of a stored token now contains the authorization URL, because this flow has no token URL.
+
+| Test | What it checks |
+|---|---|
+| `a_live_stream_shows_each_event_and_stops` | Each event, a pause longer than the timeout, the stop, and the closed connection. |
+| `a_stream_without_a_window_ends_after_the_timeout`, `a_stream_keeps_its_text_when_the_server_ends_it` | The end by the timeout, by the server, and by a broken connection. |
+| `an_event_stream_shows_its_text_and_can_be_stopped`, `a_closed_tab_stops_its_event_stream` | The response panel and the closed tab. |
+| `implicit_flow`, `implicit_flow_expires_and_fails` | The address, both callback requests, an expired token, and errors. |
+| `auth_oauth2_implicit_fields`, `get_token_with_the_implicit_flow` | The Auth tab and **Get token**. |

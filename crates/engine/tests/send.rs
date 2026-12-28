@@ -192,7 +192,7 @@ fn inherit_unsupported_and_empty_auth_send_nothing() {
     });
     for auth in [
         "auth: inherit",
-        "auth:\n  type: oauth2\n  flow: implicit",
+        "auth:\n  type: oauth2\n  flow: device",
         "auth:\n  type: apikey\n  value: no-key",
     ] {
         send_yaml(&format!("url: {}\n{auth}\n", server.base_url())).unwrap();
