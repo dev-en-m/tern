@@ -8,6 +8,7 @@ mod network;
 mod preferences;
 mod response;
 mod run_window;
+mod search;
 mod tree;
 
 fn options() -> eframe::NativeOptions {

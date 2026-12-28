@@ -34,6 +34,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Proxy and client certificates: change them in the settings of the collection.
 - Request settings in a Settings tab: timeout, follow redirects, maximum number of redirects, and "Encode URL". A request without a value uses the value of the nearest folder, then of the collection. The tab shows the source of each inherited value.
 - Cookie store: Tern keeps the cookies of each response and sends them back. The "Cookies" button shows and deletes them.
+- Filter for the request tree, and a search in the response (<kbd>⌘</kbd> <kbd>F</kbd>).
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Duplicate, move, rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
