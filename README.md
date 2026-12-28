@@ -29,12 +29,16 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomFirstName}}`. All variables of Bruno have a value. The word lists come from [Faker](https://fakerjs.dev/) (MIT license).
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
 - Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
+- Editors for all parts of a request: variables, "after the response" variables, scripts, assertions, tests, docs (Markdown text), and tags.
+- Settings of a collection and of a folder: headers, auth, variables, scripts, tests, docs, and request settings. Use the **Settings** button next to the name of the collection, or **Settings** in the menu of a folder.
+- Proxy and client certificates: change them in the settings of the collection.
 - Request settings in a Settings tab: timeout, follow redirects, maximum number of redirects, and "Encode URL". A request without a value uses the value of the nearest folder, then of the collection. The tab shows the source of each inherited value.
 - Cookie store: Tern keeps the cookies of each response and sends them back. The "Cookies" button shows and deletes them.
+- Filter for the request tree, and a search in the response (<kbd>⌘</kbd> <kbd>F</kbd>).
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
-- Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
-- Parent environments (`extends`): an environment also uses the variables of its parent, and the nearest value wins.
+- Duplicate, move, rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename, a move or a delete.
+- Parent environments (`extends`): an environment also uses the variables of its parent, and the nearest value wins. Select the parent in the environment manager.
 - Prompt variables: `{{?Name}}` asks for a value before each send. Tern does not keep the value. A run skips such a request.
 - Actions from Bruno ("Post response" variables): each `set-variable` action writes a runtime variable from an expression, for example `res.body.token`. An error in an action shows in the response.
 - Assertions from `runtime.assertions`, with all operators of Bruno. The left side is a JavaScript expression, for example `res.status`, `res.responseTime`, `res.body.items[0].id`, `res.body.items.length`, or `res.headers.content-type`.
@@ -51,13 +55,12 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.5
+## Not supported in v1.6
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
-- An editor for the proxy and the client certificates. Change them in Bruno or in `opencollection.yml`.
-- Global environments and external secret providers. A control to select the parent of an environment: change `extends` in the file.
+- Global environments and external secret providers.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - The OAuth 2 implicit flow.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
@@ -72,7 +75,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 ## Security
 
 > [!WARNING]
-> Tern keeps the values of variables that are not secret, and the auth fields of requests, as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
+> Tern keeps the values of variables that are not secret, the auth fields, the password of the proxy, and the passphrases of certificates, as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
 
 - Mark a variable as **Secret** in the environment editor. Tern keeps its value in the macOS keychain (service `Tern`) and removes the value from the file.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.

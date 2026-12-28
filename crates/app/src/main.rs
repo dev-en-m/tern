@@ -1,10 +1,14 @@
 mod app;
+mod details;
 mod editor;
 mod env_editor;
 mod env_manager;
+mod item_settings;
+mod network;
 mod preferences;
 mod response;
 mod run_window;
+mod search;
 mod tree;
 
 fn options() -> eframe::NativeOptions {

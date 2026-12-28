@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use collection::{
-    AuthField, AuthSource, Collection, Environment, HttpDetails, MemoryStore, RequestFile,
-    SecretStore, Variable, copy_environment, create_environment, delete_environment,
+    AuthField, AuthSource, Collection, Environment, HttpDetails, LoadError, MemoryStore,
+    RequestFile, SecretStore, Variable, copy_environment, create_environment, delete_environment,
     load_collection, rename_environment, save_environment,
 };
 use collection::{OAuth2, OAuth2Flow};
@@ -19,6 +19,7 @@ use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
 use crate::env_manager::{self, EnvManager};
+use crate::item_settings::{Closed, ItemSettings};
 use crate::preferences::{self, Preferences};
 use crate::response::{self, ResponseView};
 use crate::run_window::{self, Runner};
@@ -177,6 +178,8 @@ pub struct App {
     cookies: Cookies,
     cookies_open: bool,
     asking: Option<Asking>,
+    item_settings: Option<ItemSettings>,
+    filter: String,
 }
 
 struct Asking {
@@ -222,6 +225,7 @@ impl App {
             Ok(mut collection) => {
                 collection.load_secrets(self.secrets.0.as_ref());
                 self.env_manager = None;
+                self.filter.clear();
                 self.runtime.clear();
                 self.environment = self
                     .environment
@@ -427,6 +431,55 @@ impl App {
         self.reload();
     }
 
+    fn relocate(&mut self, old: &Path, new: &Path) {
+        for tab in &mut self.tabs {
+            if tab.path == old {
+                tab.path = new.to_path_buf();
+            } else if let Ok(rest) = tab.path.strip_prefix(old) {
+                tab.path = new.join(rest);
+            }
+        }
+        self.reload();
+        let Some(collection) = &self.collection else {
+            return;
+        };
+        for tab in &mut self.tabs {
+            let saved = collection.find(&tab.path).and_then(|f| f.info.as_ref());
+            if let Some(saved) = saved {
+                let info = tab.edit.info.get_or_insert_with(|| saved.clone());
+                info.seq = saved.seq;
+            }
+        }
+    }
+
+    fn duplicate(&mut self, path: &Path, name: &str) {
+        match collection::duplicate_item(path, &format!("{name} copy")) {
+            Ok(copy) => {
+                self.reload();
+                self.select(copy);
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn move_to(&mut self, path: &Path, folder: &Path) {
+        match collection::move_item(path, folder) {
+            Ok(new) => self.relocate(path, &new),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn shift(&mut self, path: &Path, down: bool) {
+        let Some(collection) = &self.collection else {
+            return;
+        };
+        let result = collection.shift_item(path, down);
+        self.relocate(path, path);
+        if let Err(e) = result {
+            self.error = Some(e.to_string());
+        }
+    }
+
     fn rename(&mut self, path: &Path, name: &str) {
         let new = match collection::rename_item(path, name) {
             Ok(new) => new,
@@ -435,12 +488,7 @@ impl App {
                 return;
             }
         };
-        for tab in &mut self.tabs {
-            if let Ok(rest) = tab.path.strip_prefix(path) {
-                tab.path = new.join(rest);
-            }
-        }
-        self.reload();
+        self.relocate(path, &new);
         if let (Some(collection), Some(tab)) = (
             &self.collection,
             self.tabs.iter_mut().find(|t| t.path == new),
@@ -588,6 +636,26 @@ impl App {
                 self.preferences = editor.edit.clone();
             }
             self.preferences_editor = None;
+        }
+    }
+
+    fn open_settings(&mut self, settings: Result<ItemSettings, LoadError>) {
+        match settings {
+            Ok(settings) => self.item_settings = Some(settings),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context, save_key: bool) {
+        let Some(settings) = &mut self.item_settings else {
+            return;
+        };
+        let Some(closed) = settings.show(ctx, save_key) else {
+            return;
+        };
+        self.item_settings = None;
+        if closed == Closed::Saved {
+            self.reload();
         }
     }
 
@@ -788,6 +856,9 @@ impl App {
                 egui::Key::Enter,
             ))
         });
+        let settings_key = save_key && self.item_settings.is_some();
+        let save_key = save_key && !settings_key;
+        let send_key = send_key && self.item_settings.is_none();
         let preferences_key = ui.input_mut(|i| {
             i.consume_shortcut(&egui::KeyboardShortcut::new(
                 egui::Modifiers::COMMAND,
@@ -866,6 +937,7 @@ impl App {
         }
         let variables = self.variables();
         let mut action = None;
+        let mut collection_settings = false;
         let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| {
             egui::Panel::bottom("preferences").show(ui, |ui| {
@@ -892,9 +964,45 @@ impl App {
                     ui.weak("No collection open");
                 }
                 Some(collection) => {
-                    ui.heading(collection.name());
+                    ui.horizontal(|ui| {
+                        ui.heading(collection.name());
+                        if ui
+                            .small_button("Settings")
+                            .accessible_name("Collection settings")
+                            .clicked()
+                        {
+                            collection_settings = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let clear = !self.filter.is_empty() && ui.button("Clear").clicked();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .hint_text("Filter requests")
+                                .desired_width(ui.available_width()),
+                        )
+                        .accessible_name("Filter requests");
+                        if clear {
+                            self.filter.clear();
+                        }
+                    });
+                    let filter = self.filter.trim();
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        action = tree::show(ui, &collection.items, self.selected());
+                        if !filter.is_empty()
+                            && !collection
+                                .items
+                                .iter()
+                                .any(|item| tree::matches(item, filter))
+                        {
+                            ui.weak("No request matches.");
+                        }
+                        action = tree::show(
+                            ui,
+                            &collection.items,
+                            self.selected(),
+                            &collection.folder_paths(),
+                            filter,
+                        );
                         ui.separator();
                         runtime_panel(ui, &mut runtime);
                         if !collection.errors.is_empty() {
@@ -912,6 +1020,11 @@ impl App {
             }
         });
         self.runtime = runtime;
+        if let (true, Some(collection)) = (collection_settings, &self.collection) {
+            let name = collection.name();
+            let settings = ItemSettings::collection(collection.root.clone(), &name);
+            self.open_settings(settings);
+        }
         match action {
             Some(Action::Open(path)) => self.select(path),
             Some(Action::Rename(path, name)) => {
@@ -930,6 +1043,12 @@ impl App {
                 })
             }
             Some(Action::Delete(path)) => self.deleting = Some(path),
+            Some(Action::Duplicate(path, name)) => self.duplicate(&path, &name),
+            Some(Action::Shift { path, down }) => self.shift(&path, down),
+            Some(Action::MoveTo(path, folder)) => self.move_to(&path, &folder),
+            Some(Action::Settings(path, name)) => {
+                self.open_settings(ItemSettings::folder(path, &name));
+            }
             Some(Action::Run(path, name)) => {
                 self.start_run(path, format!("Run folder {name}"), ui.ctx())
             }
@@ -1070,11 +1189,10 @@ impl App {
                 });
             }
             ui.separator();
-            let mut settings = tab.edit.settings.clone();
             let token_config = (tab.editor_tab == editor::Tab::Auth)
                 .then(|| engine::interpolate(&sent, &variables).auth)
                 .flatten();
-            let inherited_settings = collection.settings(&tab.path, settings.as_ref());
+            let inherited_settings = collection.settings(&tab.path, tab.edit.settings.as_ref());
             let tls = self.preferences.tls();
             let prepare = |file: &RequestFile| {
                 runner::prepare(
@@ -1098,7 +1216,7 @@ impl App {
                 editor::show(
                     ui,
                     &mut http,
-                    &mut settings,
+                    &mut tab.edit,
                     &mut tab.editor_tab,
                     &inherited,
                     &inherited_settings,
@@ -1111,9 +1229,6 @@ impl App {
                     token_row(ui, config, &collection.root, options, &mut tab.token);
                 }
             });
-            if settings != tab.edit.settings {
-                tab.edit.settings = settings;
-            }
             let send_now = send_clicked || (send_key && !busy);
             if send_now || copy_clicked {
                 let mut file = tab.edit.clone();
@@ -1164,6 +1279,7 @@ impl App {
         self.runner_window(ui.ctx());
         self.env_manager_window(ui.ctx());
         self.preferences_window(ui.ctx());
+        self.settings_window(ui.ctx(), settings_key);
         cookies_window(ui.ctx(), &self.cookies, &mut self.cookies_open);
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
@@ -1422,6 +1538,7 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use collection::secret_key;
+    use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use httpmock::prelude::*;
@@ -1732,6 +1849,41 @@ mod tests {
         assert!(!harness.state().0.dirty(0));
         harness.get_by_label("Tab: ping");
         assert_eq!(file_url(&ping).as_deref(), Some("http://ping/v2"));
+    }
+
+    #[test]
+    fn a_look_at_each_tab_changes_nothing() {
+        let files = [
+            "info:\n  name: r\nhttp:\n  url: x\n",
+            "info: {name: r, tags: [a, 5]}\nhttp: {url: x}\nruntime:\n  variables: [{name: a}, {name: b, value: {type: number, data: 5}}]\n  scripts: [{type: tests}, {type: other, code: x}]\n  assertions: [{expression: res.status}]\n  actions: [{type: other}, {type: set-variable, phase: after-response}]\ndocs: {type: text/markdown}\n",
+        ];
+        for content in files {
+            let (_dir, app) = with_file(content);
+            let mut harness = harness(app);
+            for (tab, _) in editor::TABS {
+                harness.state_mut().0.tabs[0].editor_tab = tab;
+                harness.run();
+                assert!(!harness.state().0.dirty(0), "{tab:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn edits_in_the_new_tabs_are_saved() {
+        let (dir, app) = with_file("info:\n  name: r\nhttp:\n  url: x\n");
+        let mut harness = harness(app);
+        harness.state_mut().0.tabs[0].editor_tab = editor::Tab::Docs;
+        harness.run();
+        harness.get_by_label("Docs text").focus();
+        harness.run();
+        harness.get_by_label("Docs text").type_text("About r");
+        harness.run();
+        assert!(harness.state().0.dirty(0));
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert!(!harness.state().0.dirty(0));
+        let saved = collection::load_request(&dir.path().join("r.yml")).unwrap();
+        assert_eq!(saved.other["docs"], "About r");
     }
 
     #[test]
@@ -2358,14 +2510,14 @@ mod tests {
         harness.run();
         let value = harness
             .get_all_by_label("Variable value")
-            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+            .filter(|n| n.accesskit_node().role() != Role::Label)
             .nth(1)
             .unwrap();
         value.focus();
         harness.run();
         harness
             .get_all_by_label("Variable value")
-            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+            .filter(|n| n.accesskit_node().role() != Role::Label)
             .nth(1)
             .unwrap()
             .type_text("s3cret");
@@ -2875,6 +3027,218 @@ mod tests {
         harness.get_by_label("From the collection.");
     }
 
+    fn in_folder() -> (tempfile::TempDir, Harness<'static, (App, Clicked)>) {
+        let (dir, _) = with_file("info:\n  name: r\nhttp:\n  url: http://x\n");
+        fs::create_dir(dir.path().join("users")).unwrap();
+        let path = dir.path().join("users/list.yml");
+        fs::write(&path, "info:\n  name: list\nhttp:\n  url: http://x\n").unwrap();
+        let mut app = opened(dir.path());
+        app.select(path);
+        (dir, harness(app))
+    }
+
+    fn add_header(harness: &mut Harness<'static, (App, Clicked)>, name: &str) {
+        harness.get_by_label("Add header").click();
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::TextInput, "Name")
+            .focus();
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::TextInput, "Name")
+            .type_text(name);
+        harness.run();
+    }
+
+    fn tree_menu(harness: &mut Harness<'static, (App, Clicked)>, item: &str, labels: &[&str]) {
+        let nodes = harness.get_all_by_label(item);
+        let left = nodes.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        left.unwrap().click_secondary();
+        harness.run();
+        for label in labels {
+            harness.get_by_label_contains(label).click();
+            harness.run();
+        }
+    }
+
+    #[test]
+    fn the_tree_can_be_filtered() {
+        let (_dir, mut harness) = in_folder();
+        let app = &mut harness.state_mut().0;
+        app.tabs.clear();
+        let collection = app.collection.as_mut().unwrap();
+        for item in &mut collection.items {
+            if let collection::ItemKind::Request(file) = &mut item.kind {
+                let http = file.http.as_mut().unwrap();
+                http.method = Some("PATCH".into());
+                http.url = Some("http://shop.test".into());
+            }
+        }
+        harness.run();
+        harness.get_by_label("users").click();
+        harness.run();
+        for (filter, shown) in [
+            ("", vec!["r", "users"]),
+            ("LIST", vec!["users", "list"]),
+            ("user", vec!["users", "list"]),
+            ("patch", vec!["r"]),
+            ("Shop.", vec!["r"]),
+            ("zzz", vec!["No request matches."]),
+            ("", vec!["r", "users"]),
+        ] {
+            harness.state_mut().0.filter = filter.into();
+            harness.run();
+            for label in ["r", "users", "list", "No request matches."] {
+                let found = harness.query_by_label(label).is_some();
+                assert_eq!(found, shown.contains(&label), "{filter}: {label}");
+            }
+        }
+        harness.get_by_label("Filter requests").focus();
+        harness.run();
+        harness.get_by_label("Filter requests").type_text("list");
+        harness.run();
+        assert_eq!(harness.state().0.filter, "list");
+        harness.get_by_label("Clear").click();
+        harness.run();
+        assert_eq!(harness.state().0.filter, "");
+    }
+
+    #[test]
+    fn the_tree_menu_duplicates_and_moves() {
+        let (dir, mut harness) = in_folder();
+        tree_menu(&mut harness, "r", &["Duplicate"]);
+        assert_eq!(harness.state().0.tab().unwrap().name(), "r copy");
+        assert!(dir.path().join("r-copy.yml").exists());
+        let order = |harness: &Harness<'static, (App, Clicked)>| {
+            let items = &harness.state().0.collection.as_ref().unwrap().items;
+            let names: Vec<_> = items.iter().map(|item| item.name.clone()).collect();
+            names.join(" ")
+        };
+        assert_eq!(order(&harness), "r copy r users");
+        tree_menu(&mut harness, "users", &["Move up"]);
+        assert_eq!(order(&harness), "r copy users r");
+        tree_menu(&mut harness, "users", &["Move down"]);
+        assert_eq!(order(&harness), "r copy r users");
+        tree_menu(&mut harness, "list", &["Move to"]);
+        harness.get_by_role_and_label(Role::Button, "T").click();
+        harness.run();
+        assert!(dir.path().join("list.yml").exists());
+        assert_eq!(harness.state().0.error, None);
+    }
+
+    #[test]
+    fn tabs_follow_a_move() {
+        let (dir, mut harness) = in_folder();
+        let root = dir.path().to_path_buf();
+        let app = &mut harness.state_mut().0;
+        app.select(root.join("r.yml"));
+        app.tabs[0].edit.other.insert("docs".into(), "new".into());
+        app.shift(&root.join("users"), false);
+        app.move_to(&root.join("users/list.yml"), &root);
+        assert_eq!(app.tabs[0].path, root.join("list.yml"));
+        assert!(app.dirty(0));
+        assert!(!app.dirty(1));
+        assert_eq!(app.tabs[0].edit.other["docs"], "new");
+        fs::create_dir(root.join("other")).unwrap();
+        app.move_to(&root.join("r.yml"), &root.join("other"));
+        app.move_to(&root.join("other"), &root.join("users"));
+        assert_eq!(app.tabs[1].path, root.join("users/other/r.yml"));
+        assert!(!app.dirty(1));
+        assert_eq!(app.error, None);
+    }
+
+    #[test]
+    fn a_move_keeps_the_info_of_open_tabs() {
+        let (dir, _) = with_file("info: {name: r, tags: [a]}\nhttp: {url: x}\n");
+        let root = dir.path();
+        fs::write(root.join("plain.yml"), "http: {url: x}\n").unwrap();
+        let mut app = opened(root);
+        app.select(root.join("r.yml"));
+        app.select(root.join("plain.yml"));
+        app.shift(&root.join("r.yml"), false);
+        assert!(!app.dirty(0) && !app.dirty(1));
+        assert!(app.tabs[1].edit.info.is_some());
+        fs::write(root.join("r.yml"), "info: [").unwrap();
+        app.relocate(root, root);
+        let info = app.tabs[0].edit.info.as_ref().unwrap();
+        assert_eq!(info.name.as_deref(), Some("r"));
+        assert!(info.other.contains_key("tags"));
+    }
+
+    #[test]
+    fn move_and_duplicate_errors_are_shown() {
+        let (dir, mut harness) = in_folder();
+        let root = dir.path().to_path_buf();
+        let app = &mut harness.state_mut().0;
+        app.move_to(&root.join("users"), &root.join("users"));
+        assert!(app.error.take().is_some());
+        app.duplicate(&root.join("gone.yml"), "gone");
+        assert!(app.error.take().is_some());
+        fs::write(root.join("r.yml"), "info: [").unwrap();
+        app.shift(&root.join("r.yml"), true);
+        assert!(app.error.take().is_some());
+        let mut empty = App::default();
+        empty.shift(&root, true);
+        empty.relocate(&root, &root);
+        assert_eq!(empty.error, None);
+    }
+
+    #[test]
+    fn folder_settings_apply_to_requests() {
+        let (dir, mut harness) = in_folder();
+        harness.get_by_label("users").click_secondary();
+        harness.run();
+        let buttons = harness.get_all_by_role_and_label(Role::Button, "Settings");
+        let menu = buttons.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        menu.unwrap().click();
+        harness.run();
+        harness.get_by_label("Settings of the folder users");
+        add_header(&mut harness, "X-Team");
+        harness.get_by_label("Save settings").click();
+        harness.run();
+        assert!(harness.state().0.item_settings.is_none());
+        assert!(dir.path().join("users/folder.yml").exists());
+        harness.get_by_label("Headers").click();
+        harness.run();
+        harness.get_by_label("X-Team");
+        harness.get_by_label("From folder users.");
+    }
+
+    #[test]
+    fn command_s_saves_the_settings() {
+        let (dir, mut harness) = in_folder();
+        harness.state_mut().0.tabs[0].edit.http = None;
+        harness.get_by_label("Collection settings").click();
+        harness.run();
+        add_header(&mut harness, "X-All");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        harness.run();
+        let app = &harness.state().0;
+        assert!(app.item_settings.is_none());
+        assert!(app.dirty(0));
+        assert!(app.tabs[0].response.is_none() && app.tabs[0].in_flight.is_none());
+        let text = fs::read_to_string(dir.path().join("opencollection.yml")).unwrap();
+        assert!(text.contains("X-All"), "{text}");
+        for label in ["Collection settings", "Close"] {
+            harness.get_by_label(label).click();
+            harness.run();
+        }
+        assert!(harness.state().0.item_settings.is_none());
+    }
+
+    #[test]
+    fn settings_of_a_broken_file_show_an_error() {
+        let (dir, mut harness) = in_folder();
+        fs::write(dir.path().join("opencollection.yml"), "info: [").unwrap();
+        harness.get_by_label("Collection settings").click();
+        harness.run();
+        let app = &harness.state().0;
+        assert!(app.item_settings.is_none());
+        assert!(app.error.as_ref().unwrap().contains("opencollection.yml"));
+    }
+
     #[test]
     fn missing_variables_are_named() {
         let mut harness = harness(shop());
@@ -3087,7 +3451,9 @@ mod tests {
         let mut harness = harness(app);
         harness.get_by_label("Send").click();
         wait_for_response(&mut harness);
-        harness.get_by_label("Tests").click();
+        let tabs = harness.get_all_by_label("Tests");
+        let below = tabs.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        below.unwrap().click();
         harness.run();
         harness.get_by_label("1 passed, 1 failed");
         harness.get_by_label("Actual: 7");

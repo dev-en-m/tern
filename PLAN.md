@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.5 is built and its release step is open. 1.6 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.5 is done. 1.6 is complete and waits for its release. 1.7 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1486,5 +1486,110 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | Version | Result |
 |---|---|
 | 1.5 | All four are complete. The comparison test sends 56 requests with each program and finds no new difference. |
+| 1.6 | All four are complete. The comparison test finds no new difference. |
 
-- [ ] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.
+- [x] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.
+- [ ] `release/1.6.0` is merged into `main` (by the owner) and `develop`. Tag `v1.6.0` is on `main`.
+
+### 15.7 Version 1.6: edit all in the window
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/request-tabs` | Request tabs for variables, scripts, assertions, tests and docs. Tags in the Settings tab. | Done |
+| 2 | `feature/item-settings` | A settings window for the collection and for a folder: headers, auth, variables, scripts, tests, docs, tags and request settings. | Done |
+| 3 | `feature/network-settings` | The proxy and the client certificates of the collection. A control for the parent of an environment. | Done |
+| 4 | `feature/tree-edit` | Duplicate a request or a folder. Move it up, down, or into a different folder. | Done |
+| 5 | `feature/search` | A filter for the tree, and a search in the response body. | Done |
+
+Target 1 comes first, because target 2 uses the same editors.
+
+The rules for all targets:
+
+- Tern writes a file only after the user changes something and saves. To look at a tab does not mark a request as changed.
+- Tern writes the same format as Bruno 4.4.0. The reference is `@usebruno/filestore`, in the folder `src/formats/yml`.
+- Fields that Tern does not show stay in the file, for example `description`.
+
+Design of target 1, request tabs:
+
+- `app`: the module `details.rs` has one function for each part. Each function gets the data only, not the request, so target 2 can use it for a folder.
+- Variables tab: the variables before the request (`runtime.variables`) and the variables after the response (`set-variable` actions). An action that Tern cannot run shows as text and stays in the file.
+- `Variable::set_text` keeps the type of a typed value (`type` and `data`) and the other variants of a value list. The environment editor uses it too. Before, an edit there removed them.
+- Scripts tab: one field for the script before the request, and one for the script after the response. Tests tab: one field. A file with more than one script of the same type shows one field for each. An empty field removes the script.
+- Assertions tab: expression, operator and value. The value field shows only for an operator that uses a value.
+- Docs tab: the Markdown text. Tern does not show it formatted. A `docs` object with `content` stays an object.
+- Tags are in the Settings tab. A tag has no space at its start or end, and is in the list one time.
+
+| Test | What it checks |
+|---|---|
+| `set_text_keeps_the_type_and_the_variants` | Typed values, value lists and simple values. |
+| `variables_can_be_edited`, `actions_can_be_edited` | Add, change, disable, remove. An action that is not supported stays. |
+| `scripts_can_be_edited`, `tests_can_be_edited` | A new script, a change, two scripts of one type, and an empty text. |
+| `assertions_can_be_edited` | The value field for an operator with a value and without a value. |
+| `docs_can_be_edited`, `tags_can_be_edited` | A text, an object, an empty text, and a tag that is in the list already. |
+| `a_look_at_each_tab_changes_nothing` | No change in the request after a visit to each tab. |
+| `edits_in_the_new_tabs_are_saved` | The window saves the file, and the file loads again with the change. |
+
+Design of target 2, settings of a collection and a folder:
+
+- The button "Settings" next to the name of the collection, and "Settings" in the menu of a folder, open one window. Tabs: Headers, Auth, Variables, Scripts, Tests, Docs and Settings. The Settings tab has the request settings, and for a folder also the tags.
+- The window stops input to the rest of Tern, so a folder cannot be renamed or deleted during an edit. "Save settings" or Command+S writes the file and loads the collection again. "Discard changes" shows in place of "Close" when something changed.
+- `collection`: `load_info` and `save_info` read and write `folder.yml` and `opencollection.yml`. A folder with no `folder.yml` gets one at the first save, with the name of the folder.
+- "No auth" and "Inherit" have the same effect for a folder, as in Bruno: a request then uses the auth of the next level up. The collection has no "Inherit".
+- New docs are an object with `content` and `type: text/markdown`, as Bruno writes them.
+
+| Test | What it checks |
+|---|---|
+| `info_files_load_and_save` | A folder with and without `folder.yml`, the collection file, and fields that Tern does not know. |
+| `each_tab_edits_the_file` | One change in each tab, for a folder and for the collection. |
+| `a_look_at_each_settings_tab_changes_nothing` | The button "Close" stays after a visit to each tab. |
+| `folder_settings_apply_to_requests` | A header from the window shows as inherited header of a request. |
+| `command_s_saves_the_settings` | Command+S saves the window, not the request behind it. |
+
+Design of target 3, proxy, certificates and parent environment:
+
+- The settings window of the collection has two more tabs: Proxy and Certificates. A folder does not have them, because Bruno reads both only from `opencollection.yml`.
+- Proxy: "System proxy" (`inherit: true`), "Custom proxy" (`inherit: false`) and "No proxy" (`disabled: true`). A change of the type keeps the address, as in Bruno. Tern writes all fields of `config`, because Bruno ignores a proxy without them.
+- Certificates: domain, type (PEM or PKCS 12), paths and passphrase. A change of the type removes the paths of the old type.
+- The password of the proxy and the passphrases are in the file as plain text, as in Bruno. A variable such as `{{process.env.NAME}}` keeps them out of the file.
+- The environment editor has a list "Parent environment". It does not show an environment that would make a circle.
+
+| Test | What it checks |
+|---|---|
+| `the_proxy_can_be_edited`, `a_proxy_port_can_be_a_variable` | Each type, each field, and a port that is not a number. |
+| `certificates_can_be_edited` | Add, change the type, disable and remove. |
+| `the_collection_has_a_proxy_and_certificates` | The window saves both, and a folder has no such tab. |
+| `possible_parents_make_no_circle` | A parent, a child, a grandchild, and a circle of other environments. |
+| `the_parent_can_be_changed` | Select a parent, remove it, and save the file. |
+
+Design of target 4, duplicate and move:
+
+- The menu of a request and of a folder has "Duplicate", "Move up", "Move down" and "Move to". "Move to" shows the collection and all folders, without the current folder and without the item itself. There is no drag with the mouse in this target.
+- Duplicate makes a copy with the name "X copy" at the end of the same folder. A copy of a folder contains all its files. The copy comes from the saved file, not from unsaved changes.
+- Move up and down change `seq`. When all items of a folder have different `seq` values, Tern writes only the two files that change places. If not, it numbers all items of the folder from 1.
+- Move to puts the item at the end of the new folder. A file name that is in use gets a number, as for a new request.
+- "At the end" is after the items that have a `seq`. An item with no `seq` always shows after them, as for a new request.
+- Open tabs follow a move. Unsaved changes stay, and an open request does not show as changed because of a new `seq`.
+
+| Test | What it checks |
+|---|---|
+| `a_request_can_be_duplicated`, `a_folder_can_be_duplicated` | Name, `seq`, unknown fields, files in subfolders, and an error with no half copy. |
+| `items_change_places` | Two writes with good `seq` values, new numbers with missing ones, and no change at the ends. |
+| `an_item_moves_to_a_folder` | A request, a folder, a file name in use, and a folder into itself. |
+| `tabs_follow_a_move` | The path of open tabs, unsaved changes, and no false change mark. |
+| `the_tree_menu_duplicates_and_moves` | Each menu item in the window. |
+
+Design of target 5, filter and search:
+
+- The field "Filter requests" above the tree shows the requests with the text in their name, method or URL. A folder shows when its name or one of its items matches. All folders are open during a filter, and get their earlier state back after it. Upper and lower case are the same.
+- The Body and the Raw tab of a response have a search field, the number of matches, "Previous" and "Next". Command+F selects the field. Enter goes to the next match, and Shift+Enter to the previous one.
+- Tern marks each match and scrolls to the current one. It stops at 1000 matches, because a mark on each letter of a large body is slow.
+- The search in a response ignores the case of the letters A to Z only.
+- Tern keeps the finished text layout of a response between redraws. It makes the layout again only after a change of the tab, the search, the colors or the fonts. Before, each redraw of a JSON body of 1.5 MB copied and compared all colored parts: 27 ms in a release build, now 0.6 ms.
+
+| Test | What it checks |
+|---|---|
+| `find_ignores_the_case_and_has_a_limit`, `matches_split_the_colored_parts` | The positions of the matches and the marks over JSON colors. |
+| `a_response_can_be_searched` | The number of matches, next and previous, Enter, no match, and the change to the Raw tab. |
+| `the_search_scrolls_to_the_match` | A match at the end of a long body. |
+| `a_layout_is_made_again_only_after_a_change` | No new layout without a change, and a new one after each type of change. |
+| `the_tree_can_be_filtered` | Name, method, URL, folder name, no match, and the state of a closed folder. |

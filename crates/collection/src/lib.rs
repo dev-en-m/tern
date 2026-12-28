@@ -12,7 +12,7 @@ mod curl;
 
 pub use curl::from_curl;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<RequestInfo>,
@@ -198,9 +198,30 @@ fn value_text(value: &Value) -> Option<String> {
     }
 }
 
+fn set_value_text(value: &mut Value, text: String) {
+    let inner = match value {
+        Value::Array(variants) => {
+            let selected = variants.iter().position(|v| v["selected"] == true);
+            variants
+                .get_mut(selected.unwrap_or(0))
+                .and_then(|v| v.get_mut("value"))
+        }
+        Value::Object(typed) => typed.get_mut("data"),
+        _ => None,
+    };
+    match inner {
+        Some(inner) => set_value_text(inner, text),
+        None => *value = text.into(),
+    }
+}
+
 impl Variable {
     pub fn text(&self) -> Option<String> {
         self.value.as_ref().and_then(value_text)
+    }
+
+    pub fn set_text(&mut self, text: String) {
+        set_value_text(self.value.get_or_insert_default(), text);
     }
 }
 
@@ -215,7 +236,30 @@ pub struct Environment {
     pub other: Other,
 }
 
+pub fn possible_parents<'a>(environments: &'a [Environment], path: &Path) -> Vec<&'a str> {
+    let parent = |e: &&'a Environment| {
+        let name = e.parent()?;
+        environments.iter().find(|e| e.is_named(name))
+    };
+    environments
+        .iter()
+        .filter(|e| {
+            std::iter::successors(Some(*e), parent)
+                .take(environments.len())
+                .all(|e| e.path != path)
+        })
+        .map(|e| e.name.as_str())
+        .collect()
+}
+
 impl Environment {
+    pub fn set_parent(&mut self, name: Option<&str>) {
+        match name {
+            Some(name) => self.other.insert("extends".into(), name.into()),
+            None => self.other.remove("extends"),
+        };
+    }
+
     pub fn parent(&self) -> Option<&str> {
         self.other.get("extends")?.as_str()
     }
@@ -410,7 +454,7 @@ pub fn rename_environment(
     fs::rename(source, &path).map_err(io_error(source))?;
     for mut child in load_environments(&root.join("environments"), &mut Vec::new()) {
         if child.parent().is_some_and(|parent| old.is_named(parent)) {
-            child.other.insert("extends".into(), name.into());
+            child.set_parent(Some(name));
             save_file(&child.path, &child)?;
         }
     }
@@ -717,7 +761,7 @@ pub enum LoadError {
     BruCollection { path: PathBuf },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct InfoFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<RequestInfo>,
@@ -914,6 +958,57 @@ impl Collection {
         folders
     }
 
+    pub fn folder_paths(&self) -> Vec<(PathBuf, String)> {
+        fn walk(items: &[Item], prefix: &str, paths: &mut Vec<(PathBuf, String)>) {
+            for item in items {
+                if let ItemKind::Folder(children, _) = &item.kind {
+                    let name = format!("{prefix}{}", item.name);
+                    paths.push((item.path.clone(), name.clone()));
+                    walk(children, &format!("{name} / "), paths);
+                }
+            }
+        }
+        let mut paths = vec![(self.root.clone(), self.name())];
+        walk(&self.items, "", &mut paths);
+        paths
+    }
+
+    fn siblings(&self, path: &Path) -> &[Item] {
+        let mut items = self.items.as_slice();
+        while let Some(children) = items.iter().find_map(|item| match &item.kind {
+            ItemKind::Folder(children, _) if path != item.path && path.starts_with(&item.path) => {
+                Some(children)
+            }
+            _ => None,
+        }) {
+            items = children;
+        }
+        items
+    }
+
+    pub fn shift_item(&self, path: &Path, down: bool) -> Result<(), SaveError> {
+        let items = self.siblings(path);
+        let mut order: Vec<&Item> = items.iter().collect();
+        let Some(from) = order.iter().position(|item| item.path == path) else {
+            return Ok(());
+        };
+        let to = if down { from + 1 } else { from.wrapping_sub(1) };
+        if to >= order.len() {
+            return Ok(());
+        }
+        order.swap(from, to);
+        let mut seqs: Vec<u32> = items.iter().filter_map(|item| item.seq).collect();
+        if seqs.len() < items.len() || seqs.windows(2).any(|pair| pair[0] == pair[1]) {
+            seqs = (1..).take(items.len()).collect();
+        }
+        for (item, seq) in order.into_iter().zip(seqs) {
+            if item.seq != Some(seq) {
+                edit_info(&item.path, |info| info.seq = Some(seq))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn inherited_headers(&self, path: &Path) -> Vec<(KeyValue, AuthSource)> {
         let mut merged = Vec::new();
         if let Some(defaults) = &self.root_file.request {
@@ -1070,6 +1165,27 @@ pub enum SaveError {
     Secret(String),
     #[error("{0}")]
     Name(String),
+}
+
+pub fn load_info(path: &Path) -> Result<InfoFile, LoadError> {
+    if is_folder_file(path) && !path.exists() {
+        return Ok(InfoFile::default());
+    }
+    load_yaml(path)
+}
+
+pub fn save_info(path: &Path, file: &InfoFile) -> Result<(), SaveError> {
+    let mut file = file.clone();
+    let named = file.info.as_ref().is_some_and(|info| info.name.is_some());
+    if is_folder_file(path) && !named {
+        let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
+        named_info(&mut file.info, &folder.to_string_lossy(), "folder");
+    }
+    save_file(path, &file)
+}
+
+fn is_folder_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "folder.yml")
 }
 
 pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
@@ -1356,41 +1472,89 @@ pub fn create_request_with(
     Ok(path)
 }
 
-fn named_info(info: &mut Option<RequestInfo>, name: &str, kind: &str) {
-    let info = info.get_or_insert_with(|| RequestInfo {
+fn info_mut<'a>(info: &'a mut Option<RequestInfo>, kind: &str) -> &'a mut RequestInfo {
+    info.get_or_insert_with(|| RequestInfo {
         name: None,
         seq: None,
         other: Other::from([("type".to_string(), Value::from(kind))]),
-    });
-    info.name = Some(name.to_string());
+    })
+}
+
+fn named_info(info: &mut Option<RequestInfo>, name: &str, kind: &str) {
+    info_mut(info, kind).name = Some(name.to_string());
+}
+
+fn edit_info(path: &Path, edit: impl FnOnce(&mut RequestInfo)) -> Result<(), SaveError> {
+    if path.is_dir() {
+        let file = path.join("folder.yml");
+        let mut folder = load_info(&file)?;
+        edit(info_mut(&mut folder.info, "folder"));
+        save_info(&file, &folder)
+    } else {
+        let mut request = load_request(path)?;
+        edit(info_mut(&mut request.info, "http"));
+        save_request(path, &request)
+    }
+}
+
+fn extension(path: &Path) -> &'static str {
+    if path.is_dir() { "" } else { ".yml" }
+}
+
+fn copy_all(source: &Path, target: &Path) -> std::io::Result<()> {
+    if !source.is_dir() {
+        return fs::copy(source, target).map(|_| ());
+    }
+    fs::create_dir(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        copy_all(&entry.path(), &target.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+pub fn duplicate_item(path: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let folder = path.parent().unwrap_or(path);
+    let seq = next_seq(folder);
+    let target = free_path(folder, &slug(name), extension(path));
+    let copied = copy_all(path, &target)
+        .map_err(io_error(path))
+        .and_then(|()| {
+            edit_info(&target, |info| {
+                info.name = Some(name.to_string());
+                info.seq = Some(seq);
+            })
+        });
+    if let Err(error) = copied {
+        if target.exists() {
+            delete_item(&target)?;
+        }
+        return Err(error);
+    }
+    Ok(target)
+}
+
+pub fn move_item(path: &Path, folder: &Path) -> Result<PathBuf, SaveError> {
+    if folder.starts_with(path) {
+        return Err(SaveError::Name(
+            "A folder cannot move into itself.".to_string(),
+        ));
+    }
+    let seq = next_seq(folder);
+    let base = path.file_stem().unwrap_or_default().to_string_lossy();
+    let target = free_path(folder, &base, extension(path));
+    fs::rename(path, &target).map_err(io_error(path))?;
+    edit_info(&target, |info| info.seq = Some(seq))?;
+    Ok(target)
 }
 
 pub fn rename_item(path: &Path, name: &str) -> Result<PathBuf, SaveError> {
-    let extension = if path.is_dir() {
-        let file = path.join("folder.yml");
-        let mut folder = if file.exists() {
-            load_yaml(&file)?
-        } else {
-            InfoFile {
-                info: None,
-                request: None,
-                other: Other::new(),
-            }
-        };
-        named_info(&mut folder.info, name, "folder");
-        save_file(&file, &folder)?;
-        ""
-    } else {
-        let mut request = load_request(path)?;
-        named_info(&mut request.info, name, "http");
-        save_request(path, &request)?;
-        ".yml"
-    };
+    edit_info(path, |info| info.name = Some(name.to_string()))?;
     let base = slug(name);
     if path.file_stem().is_some_and(|stem| *stem == *base) {
         return Ok(path.to_path_buf());
     }
-    let target = free_path(path.parent().unwrap_or(path), &base, extension);
+    let target = free_path(path.parent().unwrap_or(path), &base, extension(path));
     fs::rename(path, &target).map_err(io_error(path))?;
     Ok(target)
 }
