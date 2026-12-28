@@ -1496,7 +1496,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | 1 | `feature/request-tabs` | Request tabs for variables, scripts, assertions, tests and docs. Tags in the Settings tab. | Done |
 | 2 | `feature/item-settings` | A settings window for the collection and for a folder: headers, auth, variables, scripts, tests, docs, tags and request settings. | Done |
 | 3 | `feature/network-settings` | The proxy and the client certificates of the collection. A control for the parent of an environment. | Done |
-| 4 | `feature/tree-edit` | Duplicate a request or a folder. Move it up, down, or into a different folder. | |
+| 4 | `feature/tree-edit` | Duplicate a request or a folder. Move it up, down, or into a different folder. | Done |
 | 5 | `feature/search` | A filter for the tree, and a search in the response body. | |
 
 Target 1 comes first, because target 2 uses the same editors.
@@ -1558,3 +1558,20 @@ Design of target 3, proxy, certificates and parent environment:
 | `the_collection_has_a_proxy_and_certificates` | The window saves both, and a folder has no such tab. |
 | `possible_parents_make_no_circle` | A parent, a child, a grandchild, and a circle of other environments. |
 | `the_parent_can_be_changed` | Select a parent, remove it, and save the file. |
+
+Design of target 4, duplicate and move:
+
+- The menu of a request and of a folder has "Duplicate", "Move up", "Move down" and "Move to". "Move to" shows the collection and all folders, without the current folder and without the item itself. There is no drag with the mouse in this target.
+- Duplicate makes a copy with the name "X copy" at the end of the same folder. A copy of a folder contains all its files. The copy comes from the saved file, not from unsaved changes.
+- Move up and down change `seq`. When all items of a folder have different `seq` values, Tern writes only the two files that change places. If not, it numbers all items of the folder from 1.
+- Move to puts the item at the end of the new folder. A file name that is in use gets a number, as for a new request.
+- "At the end" is after the items that have a `seq`. An item with no `seq` always shows after them, as for a new request.
+- Open tabs follow a move. Unsaved changes stay, and an open request does not show as changed because of a new `seq`.
+
+| Test | What it checks |
+|---|---|
+| `a_request_can_be_duplicated`, `a_folder_can_be_duplicated` | Name, `seq`, unknown fields, files in subfolders, and an error with no half copy. |
+| `items_change_places` | Two writes with good `seq` values, new numbers with missing ones, and no change at the ends. |
+| `an_item_moves_to_a_folder` | A request, a folder, a file name in use, and a folder into itself. |
+| `tabs_follow_a_move` | The path of open tabs, unsaved changes, and no false change mark. |
+| `the_tree_menu_duplicates_and_moves` | Each menu item in the window. |

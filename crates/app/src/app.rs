@@ -429,6 +429,55 @@ impl App {
         self.reload();
     }
 
+    fn relocate(&mut self, old: &Path, new: &Path) {
+        for tab in &mut self.tabs {
+            if tab.path == old {
+                tab.path = new.to_path_buf();
+            } else if let Ok(rest) = tab.path.strip_prefix(old) {
+                tab.path = new.join(rest);
+            }
+        }
+        self.reload();
+        let Some(collection) = &self.collection else {
+            return;
+        };
+        for tab in &mut self.tabs {
+            let saved = collection.find(&tab.path).and_then(|f| f.info.as_ref());
+            if let Some(saved) = saved {
+                let info = tab.edit.info.get_or_insert_with(|| saved.clone());
+                info.seq = saved.seq;
+            }
+        }
+    }
+
+    fn duplicate(&mut self, path: &Path, name: &str) {
+        match collection::duplicate_item(path, &format!("{name} copy")) {
+            Ok(copy) => {
+                self.reload();
+                self.select(copy);
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn move_to(&mut self, path: &Path, folder: &Path) {
+        match collection::move_item(path, folder) {
+            Ok(new) => self.relocate(path, &new),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn shift(&mut self, path: &Path, down: bool) {
+        let Some(collection) = &self.collection else {
+            return;
+        };
+        let result = collection.shift_item(path, down);
+        self.relocate(path, path);
+        if let Err(e) = result {
+            self.error = Some(e.to_string());
+        }
+    }
+
     fn rename(&mut self, path: &Path, name: &str) {
         let new = match collection::rename_item(path, name) {
             Ok(new) => new,
@@ -437,12 +486,7 @@ impl App {
                 return;
             }
         };
-        for tab in &mut self.tabs {
-            if let Ok(rest) = tab.path.strip_prefix(path) {
-                tab.path = new.join(rest);
-            }
-        }
-        self.reload();
+        self.relocate(path, &new);
         if let (Some(collection), Some(tab)) = (
             &self.collection,
             self.tabs.iter_mut().find(|t| t.path == new),
@@ -929,7 +973,12 @@ impl App {
                         }
                     });
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        action = tree::show(ui, &collection.items, self.selected());
+                        action = tree::show(
+                            ui,
+                            &collection.items,
+                            self.selected(),
+                            &collection.folder_paths(),
+                        );
                         ui.separator();
                         runtime_panel(ui, &mut runtime);
                         if !collection.errors.is_empty() {
@@ -970,6 +1019,9 @@ impl App {
                 })
             }
             Some(Action::Delete(path)) => self.deleting = Some(path),
+            Some(Action::Duplicate(path, name)) => self.duplicate(&path, &name),
+            Some(Action::Shift { path, down }) => self.shift(&path, down),
+            Some(Action::MoveTo(path, folder)) => self.move_to(&path, &folder),
             Some(Action::Settings(path, name)) => {
                 self.open_settings(ItemSettings::folder(path, &name));
             }
@@ -2972,6 +3024,97 @@ mod tests {
             .get_by_role_and_label(Role::TextInput, "Name")
             .type_text(name);
         harness.run();
+    }
+
+    fn tree_menu(harness: &mut Harness<'static, (App, Clicked)>, item: &str, labels: &[&str]) {
+        let nodes = harness.get_all_by_label(item);
+        let left = nodes.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        left.unwrap().click_secondary();
+        harness.run();
+        for label in labels {
+            harness.get_by_label_contains(label).click();
+            harness.run();
+        }
+    }
+
+    #[test]
+    fn the_tree_menu_duplicates_and_moves() {
+        let (dir, mut harness) = in_folder();
+        tree_menu(&mut harness, "r", &["Duplicate"]);
+        assert_eq!(harness.state().0.tab().unwrap().name(), "r copy");
+        assert!(dir.path().join("r-copy.yml").exists());
+        let order = |harness: &Harness<'static, (App, Clicked)>| {
+            let items = &harness.state().0.collection.as_ref().unwrap().items;
+            let names: Vec<_> = items.iter().map(|item| item.name.clone()).collect();
+            names.join(" ")
+        };
+        assert_eq!(order(&harness), "r copy r users");
+        tree_menu(&mut harness, "users", &["Move up"]);
+        assert_eq!(order(&harness), "r copy users r");
+        tree_menu(&mut harness, "users", &["Move down"]);
+        assert_eq!(order(&harness), "r copy r users");
+        tree_menu(&mut harness, "list", &["Move to"]);
+        harness.get_by_role_and_label(Role::Button, "T").click();
+        harness.run();
+        assert!(dir.path().join("list.yml").exists());
+        assert_eq!(harness.state().0.error, None);
+    }
+
+    #[test]
+    fn tabs_follow_a_move() {
+        let (dir, mut harness) = in_folder();
+        let root = dir.path().to_path_buf();
+        let app = &mut harness.state_mut().0;
+        app.select(root.join("r.yml"));
+        app.tabs[0].edit.other.insert("docs".into(), "new".into());
+        app.shift(&root.join("users"), false);
+        app.move_to(&root.join("users/list.yml"), &root);
+        assert_eq!(app.tabs[0].path, root.join("list.yml"));
+        assert!(app.dirty(0));
+        assert!(!app.dirty(1));
+        assert_eq!(app.tabs[0].edit.other["docs"], "new");
+        fs::create_dir(root.join("other")).unwrap();
+        app.move_to(&root.join("r.yml"), &root.join("other"));
+        app.move_to(&root.join("other"), &root.join("users"));
+        assert_eq!(app.tabs[1].path, root.join("users/other/r.yml"));
+        assert!(!app.dirty(1));
+        assert_eq!(app.error, None);
+    }
+
+    #[test]
+    fn a_move_keeps_the_info_of_open_tabs() {
+        let (dir, _) = with_file("info: {name: r, tags: [a]}\nhttp: {url: x}\n");
+        let root = dir.path();
+        fs::write(root.join("plain.yml"), "http: {url: x}\n").unwrap();
+        let mut app = opened(root);
+        app.select(root.join("r.yml"));
+        app.select(root.join("plain.yml"));
+        app.shift(&root.join("r.yml"), false);
+        assert!(!app.dirty(0) && !app.dirty(1));
+        assert!(app.tabs[1].edit.info.is_some());
+        fs::write(root.join("r.yml"), "info: [").unwrap();
+        app.relocate(root, root);
+        let info = app.tabs[0].edit.info.as_ref().unwrap();
+        assert_eq!(info.name.as_deref(), Some("r"));
+        assert!(info.other.contains_key("tags"));
+    }
+
+    #[test]
+    fn move_and_duplicate_errors_are_shown() {
+        let (dir, mut harness) = in_folder();
+        let root = dir.path().to_path_buf();
+        let app = &mut harness.state_mut().0;
+        app.move_to(&root.join("users"), &root.join("users"));
+        assert!(app.error.take().is_some());
+        app.duplicate(&root.join("gone.yml"), "gone");
+        assert!(app.error.take().is_some());
+        fs::write(root.join("r.yml"), "info: [").unwrap();
+        app.shift(&root.join("r.yml"), true);
+        assert!(app.error.take().is_some());
+        let mut empty = App::default();
+        empty.shift(&root, true);
+        empty.relocate(&root, &root);
+        assert_eq!(empty.error, None);
     }
 
     #[test]
