@@ -236,7 +236,30 @@ pub struct Environment {
     pub other: Other,
 }
 
+pub fn possible_parents<'a>(environments: &'a [Environment], path: &Path) -> Vec<&'a str> {
+    let parent = |e: &&'a Environment| {
+        let name = e.parent()?;
+        environments.iter().find(|e| e.is_named(name))
+    };
+    environments
+        .iter()
+        .filter(|e| {
+            std::iter::successors(Some(*e), parent)
+                .take(environments.len())
+                .all(|e| e.path != path)
+        })
+        .map(|e| e.name.as_str())
+        .collect()
+}
+
 impl Environment {
+    pub fn set_parent(&mut self, name: Option<&str>) {
+        match name {
+            Some(name) => self.other.insert("extends".into(), name.into()),
+            None => self.other.remove("extends"),
+        };
+    }
+
     pub fn parent(&self) -> Option<&str> {
         self.other.get("extends")?.as_str()
     }
@@ -431,7 +454,7 @@ pub fn rename_environment(
     fs::rename(source, &path).map_err(io_error(source))?;
     for mut child in load_environments(&root.join("environments"), &mut Vec::new()) {
         if child.parent().is_some_and(|parent| old.is_named(parent)) {
-            child.other.insert("extends".into(), name.into());
+            child.set_parent(Some(name));
             save_file(&child.path, &child)?;
         }
     }

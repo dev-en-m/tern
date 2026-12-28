@@ -80,8 +80,31 @@ fn row(ui: &mut Ui, variable: &mut Variable, shown: &mut bool) -> bool {
     ui.button("Remove").clicked()
 }
 
-pub fn show(ui: &mut Ui, editor: &mut EnvEditor) -> Option<Action> {
+fn parent(ui: &mut Ui, environment: &mut Environment, parents: &[&str]) {
+    let current = environment.parent().map(String::from);
+    ui.horizontal(|ui| {
+        ui.label("Parent environment");
+        egui::ComboBox::from_id_salt("parent-environment")
+            .selected_text(current.as_deref().unwrap_or("No parent"))
+            .truncate()
+            .show_ui(ui, |ui| {
+                let options = std::iter::once(None).chain(parents.iter().copied().map(Some));
+                for option in options {
+                    let selected = current.as_deref() == option;
+                    let label = option.unwrap_or("No parent");
+                    if ui.selectable_label(selected, label).clicked() {
+                        environment.set_parent(option);
+                    }
+                }
+            })
+            .response
+            .accessible_name("Parent of the environment");
+    });
+}
+
+pub fn show(ui: &mut Ui, editor: &mut EnvEditor, parents: &[&str]) -> Option<Action> {
     ui.heading(format!("Environment: {}", editor.environment.name));
+    parent(ui, &mut editor.environment, parents);
     if let Some(parent) = editor.environment.parent() {
         ui.weak(format!(
             "The variables of the environment {parent} also apply."
@@ -140,7 +163,7 @@ mod tests {
         let environment: Environment = serde_saphyr::from_str(yaml).unwrap();
         Harness::new_ui_state(
             |ui, (editor, action): &mut State| {
-                if let Some(a) = show(ui, editor) {
+                if let Some(a) = show(ui, editor, &["base"]) {
                     *action = Some(a);
                 }
             },
@@ -272,5 +295,16 @@ mod tests {
         harness.state_mut().0.error = Some("cannot write".into());
         harness.run();
         harness.get_by_label("cannot write");
+    }
+
+    #[test]
+    fn the_parent_can_be_changed() {
+        let mut harness = harness("name: e\n");
+        for (option, parent) in [("base", Some("base")), ("No parent", None)] {
+            click(&mut harness, "Parent of the environment");
+            click(&mut harness, option);
+            assert_eq!(harness.state().0.environment.parent(), parent);
+        }
+        assert!(harness.state().0.environment.other.is_empty());
     }
 }

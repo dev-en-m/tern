@@ -101,3 +101,28 @@ fn rename_updates_the_children() {
     let other = fs::read_to_string(dir.path().join("environments/other.yml")).unwrap();
     assert_eq!(other, "name: other\n");
 }
+
+#[test]
+fn possible_parents_make_no_circle() {
+    let environment = |name: &str, parent: Option<&str>| {
+        let mut environment: collection::Environment =
+            serde_json::from_value(serde_json::json!({ "name": name })).unwrap();
+        environment.path = format!("{name}.yml").into();
+        environment.set_parent(parent);
+        environment
+    };
+    let environments = [
+        environment("base", None),
+        environment("dev", Some("base")),
+        environment("local", Some("dev")),
+        environment("x", Some("y")),
+        environment("y", Some("x")),
+    ];
+    let parents = |name: &str| {
+        collection::possible_parents(&environments, std::path::Path::new(&format!("{name}.yml")))
+    };
+    assert_eq!(parents("base"), ["x", "y"]);
+    assert_eq!(parents("dev"), ["base", "x", "y"]);
+    assert_eq!(parents("local"), ["base", "dev", "x", "y"]);
+    assert_eq!(parents("x"), ["base", "dev", "local"]);
+}

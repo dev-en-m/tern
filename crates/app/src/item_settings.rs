@@ -1,13 +1,26 @@
 use std::path::PathBuf;
 
-use collection::{InfoFile, InheritedSettings, LoadError, load_info, save_info};
+use collection::{InfoFile, InheritedSettings, LoadError, Other, load_info, save_info};
 use eframe::egui::{self, Ui};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::details::{self, edit_part};
-use crate::editor::{self, Tab};
+use crate::{editor, network};
 
-const TABS: [(Tab, &str); 7] = [
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Headers,
+    Auth,
+    Variables,
+    Scripts,
+    Tests,
+    Docs,
+    Settings,
+    Proxy,
+    Certificates,
+}
+
+const TABS: [(Tab, &str); 9] = [
     (Tab::Headers, "Headers"),
     (Tab::Auth, "Auth"),
     (Tab::Variables, "Variables"),
@@ -15,6 +28,8 @@ const TABS: [(Tab, &str); 7] = [
     (Tab::Tests, "Tests"),
     (Tab::Docs, "Docs"),
     (Tab::Settings, "Settings"),
+    (Tab::Proxy, "Proxy"),
+    (Tab::Certificates, "Certificates"),
 ];
 
 const WIDTH: f32 = 720.0;
@@ -34,6 +49,17 @@ pub struct ItemSettings {
     edit: InfoFile,
     tab: Tab,
     error: Option<String>,
+}
+
+fn edit_config(other: &mut Other, edit: impl FnOnce(&mut Value)) {
+    let before = other.get("config").cloned().unwrap_or(json!({}));
+    let mut after = before.clone();
+    edit(&mut after);
+    if after == json!({}) && before != after {
+        other.remove("config");
+    } else if after != before {
+        other.insert("config".into(), after);
+    }
 }
 
 impl ItemSettings {
@@ -76,6 +102,8 @@ impl ItemSettings {
                 details::tags(ui, info, "folder");
                 ui.add_space(8.0);
             }
+            Tab::Proxy => edit_config(other, |config| network::proxy(ui, config)),
+            Tab::Certificates => edit_config(other, |config| network::certificates(ui, config)),
             _ => {}
         }
         let is_folder = self.is_folder;
@@ -109,6 +137,9 @@ impl ItemSettings {
                 ui.heading(&self.title);
                 ui.horizontal_wrapped(|ui| {
                     for (option, label) in TABS {
+                        if self.is_folder && matches!(option, Tab::Proxy | Tab::Certificates) {
+                            continue;
+                        }
                         ui.selectable_value(&mut self.tab, option, label);
                     }
                 });
@@ -154,7 +185,6 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
-    use serde_json::Value;
     use std::fs;
 
     type State = (ItemSettings, Option<Closed>);
@@ -274,15 +304,53 @@ mod tests {
     #[test]
     fn a_look_at_each_settings_tab_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let mut harness = harness(ItemSettings::folder(dir.path().into(), "f").unwrap());
-        for (_, label) in TABS {
-            click(&mut harness, label);
-            let save = harness.get_by_label("Save settings");
-            assert!(save.accesskit_node().is_disabled(), "{label}");
+        let file = dir.path().join("opencollection.yml");
+        fs::write(file, "info: {name: Shop}\n").unwrap();
+        for (settings, tabs) in [
+            (ItemSettings::folder(dir.path().into(), "f"), &TABS[..7]),
+            (ItemSettings::collection(dir.path().into(), "c"), &TABS[..]),
+        ] {
+            let mut harness = harness(settings.unwrap());
+            for (_, label) in tabs {
+                click(&mut harness, label);
+                let save = harness.get_by_label("Save settings");
+                assert!(save.accesskit_node().is_disabled(), "{label}");
+            }
+            click(&mut harness, "Close");
+            assert_eq!(harness.state().1, Some(Closed::Discarded));
         }
-        click(&mut harness, "Close");
-        assert_eq!(harness.state().1, Some(Closed::Discarded));
         assert!(!dir.path().join("folder.yml").exists());
+    }
+
+    #[test]
+    fn the_collection_has_a_proxy_and_certificates() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("opencollection.yml");
+        fs::write(&file, "info: {name: Shop}\n").unwrap();
+        let open = || harness(ItemSettings::collection(dir.path().into(), "Shop").unwrap());
+        let mut window = open();
+        click(&mut window, "Proxy");
+        click(&mut window, "No proxy");
+        click(&mut window, "Certificates");
+        click(&mut window, "Add certificate");
+        click(&mut window, "Save settings");
+        let config = &saved(file.clone())["config"];
+        assert_eq!(config["proxy"]["disabled"], true);
+        assert_eq!(config["clientCertificates"][0]["type"], "pem");
+
+        fs::write(
+            &file,
+            "info: {name: Shop}\nconfig: {clientCertificates: [{domain: a}]}\n",
+        )
+        .unwrap();
+        let mut window = open();
+        click(&mut window, "Certificates");
+        click(&mut window, "Remove");
+        click(&mut window, "Save settings");
+        assert_eq!(saved(file), json!({ "info": { "name": "Shop" } }));
+
+        let folder = harness(ItemSettings::folder(dir.path().into(), "f").unwrap());
+        assert!(folder.query_by_label("Proxy").is_none());
     }
 
     #[test]

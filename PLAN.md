@@ -1495,7 +1495,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 |---|---|---|---|
 | 1 | `feature/request-tabs` | Request tabs for variables, scripts, assertions, tests and docs. Tags in the Settings tab. | Done |
 | 2 | `feature/item-settings` | A settings window for the collection and for a folder: headers, auth, variables, scripts, tests, docs, tags and request settings. | Done |
-| 3 | `feature/network-settings` | The proxy and the client certificates of the collection. A control for the parent of an environment. | |
+| 3 | `feature/network-settings` | The proxy and the client certificates of the collection. A control for the parent of an environment. | Done |
 | 4 | `feature/tree-edit` | Duplicate a request or a folder. Move it up, down, or into a different folder. | |
 | 5 | `feature/search` | A filter for the tree, and a search in the response body. | |
 
@@ -1542,3 +1542,19 @@ Design of target 2, settings of a collection and a folder:
 | `a_look_at_each_settings_tab_changes_nothing` | The button "Close" stays after a visit to each tab. |
 | `folder_settings_apply_to_requests` | A header from the window shows as inherited header of a request. |
 | `command_s_saves_the_settings` | Command+S saves the window, not the request behind it. |
+
+Design of target 3, proxy, certificates and parent environment:
+
+- The settings window of the collection has two more tabs: Proxy and Certificates. A folder does not have them, because Bruno reads both only from `opencollection.yml`.
+- Proxy: "System proxy" (`inherit: true`), "Custom proxy" (`inherit: false`) and "No proxy" (`disabled: true`). A change of the type keeps the address, as in Bruno. Tern writes all fields of `config`, because Bruno ignores a proxy without them.
+- Certificates: domain, type (PEM or PKCS 12), paths and passphrase. A change of the type removes the paths of the old type.
+- The password of the proxy and the passphrases are in the file as plain text, as in Bruno. A variable such as `{{process.env.NAME}}` keeps them out of the file.
+- The environment editor has a list "Parent environment". It does not show an environment that would make a circle.
+
+| Test | What it checks |
+|---|---|
+| `the_proxy_can_be_edited`, `a_proxy_port_can_be_a_variable` | Each type, each field, and a port that is not a number. |
+| `certificates_can_be_edited` | Add, change the type, disable and remove. |
+| `the_collection_has_a_proxy_and_certificates` | The window saves both, and a folder has no such tab. |
+| `possible_parents_make_no_circle` | A parent, a child, a grandchild, and a circle of other environments. |
+| `the_parent_can_be_changed` | Select a parent, remove it, and save the file. |
