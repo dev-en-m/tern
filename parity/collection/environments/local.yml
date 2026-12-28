@@ -1,0 +1,14 @@
+name: local
+extends: base
+variables:
+  - name: baseUrl
+    value: http://127.0.0.1:1
+  - name: userId
+    value: "42"
+  - name: spaced
+    value: a b&c
+  - name: nested
+    value: "user-{{userId}}"
+  - name: off
+    value: "1"
+    disabled: true

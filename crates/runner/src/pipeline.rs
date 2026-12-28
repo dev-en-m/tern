@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use collection::{Body, BodyField, HttpDetails, KeyValue, ScriptLevel};
+use collection::{Auth, AuthField, Body, BodyField, HttpDetails, KeyValue, ScriptLevel};
 use engine::{EngineError, Response, Variables};
 use script::{Assertion, Check, ConsoleLine, Context, ScriptError};
 use serde_json::Value;
@@ -71,6 +71,14 @@ fn to_request(http: &HttpDetails) -> script::Request {
     }
 }
 
+fn authorization(request: &script::Request) -> Option<&str> {
+    request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.as_str())
+}
+
 fn apply_request(http: &mut HttpDetails, request: script::Request) {
     let before = text_body(http);
     http.method = Some(request.method);
@@ -121,6 +129,21 @@ fn run_all(
     Ok(())
 }
 
+fn run_actions(actions: &[(String, String)], context: &mut Context) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|(name, expression)| {
+            let code = format!(
+                "bru.setVar({}, (0, eval)({}));",
+                Value::from(name.as_str()),
+                Value::from(format!("({expression})"))
+            );
+            let error = script::run(&code, context).err()?;
+            Some(format!("Action error (variable {name}): {}", error.message))
+        })
+        .collect()
+}
+
 fn merge_variables(variables: &mut Variables, prepared: &Prepared, context: &Context) {
     for (name, value) in &context.env_changes {
         let original = prepared.environment.as_ref().and_then(|e| e.get(name));
@@ -160,6 +183,11 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
     let mut http = prepared.http.clone();
     let mut options = prepared.options.clone();
     let result = before.map_err(EngineError::Script).and_then(|()| {
+        if matches!(http.auth, Some(AuthField::Known(Auth::Bearer { .. })))
+            && authorization(&context.request) != authorization(&to_request(&http))
+        {
+            http.auth = None;
+        }
         apply_request(&mut http, context.request.clone());
         merge_variables(&mut options.variables, prepared, &context);
         engine::send(&http, base_dir, &options)
@@ -168,6 +196,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
     let mut errors = Vec::new();
     if let Ok(response) = &result {
         context.response = Some(to_response(response));
+        errors.extend(run_actions(&prepared.actions, &mut context));
         errors.extend(run_all(&prepared.scripts.after, "after-response", &mut context).err());
         merge_variables(&mut options.variables, prepared, &context);
         match script::check(&assertions(prepared, &options.variables), &context) {
@@ -237,6 +266,42 @@ mod tests {
         format!(
             "info:\n  name: r\nhttp:\n  method: POST\n  url: \"{url}\"\n  headers:\n    - name: X-Old\n      value: a\n  body:\n    type: text\n    data: hello\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n  scripts:\n{scripts}"
         )
+    }
+
+    #[test]
+    fn actions_set_runtime_variables() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200).body("{\"token\":\"t\\\"1\",\"id\":7}");
+        });
+        let action = |name: &str, expression: &str| {
+            format!(
+                "    - type: set-variable\n      phase: after-response\n      selector:\n        expression: '{expression}'\n      variable:\n        name: {name}\n"
+            )
+        };
+        let text = request(
+            &server.url("/"),
+            &[(
+                "after-response",
+                "bru.setVar('id', bru.getVar('id') + '!');",
+            )],
+        );
+        let text = format!(
+            "{text}  actions:\n{}{}{}{}",
+            action("token", "res.body.token"),
+            action("bad", "res.body.a.b"),
+            action("worse", "res.("),
+            action("id", "res.body.id")
+        );
+        let dir = collection(&text, "");
+        let outcome = run(&dir, &Variables::new());
+        assert_eq!(outcome.runtime["token"], "t\"1");
+        assert_eq!(outcome.runtime["id"], "7!");
+        assert!(!outcome.runtime.contains_key("bad"));
+        let error = outcome.script_error.unwrap();
+        assert!(error.contains("Action error (variable bad): "), "{error}");
+        assert!(error.contains("Action error (variable worse): "), "{error}");
     }
 
     #[test]
@@ -465,6 +530,38 @@ mod tests {
             run(&dir, &Variables::new()).script_error.unwrap(),
             "Script error (request, after-response): a\nScript error (request, assertions): The script ran longer than 5 seconds.\nScript error (request, tests): b"
         );
+    }
+
+    #[test]
+    fn a_script_replaces_only_a_bearer_token() {
+        for (auth, script, expected) in [
+            ("bearer\n    token: T", "", "Bearer T"),
+            (
+                "bearer\n    token: T",
+                "req.setHeader(\"authorization\", \"script\")",
+                "script",
+            ),
+            (
+                "basic\n    username: u\n    password: p",
+                "req.setHeader(\"authorization\", \"script\")",
+                "Basic dTpw",
+            ),
+        ] {
+            let server = MockServer::start();
+            let mock = server.mock(|when, then| {
+                when.header("authorization", expected);
+                then.status(200);
+            });
+            let dir = collection(
+                &format!(
+                    "info:\n  name: r\nhttp:\n  url: {}\n  auth:\n    type: {auth}\nruntime:\n  scripts:\n    - type: before-request\n      code: '{script}'\n",
+                    server.url("/")
+                ),
+                "request:\n  headers:\n    - name: Authorization\n      value: static\n",
+            );
+            assert_eq!(run(&dir, &Variables::new()).status(), "200 OK");
+            mock.assert();
+        }
     }
 
     #[test]

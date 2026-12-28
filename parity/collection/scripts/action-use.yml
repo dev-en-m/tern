@@ -1,0 +1,11 @@
+info:
+  name: action-use
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{baseUrl}}/scripts/action-use"
+  headers:
+    - name: X-Action
+      value: "{{fromAction}} {{fromAction2}} {{actionObject}} {{actionLevel}} {{actionOff}} {{actionFolder}}"

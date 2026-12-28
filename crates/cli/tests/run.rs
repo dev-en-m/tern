@@ -208,6 +208,47 @@ fn skipped_requests_do_not_fail_a_run() {
 }
 
 #[test]
+fn unused_parts_give_a_warning() {
+    let server = server();
+    let dir = collection(&[(
+        "a.yml",
+        &format!(
+            "info:\n  name: A\nhttp:\n  url: {}\nruntime:\n  actions:\n    - type: set-variable\n",
+            server.url("/ok")
+        ),
+    )]);
+    let run = tern(&["run", text(dir.path())]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.out
+            .contains("  warning: Tern does not use these parts of the request: actions.\n"),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn disable_cookies() {
+    let server = server();
+    server.mock(|when, then| {
+        when.path("/set");
+        then.status(200).header("set-cookie", "a=1; Path=/");
+    });
+    let sent = server.mock(|when, then| {
+        when.path("/show").header("cookie", "a=1");
+        then.status(200);
+    });
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, &server.url("/set"), "")),
+        ("b.yml", &request("B", 2, &server.url("/show"), "")),
+    ]);
+    tern(&["run", text(dir.path()), "--disable-cookies"]);
+    assert_eq!(sent.calls(), 0);
+    tern(&["run", text(dir.path())]);
+    assert_eq!(sent.calls(), 1);
+}
+
+#[test]
 fn an_unknown_operator_fails_the_run() {
     let server = server();
     let dir = collection(&[(
@@ -466,6 +507,46 @@ fn cut_secrets_are_masked() {
     assert!(run.out.contains("expected '***…'"), "{}", run.out);
     assert!(run.out.contains("expected 'Bearer ***…'"), "{}", run.out);
     assert!(!run.out.contains("0123"), "{}", run.out);
+}
+
+#[test]
+fn run_uses_the_parent_environment() {
+    let server = server();
+    let dir = collection(&[
+        (
+            "environments/base.yml",
+            "name: base\nextends: gone\nvariables:\n  - name: path\n    value: none\n  - name: key\n    secret: true\n",
+        ),
+        (
+            "environments/child.yml",
+            "name: child\nextends: base\nvariables:\n  - name: path\n    value: ok\n",
+        ),
+        (
+            "a.yml",
+            &request(
+                "A",
+                1,
+                &server.url("/{{path}}"),
+                "console.log(bru.getEnvVar('key'), bru.getEnvVar('path')); test('200', () => expect(res.status).to.equal(200))",
+            ),
+        ),
+    ]);
+    let run = tern(&[
+        "run",
+        text(dir.path()),
+        "--env=child",
+        "--env-var=key=s3cr3t",
+    ]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    assert!(
+        run.out
+            .starts_with("warning: The parent environment \"gone\" was not found.\n"),
+        "{}",
+        run.out
+    );
+    assert!(run.out.contains("log: *** ok"), "{}", run.out);
+    let run = tern(&["run", text(dir.path()), "--env=none"]);
+    assert_eq!(run.code, 2);
 }
 
 #[test]

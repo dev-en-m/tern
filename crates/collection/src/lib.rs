@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::Value;
 
 pub type Other = BTreeMap<String, Value>;
@@ -99,6 +99,8 @@ pub struct RequestDefaults {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Script>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Box<DefaultSettings>>,
@@ -177,6 +179,10 @@ pub struct Variable {
     pub other: Other,
 }
 
+pub fn is_supported_action(action: &Value) -> bool {
+    action["type"] == "set-variable" && action["phase"] == "after-response"
+}
+
 fn value_text(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
@@ -207,6 +213,23 @@ pub struct Environment {
     pub path: PathBuf,
     #[serde(flatten)]
     pub other: Other,
+}
+
+impl Environment {
+    pub fn parent(&self) -> Option<&str> {
+        self.other.get("extends")?.as_str()
+    }
+
+    fn is_named(&self, name: &str) -> bool {
+        self.name == name || self.path.file_stem().is_some_and(|stem| stem == name)
+    }
+}
+
+fn merge_variables(merged: &mut Vec<Variable>, variables: &[Variable]) {
+    for variable in variables.iter().filter(|v| v.disabled != Some(true)) {
+        merged.retain(|v| v.name != variable.name);
+        merged.push(variable.clone());
+    }
 }
 
 impl Variable {
@@ -370,7 +393,10 @@ pub fn rename_environment(
     store: &dyn SecretStore,
 ) -> Result<PathBuf, SaveError> {
     let name = name.trim();
-    let old: Environment = load_yaml(source)?;
+    let old = Environment {
+        path: source.to_path_buf(),
+        ..load_yaml(source)?
+    };
     if old.name == name {
         return Ok(source.to_path_buf());
     }
@@ -382,6 +408,12 @@ pub fn rename_environment(
     };
     save_file(source, &renamed)?;
     fs::rename(source, &path).map_err(io_error(source))?;
+    for mut child in load_environments(&root.join("environments"), &mut Vec::new()) {
+        if child.parent().is_some_and(|parent| old.is_named(parent)) {
+            child.other.insert("extends".into(), name.into());
+            save_file(&child.path, &child)?;
+        }
+    }
     delete_secrets(root, &old, store)?;
     Ok(path)
 }
@@ -443,9 +475,20 @@ pub struct Param {
     pub other: Other,
 }
 
+fn plain_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(String::new()),
+        Value::String(text) => Ok(text),
+        value @ (Value::Bool(_) | Value::Number(_)) => Ok(value.to_string()),
+        _ => Err(D::Error::custom("The value is not text.")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyValue {
+    #[serde(deserialize_with = "plain_text")]
     pub name: String,
+    #[serde(default, deserialize_with = "plain_text")]
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
@@ -480,12 +523,13 @@ pub enum MultipartKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MultipartValue {
-    One(String),
+    One(#[serde(deserialize_with = "plain_text")] String),
     Many(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MultipartEntry {
+    #[serde(deserialize_with = "plain_text")]
     pub name: String,
     #[serde(rename = "type")]
     pub kind: MultipartKind,
@@ -693,6 +737,23 @@ pub struct Collection {
     pub errors: Vec<LoadError>,
 }
 
+fn merge_headers(
+    merged: &mut Vec<(KeyValue, AuthSource)>,
+    headers: &[KeyValue],
+    source: AuthSource,
+) {
+    for header in headers.iter().filter(|h| h.disabled != Some(true)) {
+        let new = (header.clone(), source.clone());
+        match merged
+            .iter_mut()
+            .find(|(h, _)| h.name.eq_ignore_ascii_case(&header.name))
+        {
+            Some(old) => *old = new,
+            None => merged.push(new),
+        }
+    }
+}
+
 impl Collection {
     pub fn snapshot(&self) -> Collection {
         Collection {
@@ -703,6 +764,40 @@ impl Collection {
             process_env: self.process_env.clone(),
             errors: Vec::new(),
         }
+    }
+
+    pub fn enabled_actions<'a>(&'a self, path: &Path, request: &'a RequestFile) -> Vec<&'a Value> {
+        self.root_file
+            .request
+            .iter()
+            .chain(self.folders(path).into_iter().map(|(_, defaults)| defaults))
+            .map(|defaults| &defaults.other)
+            .chain(request.runtime.iter().map(|runtime| &runtime.other))
+            .filter_map(|other| other.get("actions")?.as_array())
+            .flatten()
+            .filter(|action| action["disabled"] != true)
+            .collect()
+    }
+
+    pub fn actions(&self, path: &Path, request: &RequestFile) -> Vec<(String, String)> {
+        let mut actions: Vec<(String, String)> = Vec::new();
+        for action in self.enabled_actions(path, request) {
+            let text = |pointer: &str| {
+                action
+                    .pointer(pointer)
+                    .and_then(value_text)
+                    .unwrap_or_default()
+            };
+            let (name, expression) = (text("/variable/name"), text("/selector/expression"));
+            if !is_supported_action(action) || name.is_empty() {
+                continue;
+            }
+            match actions.iter_mut().find(|(n, _)| *n == name) {
+                Some(entry) => entry.1 = expression,
+                None => actions.push((name, expression)),
+            }
+        }
+        actions
     }
 
     pub fn scripts(&self, path: &Path, request: &RequestFile) -> ScriptPlan {
@@ -769,6 +864,39 @@ impl Collection {
         self.environments.iter().find(|e| e.name == name)
     }
 
+    pub fn environment_chain(&self, name: &str) -> (Vec<&Environment>, Option<String>) {
+        let mut chain: Vec<&Environment> = self.environment(name).into_iter().collect();
+        while let Some(parent) = chain.last().and_then(|e| e.parent()) {
+            let Some(found) = self.environments.iter().find(|e| e.is_named(parent)) else {
+                chain.reverse();
+                let warning = format!("The parent environment \"{parent}\" was not found.");
+                return (chain, Some(warning));
+            };
+            let start = chain.iter().position(|e| e.path == found.path);
+            if let Some(start) = start {
+                let mut names: Vec<&str> = chain[start..].iter().map(|e| e.name.as_str()).collect();
+                names.push(&found.name);
+                let warning = format!("The environments extend each other: {}.", names.join(", "));
+                chain.reverse();
+                return (chain, Some(warning));
+            }
+            chain.push(found);
+        }
+        chain.reverse();
+        (chain, None)
+    }
+
+    pub fn resolved_environment(&self, name: &str) -> Option<Environment> {
+        let (mut chain, _) = self.environment_chain(name);
+        let mut environment = chain.pop()?.clone();
+        let own = std::mem::take(&mut environment.variables);
+        for parent in chain {
+            merge_variables(&mut environment.variables, &parent.variables);
+        }
+        merge_variables(&mut environment.variables, &own);
+        Some(environment)
+    }
+
     pub fn folders(&self, path: &Path) -> Vec<(&str, &RequestDefaults)> {
         let mut folders = Vec::new();
         let mut items = self.items.as_slice();
@@ -784,6 +912,27 @@ impl Collection {
             items = children;
         }
         folders
+    }
+
+    pub fn inherited_headers(&self, path: &Path) -> Vec<(KeyValue, AuthSource)> {
+        let mut merged = Vec::new();
+        if let Some(defaults) = &self.root_file.request {
+            merge_headers(&mut merged, &defaults.headers, AuthSource::Collection);
+        }
+        for (name, defaults) in self.folders(path) {
+            merge_headers(
+                &mut merged,
+                &defaults.headers,
+                AuthSource::Folder(name.to_string()),
+            );
+        }
+        merged
+    }
+
+    pub fn headers(&self, path: &Path, request: &[KeyValue]) -> Vec<KeyValue> {
+        let mut merged = self.inherited_headers(path);
+        merge_headers(&mut merged, request, AuthSource::Request);
+        merged.into_iter().map(|(header, _)| header).collect()
     }
 
     pub fn settings(&self, path: &Path, request: Option<&Settings>) -> InheritedSettings {
@@ -963,7 +1112,8 @@ fn load_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, LoadError
         path: path.to_path_buf(),
         source,
     })?;
-    serde_saphyr::from_str(&text).map_err(|e| LoadError::Parse {
+    let options = serde_saphyr::options! { strict_booleans: true };
+    serde_saphyr::from_str_with_options(&text, options).map_err(|e| LoadError::Parse {
         path: path.to_path_buf(),
         message: e.to_string(),
     })

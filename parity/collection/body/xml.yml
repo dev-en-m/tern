@@ -1,0 +1,11 @@
+info:
+  name: xml
+  type: http
+  seq: 7
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/xml"
+  body:
+    type: xml
+    data: <a>{{userId}}</a>

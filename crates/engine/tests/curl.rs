@@ -139,7 +139,7 @@ fn curl_round_trip() {
             "content-type: application/x-www-form-urlencoded",
         ),
         (
-            "method: POST\nurl: BASE/multipart\nbody:\n  type: multipart-form\n  data:\n    - { name: t, type: text, value: '@x;type=y' }\n    - { name: unused, type: text, value: x, disabled: true }\n    - { name: f, type: file, value: ['a;\"b.txt'], contentType: text/csv }",
+            "method: POST\nurl: BASE/multipart\nbody:\n  type: multipart-form\n  data:\n    - { name: t, type: text, value: '@x;type=y' }\n    - { name: j, type: text, value: '@{\"a\\b\": 1};x', contentType: application/json }\n    - { name: unused, type: text, value: x, disabled: true }\n    - { name: f, type: file, value: ['a;\"b.txt'], contentType: text/csv }",
             "file text",
         ),
         (

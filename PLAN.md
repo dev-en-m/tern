@@ -1273,7 +1273,7 @@ Answers for target 1 (Bruno CLI 4.4.0, 81 assertions and 4 tests in both program
 
 ## 14. Version 1.4: environment manager
 
-Status: built. The release step is open.
+Status: done.
 
 ### 14.1 Goal
 
@@ -1302,4 +1302,189 @@ Global environments, environment `extends`, colors, and import or export of envi
 - [x] A rename and a copy keep unknown fields and secret values. No secret value goes into a file.
 - [x] The window fits in 800 points.
 - [x] The README describes the manager.
-- [ ] `release/1.4.0` is merged into `main` (by the owner) and `develop`. Tag `v1.4.0` is on `main`.
+- [x] `release/1.4.0` is merged into `main` (by the owner) and `develop`. Tag `v1.4.0` is on `main`.
+
+## 15. Road to the features of Bruno
+
+Status: 1.5 is built and its release step is open. 1.6 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+
+### 15.1 Goal and order
+
+A collection that works in Bruno works in Tern with the same requests, the same results and the same files. The order of the versions is:
+
+1. Correct: Tern sends the same request as Bruno, or shows a warning.
+2. Complete editing: no need to open Bruno or a text editor to change a collection.
+3. Complete HTTP: all auth types, body types and script functions.
+4. Daily work: workspaces, history, import and export.
+5. Other protocols.
+
+### 15.2 Versions
+
+| Version | Goal | Content |
+|---|---|---|
+| 1.4.1 | No wrong request | Headers of the collection and of folders. A warning for each part of a request that Tern does not use. |
+| 1.5 | The same request as Bruno | Cookie store, actions, prompt variables, environment `extends`, client certificates of an environment, faker variables, PKCS 12, and a comparison test with the Bruno CLI. |
+| 1.6 | Edit all in the window | Request tabs for variables, scripts, assertions, tests, docs and tags. Settings of a collection and a folder: headers, auth, variables, scripts, proxy, certificates. Duplicate and move items in the tree. Search in the tree and in the response. |
+| 1.7 | All HTTP requests | GraphQL, server-sent events, `file` and `sparql` bodies, body variants. Digest, AWS Signature 4, NTLM, WSSE, OAuth 1, Akamai EdgeGrid, OAuth 2 implicit. |
+| 1.8 | All scripts and runs | The full `bru`, `req` and `res` functions, `require` with the built-in libraries and local files, `jsonSchema` and `jsonBody`. CLI: tags, data files, iterations, parallel, dotenv file, HTML report. |
+| 1.9 | Daily work | Workspaces with more than one collection, global environments, history, timeline, response examples, code generator, preview of HTML and images. Import: Postman, Insomnia, OpenAPI, WSDL. Export: OpenCollection, Postman. |
+| 2.0 | Other protocols and systems | WebSocket, gRPC, `.bru` collections, Windows and Linux. |
+
+Each version gets its own section with a design before its code starts.
+
+### 15.3 Not in the plan
+
+| Bruno feature | Reason |
+|---|---|
+| License portal, SSO, SCIM, billing | They manage paid Bruno licenses. |
+| Secret managers (Vault, AWS, Azure, Google, 1Password) | Part of the paid edition. Each one needs an account to test. |
+| Git window | Tern files work with each Git tool. |
+| AI, MCP server, Apps, response visualization | Not needed to run a collection. |
+| Mock servers, OpenAPI sync, generated HTML documentation | Separate tools, not part of the client. |
+| VS Code extension, Backstage | Separate products. |
+
+Look at this list again after version 1.9.
+
+### 15.4 Version 1.4.1: inherited headers
+
+Fault: Tern does not send `request.headers` of `opencollection.yml` and `folder.yml`, and shows no warning. Bruno sends them. A test with both programs on 2026-12-28 showed this.
+
+Design:
+
+- `collection`: `RequestDefaults` gets `headers`. `Collection::headers(path, request)` gives the enabled headers of the collection, the folders and the request. The nearest level replaces a header with the same name. Uppercase and lowercase letters are equal. A disabled header does not hide an inherited one. When one level has two headers with the same name, the last one wins. The Bruno CLI 4.4.0 does the same.
+- `engine`: the authentication replaces a header with the same name. Before this, Tern sent both. A script can replace a bearer token with `req.setHeader`, as in Bruno.
+- `runner`: `prepare` uses the merged headers, so that the window, the runner, `tern run` and "Copy as cURL" get them. Scripts see them in `req.getHeader`.
+- `app`: the Headers tab shows the inherited headers, their source, and which ones the request replaces. They are read-only until version 1.6.
+- Warning: the request editor and `tern run` name the parts that Tern does not use: actions, prompt variables, environment `extends`, and the client certificates of an environment.
+
+The comparison test of version 1.5 found more wrong requests. Version 1.4.1 fixes them too:
+
+- An unquoted YAML value in a form or multipart body, for example `name: off` or `value: 42`, removed the full body. Tern now reads it as text. It uses the YAML 1.2 rules for `yes`, `no`, `on` and `off`, as Bruno does.
+- A body type or an auth type that Tern does not support gives the same warning as the other parts.
+- A text part of a multipart body keeps its content type.
+- A redirect does not send a `Referer` header.
+- An OAuth 2 token request sends `Accept: application/json`.
+
+| Test | What it checks |
+|---|---|
+| `inherited_headers` | Collection, two folder levels and request. The nearest level wins. |
+| `inherited_headers_use_variables` | A header value with `{{name}}`. |
+| `scripts_see_inherited_headers` | `req.getHeader` and `req.setHeader`. |
+| `auth_replaces_a_header_with_the_same_name` | Basic, bearer and API key, in a send and in a cURL command. |
+| `unused_parts_give_a_warning` | One warning for each part, in the window and in `tern run`. |
+
+### 15.5 Version 1.5: the same request as Bruno
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/parity-test` | A collection with one request for each supported feature. A script runs it with Tern and with the Bruno CLI against a local server and compares what the server receives. It runs on this Mac, not in CI. | Done |
+| 2 | `feature/cookies` | A cookie store for the window and for a run, `--disable-cookies`, and a window to see and delete cookies. | Done |
+| 3 | `feature/actions` | `runtime.actions` of the type `set-variable`. | Done |
+| 4 | `feature/prompt-variables` | `{{?Name}}` asks before a send. A run skips the request, as Bruno does. | Done |
+| 5 | `feature/environment-extends` | `extends`. Not `clientCertificates` of an environment: Bruno does not read them, so Tern keeps the warning. | Done |
+| 6 | `feature/faker` | The faker variables of Bruno. | Done |
+| 7 | `feature/pkcs12` | PKCS 12 files and encrypted keys. | Done |
+
+Target 1 comes first, because it finds faults like the one in section 15.4 for all later targets.
+
+Target 1 is in `parity/`. `KNOWN` in `parity/compare.py` lists each difference that stays, with its reason. The script fails on a new difference, and on a known difference that no longer occurs. Each later target adds its requests to `parity/collection` and removes its line from `KNOWN`.
+
+Design of target 2, cookies:
+
+- `engine`: `Cookies` keeps the cookies of all responses in memory, also those of a redirect and of a 4xx or 5xx response. `Options::cookies` is `None` when cookies are off. `reqwest` and `cookie_store` select the cookies for a URL.
+- A `Cookie` header of the request stays. Tern adds the stored cookies to it, and a stored cookie replaces one with the same name. Bruno does the same.
+- One store for the window, for all requests and for the runner. One new store for each `tern run`. `--disable-cookies` turns it off.
+- The "Cookies" button next to "Preferences" opens a list of the stored cookies. It can delete one cookie or all cookies. The preference "Store and send cookies" turns the store off.
+- Tern does not write cookies to the disk, because they can contain a session. They are lost after a restart, as the OAuth 2 tokens are.
+- Not in this target: add or change a cookie by hand, and `bru.cookies` (version 1.8). "Copy as cURL" does not contain the stored cookies.
+
+| Test | What it checks |
+|---|---|
+| `cookies_are_sent_back` | Path, a second host, expiry, delete, and a redirect that sets a cookie. |
+| `a_cookie_header_is_merged` | The header of the request and the stored cookies. |
+| `disable_cookies` | The option of `tern run`. |
+| `cookies_window` | Send, list, delete one, delete all, and the preference. |
+
+Design of target 3, actions:
+
+- `collection`: `Collection::actions(path, request)` gives the enabled `set-variable` actions with the phase `after-response` as pairs of a variable name and an expression. The order is collection, folders, request. The nearest level replaces an action for the same variable.
+- `runner`: after a response, each action evaluates its expression and writes a runtime variable. The after-response scripts run next. An error in one action does not stop the others. The response shows the error.
+- Bruno ignores the `scope` of the variable and always writes a runtime variable. Tern does the same.
+- Tern shows the warning for an action with another type or phase, because Bruno does not run it either.
+- An expression can use `res`, `req` and `bru`. The query `res('path')` comes in version 1.8 and shows an error until then.
+- When an action fails, Bruno writes the error into the variable. Tern shows the error and does not change the variable.
+- An editor for actions comes in version 1.6.
+
+| Test | What it checks |
+|---|---|
+| `actions_merge_by_name` | Collection, folder, request, a disabled action, another phase. |
+| `actions_set_runtime_variables` | The value in the next request, the order with scripts, an error in one action. |
+| `unused_parts_are_named` | No warning for a supported action. |
+
+Design of target 4, prompt variables:
+
+- `engine`: `prompts(http, variables)` gives each name of `{{?Name}}` one time. It looks at the enabled parts of the request and at the variables that they use.
+- `app`: "Send" opens a dialog with one field for each name. An empty field sends an empty text. "Cancel" does not send. Tern does not keep the values, and scripts cannot read them.
+- `runner`: a run skips the request and shows the names. Bruno does the same. Bruno also skips a request when a variable that the request does not use has a prompt. Tern sends that request.
+- "Copy as cURL" keeps `{{?Name}}` and names it in the notice.
+- Not in this target: a prompt in the proxy or certificate settings.
+
+| Test | What it checks |
+|---|---|
+| `prompts_are_named_once` | Two uses, a nested variable, a disabled header, no "missing variable" message. |
+| `a_run_skips_a_request_with_a_prompt` | The skip and its reason. |
+| `send_asks_for_prompt_variables` | Fields, cancel, send, an empty value. |
+
+Design of target 5, environment `extends`:
+
+- `collection`: `environment_chain(name)` gives the ancestors and the environment, and a warning when a parent is missing or the chain is a circle. The parts of the chain before the fault still apply. `resolved_environment(name)` merges the enabled variables. The nearest environment wins. A disabled variable does not hide the variable of the parent.
+- The window, the runner and `tern run` use the resolved environment. The environment manager edits and saves only the variables of one file.
+- `bru.setEnvVar` on a variable of the parent writes to the selected environment. It keeps the secret mark, so that a secret goes to the keychain and not to the file.
+- A new name for an environment also changes the `extends` of its children.
+- A control to select the parent comes in version 1.6. Until then the manager shows the parent as text.
+
+| Test | What it checks |
+|---|---|
+| `extends_merges_the_chain` | Three levels, disabled variables, secrets of the parent. |
+| `a_broken_chain_gives_a_warning` | A missing parent and a circle. |
+| `rename_updates_the_children` | `extends` after a new name. |
+| `a_script_keeps_an_inherited_secret` | No plain text in the file. |
+| `run_uses_the_parent_environment` | `tern run`, with `--env-var` and the mask of a secret. |
+
+Design of target 6, faker variables:
+
+- `crates/engine/vendor/faker.json` has word lists and patterns from `@faker-js/faker` 9.9.0, the version that Bruno uses. A pattern such as `{first} {last}` uses other lists. Long lists contain a sample of the words.
+- No new dependency. The `fake` crate has other names and other formats.
+- A generated value is escaped in a JSON body, as in Bruno. For example, `{{$randomLoremParagraphs}}` contains line breaks.
+- An IBAN is always German and has a valid check number. Bruno uses more countries.
+
+| Test | What it checks |
+|---|---|
+| `all_dynamic_variables_of_bruno_have_a_value` | Each name of Bruno gives a text with no open pattern. |
+| `data_set_variables_have_the_right_format` | Email, IBAN, phone number, sentence, dates. |
+| `generated_text_is_escaped_in_a_json_body` | Line breaks in a JSON body. |
+
+Design of target 7, PKCS 12 files and encrypted keys:
+
+- `engine`: a client certificate of the type `pkcs12` reads `pkcs12FilePath` with `passphrase`. A `pem` entry with an encrypted key uses `passphrase` too. Both can contain variables.
+- AWS-LC reads the files. Tern has it already for TLS, so there is no new package. The crates `p12-keystore` and `pkcs8` add 36 packages, some of them release candidates.
+- The module `certificate.rs` is the only one with `unsafe` code. It frees each object of AWS-LC with one guard type.
+- A wrong passphrase gives an error with the file name. The error never contains the passphrase.
+
+| Test | What it checks |
+|---|---|
+| `pkcs12_certificate` | Files with old and new encryption, a wrong passphrase, a file that is not valid, and a server that needs the certificate. |
+| `encrypted_private_key` | PKCS 8 and the older PEM format, a wrong and a missing passphrase. |
+
+### 15.6 Definition of done for each version
+
+- The comparison test shows no difference that this plan does not record.
+- kumo and the demo save back with no change.
+- New code has 100% coverage, with the exceptions of section 13.9.
+- The README lists the new features, and "Not supported" is correct.
+
+| Version | Result |
+|---|---|
+| 1.5 | All four are complete. The comparison test sends 56 requests with each program and finds no new difference. |
+
+- [ ] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.

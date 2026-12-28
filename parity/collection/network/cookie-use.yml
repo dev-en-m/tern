@@ -1,0 +1,8 @@
+info:
+  name: cookie-use
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{baseUrl}}/cookies/use"

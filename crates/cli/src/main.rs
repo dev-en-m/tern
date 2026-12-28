@@ -8,7 +8,7 @@ use std::time::Duration;
 use std::{env, fs, io, thread};
 
 use collection::{Environment, Variable, load_collection};
-use engine::Tls;
+use engine::{Cookies, Tls};
 use runner::{Keychain, RunState};
 use script::Level;
 
@@ -24,6 +24,7 @@ Options:
   --delay <ms>             Wait between requests.
   --cacert <file>          Trust the CA certificates in this PEM file.
   --insecure               Do not check TLS certificates.
+  --disable-cookies        Do not store and send cookies.
   --reporter-junit <file>  Write a JUnit report.
   --reporter-json <file>   Write a JSON report.
   -h, --help               Show this text.
@@ -41,6 +42,7 @@ struct Args {
     bail: bool,
     delay: Duration,
     tls: Tls,
+    disable_cookies: bool,
     junit: Option<String>,
     json: Option<String>,
 }
@@ -60,12 +62,13 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             Some((flag, value)) => (flag.to_string(), Some(value.to_string())),
             None => (word, None),
         };
-        if flag == "--bail" || flag == "--insecure" {
+        if ["--bail", "--insecure", "--disable-cookies"].contains(&flag.as_str()) {
             if inline.is_some() {
                 return Err(format!("{flag} takes no value."));
             }
             args.bail |= flag == "--bail";
             args.tls.insecure |= flag == "--insecure";
+            args.disable_cookies |= flag == "--disable-cookies";
             continue;
         }
         if ![
@@ -121,29 +124,32 @@ fn environment(
     collection: &mut collection::Collection,
     name: Option<&str>,
     replaced: Vec<(String, String)>,
-) -> Result<Environment, String> {
-    let mut environment = match name {
-        Some(name) => collection
-            .environment(name)
-            .cloned()
-            .ok_or_else(|| format!("The collection has no environment \"{name}\"."))?,
-        None => Environment {
-            name: String::new(),
-            variables: Vec::new(),
-            path: PathBuf::new(),
-            other: Default::default(),
-        },
+) -> Result<(Environment, Option<String>), String> {
+    let mut environment = Environment {
+        name: String::new(),
+        variables: Vec::new(),
+        path: PathBuf::new(),
+        other: Default::default(),
     };
-    let mut variables = Vec::new();
+    let mut warning = None;
+    if let Some(name) = name {
+        let (chain, broken) = collection.environment_chain(name);
+        if chain.is_empty() {
+            return Err(format!("The collection has no environment \"{name}\"."));
+        }
+        collection.environments = chain.into_iter().cloned().collect();
+        environment = collection.resolved_environment(name).unwrap_or(environment);
+        warning = broken;
+    }
+    let mut variables: Vec<Variable> = Vec::new();
     for (name, value) in replaced {
         let same = |v: &Variable| v.name.as_deref() == Some(name.as_str());
-        let secret = environment
-            .variables
-            .iter()
-            .chain(&variables)
-            .find(|v| same(v))
-            .and_then(|v| v.secret);
-        environment.variables.retain(|v| !same(v));
+        let secret = environment.variables.iter().find(|v| same(v));
+        let secret = secret.and_then(|v| v.secret);
+        variables.retain(|v| !same(v));
+        for environment in &mut collection.environments {
+            environment.variables.retain(|v| !same(v));
+        }
         variables.push(Variable {
             secret,
             name: Some(name),
@@ -152,11 +158,12 @@ fn environment(
             other: Default::default(),
         });
     }
-    collection.environments = vec![environment];
     collection.load_secrets(&Keychain);
-    let mut environment = collection.environments.remove(0);
+    if let Some(name) = name {
+        environment = collection.resolved_environment(name).unwrap_or(environment);
+    }
     environment.variables.extend(variables);
-    Ok(environment)
+    Ok((environment, warning))
 }
 
 fn say(text: &str) {
@@ -202,13 +209,18 @@ fn run(args: Args) -> Result<bool, String> {
         return Err(errors.join("\n"));
     }
     let scope = find_scope(&root, args.scope.as_deref())?;
-    let environment = environment(&mut collection, args.env.as_deref(), args.env_vars)?;
+    let (environment, warning) = environment(&mut collection, args.env.as_deref(), args.env_vars)?;
+    if let Some(warning) = warning {
+        say(&format!("warning: {warning}"));
+    }
     let mut mask = Mask::new(&environment);
     let mut jobs = runner::jobs(&collection, &scope, Some(&environment), &Default::default());
     if jobs.is_empty() {
         return Err("No requests to run.".into());
     }
-    jobs.iter_mut().for_each(|job| job.set_tls(&args.tls));
+    let cookies = (!args.disable_cookies).then(Cookies::default);
+    jobs.iter_mut()
+        .for_each(|job| job.set_network(&args.tls, cookies.as_ref()));
     let mut state = RunState::default();
     let mut entries: Vec<Entry> = Vec::new();
     for job in jobs {
@@ -216,10 +228,14 @@ fn run(args: Args) -> Result<bool, String> {
             thread::sleep(args.delay);
         }
         let label = job.label.clone();
+        let warning = runner::unused_message(job.unused());
         let result = runner::run_job(job, &root, &mut state);
         mask.add_changes(&state.env_changes);
         let entry = Entry::new(label, result, &mask);
         show(&entry);
+        if let Some(warning) = warning {
+            say(&format!("  warning: {warning}"));
+        }
         let stop = args.bail && entry.failed();
         entries.push(entry);
         if stop {

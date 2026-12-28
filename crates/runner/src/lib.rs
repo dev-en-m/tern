@@ -4,22 +4,26 @@ mod pipeline;
 use std::path::Path;
 
 use collection::{
-    Assertion, Auth, AuthField, AuthSource, Collection, Environment, HttpDetails, Item, ItemKind,
-    RequestFile, ScriptPlan,
+    Assertion, Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, Item,
+    ItemKind, RequestFile, ScriptPlan, is_supported_action,
 };
-use engine::{Options, Tls, Variables};
+use engine::{Cookies, Options, Tls, Variables};
 
 pub use keychain::Keychain;
 pub use pipeline::{Outcome, execute};
+use serde_json::Value;
 
 pub struct Prepared {
     pub http: HttpDetails,
     pub options: Options,
     pub assertions: Vec<Assertion>,
     pub scripts: ScriptPlan,
+    pub actions: Vec<(String, String)>,
     pub environment: Option<Variables>,
     pub process_env: Variables,
     pub runtime: Variables,
+    pub unused: Vec<&'static str>,
+    pub prompts: Vec<String>,
 }
 
 pub struct Job {
@@ -29,9 +33,14 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn set_tls(&mut self, tls: &Tls) {
+    pub fn unused(&self) -> &[&'static str] {
+        self.prepared.as_ref().map_or(&[], |p| &p.unused)
+    }
+
+    pub fn set_network(&mut self, tls: &Tls, cookies: Option<&Cookies>) {
         if let Ok(prepared) = &mut self.prepared {
             prepared.options.tls = tls.clone();
+            prepared.options.cookies = cookies.cloned();
         }
     }
 }
@@ -67,6 +76,54 @@ pub fn auth_name(auth: &AuthField) -> &str {
     }
 }
 
+pub fn unused_parts(
+    collection: &Collection,
+    path: &Path,
+    file: &RequestFile,
+    http: &HttpDetails,
+    environment: Option<&Environment>,
+) -> Vec<&'static str> {
+    let has_items = |value: Option<&Value>| {
+        value.and_then(Value::as_array).is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item.get("disabled") != Some(&Value::Bool(true)))
+        })
+    };
+    let actions = collection
+        .enabled_actions(path, file)
+        .into_iter()
+        .any(|action| !is_supported_action(action));
+    let of_environment = |key: &str| environment.and_then(|e| e.other.get(key));
+    [
+        (
+            matches!(http.body, Some(BodyField::Unsupported(_))),
+            "the body",
+        ),
+        (
+            matches!(http.auth, Some(AuthField::Unsupported(_))),
+            "the auth",
+        ),
+        (actions, "actions"),
+        (
+            has_items(of_environment("clientCertificates")),
+            "the client certificates of the environment",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(used, name)| used.then_some(name))
+    .collect()
+}
+
+pub fn unused_message(parts: &[&str]) -> Option<String> {
+    (!parts.is_empty()).then(|| {
+        format!(
+            "Tern does not use these parts of the request: {}.",
+            parts.join(", ")
+        )
+    })
+}
+
 pub fn prepare(
     collection: &Collection,
     path: &Path,
@@ -90,9 +147,13 @@ pub fn prepare(
         ));
     }
     http.auth = auth;
+    http.headers = collection.headers(path, &http.headers);
+    let unused = unused_parts(collection, path, file, &http, environment);
     let mut variables = collection.variables(path, environment, file);
     variables.extend(runtime.clone());
+    let prompts = engine::prompts(&http, &variables);
     Ok(Prepared {
+        prompts,
         http,
         options: Options {
             config: collection
@@ -107,6 +168,7 @@ pub fn prepare(
             )
         },
         scripts: collection.scripts(path, file),
+        actions: collection.actions(path, file),
         environment: environment.map(|e| {
             e.variables
                 .iter()
@@ -116,6 +178,7 @@ pub fn prepare(
         }),
         process_env: collection.process_env.clone(),
         runtime: runtime.clone(),
+        unused,
         assertions: file
             .runtime
             .as_ref()
@@ -158,6 +221,12 @@ pub fn jobs(
 
 pub fn run_job(job: Job, base_dir: &Path, state: &mut RunState) -> Result<Outcome, String> {
     let mut prepared = job.prepared?;
+    if !prepared.prompts.is_empty() {
+        return Err(format!(
+            "A run cannot ask for the prompt variables {}.",
+            prepared.prompts.join(", ")
+        ));
+    }
     for (name, value) in &state.env_changes {
         let original = prepared.environment.as_ref().and_then(|e| e.get(name));
         if prepared.options.variables.get(name) == original {
@@ -194,6 +263,134 @@ mod tests {
 
     fn names(jobs: &[Job]) -> Vec<&str> {
         jobs.iter().map(|j| j.name.as_str()).collect()
+    }
+
+    #[test]
+    fn scripts_see_and_change_inherited_headers() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header("x-col", "v").header("x-changed", "script");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("opencollection.yml"),
+            "info:\n  name: T\nrequest:\n  variables:\n    - name: n\n      value: v\n  headers:\n    - name: x-col\n      value: \"{{n}}\"\n    - name: x-changed\n      value: col\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("r.yml"),
+            format!("info:\n  name: r\nhttp:\n  url: {}\nruntime:\n  scripts:\n    - type: before-request\n      code: |-\n        console.log(req.getHeader(\"x-changed\"));\n        req.setHeader(\"x-changed\", \"script\");\n", server.url("/")),
+        )
+        .unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        assert!(job.unused().is_empty());
+        let outcome = run_job(job, dir.path(), &mut RunState::default()).unwrap();
+        assert_eq!(outcome.console[0].text, "col");
+        assert_eq!(outcome.status(), "200 OK");
+        mock.assert();
+    }
+
+    #[test]
+    fn unused_parts_are_named() {
+        let action = "actions:\n    - type: set-variable\n";
+        let off = "actions:\n    - type: set-variable\n      disabled: true\n";
+        let supported = "actions:\n    - type: set-variable\n      phase: after-response\n";
+        for (root, folder, request, environment, expected) in [
+            ("", "", "", "", vec![]),
+            (off, off, off, "", vec![]),
+            (action, "", "", "", vec!["actions"]),
+            ("", action, "", "", vec!["actions"]),
+            ("", "", action, "", vec!["actions"]),
+            (supported, supported, supported, "", vec![]),
+            (
+                "headers:\n    - name: a\n      value: \"{{?Ask me}}\"\n",
+                "",
+                "",
+                "extends: base\nclientCertificates:\n  - domain: a\n",
+                vec!["the client certificates of the environment"],
+            ),
+            ("", "", "", "clientCertificates: []\n", vec![]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let section = |key: &str, text: &str| match text {
+                "" => String::new(),
+                text => format!("{key}:\n  {text}"),
+            };
+            std::fs::create_dir_all(dir.path().join("f")).unwrap();
+            std::fs::create_dir_all(dir.path().join("environments")).unwrap();
+            for (name, text) in [
+                (
+                    "opencollection.yml",
+                    format!("info:\n  name: T\n{}", section("request", root)),
+                ),
+                (
+                    "f/folder.yml",
+                    format!("info:\n  name: f\n{}", section("request", folder)),
+                ),
+                (
+                    "f/r.yml",
+                    format!(
+                        "info:\n  name: r\nhttp:\n  url: u\n{}",
+                        section("runtime", request)
+                    ),
+                ),
+                ("environments/e.yml", format!("name: e\n{environment}")),
+            ] {
+                std::fs::write(dir.path().join(name), text).unwrap();
+            }
+            let collection = load_collection(dir.path()).unwrap();
+            assert!(collection.errors.is_empty(), "{:?}", collection.errors);
+            let jobs = jobs(
+                &collection,
+                dir.path(),
+                collection.environment("e"),
+                &Variables::new(),
+            );
+            assert_eq!(jobs[0].unused(), expected);
+        }
+        let skipped = Job {
+            name: String::new(),
+            label: String::new(),
+            prepared: Err("x".into()),
+        };
+        assert!(skipped.unused().is_empty());
+    }
+
+    #[test]
+    fn a_run_skips_a_request_with_a_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        let text = "info:\n  name: r\nhttp:\n  url: http://127.0.0.1:1/{{?User}}/{{?Id}}\n";
+        std::fs::write(dir.path().join("r.yml"), text).unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        assert!(job.unused().is_empty());
+        assert_eq!(
+            run_job(job, dir.path(), &mut RunState::default())
+                .err()
+                .unwrap(),
+            "A run cannot ask for the prompt variables Id, User."
+        );
+    }
+
+    #[test]
+    fn a_body_or_auth_that_is_not_supported_is_named() {
+        for (http, expected) in [
+            ("body: {type: sparql, data: x}", vec!["the body"]),
+            ("auth: {type: digest, username: a}", vec!["the auth"]),
+            ("auth: inherit", vec![]),
+            ("body: {type: text, data: x}", vec![]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let text = format!("info:\n  name: r\nhttp:\n  url: u\n  {http}\n");
+            std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+            std::fs::write(dir.path().join("r.yml"), text).unwrap();
+            let collection = load_collection(dir.path()).unwrap();
+            let jobs = jobs(&collection, dir.path(), None, &Variables::new());
+            assert_eq!(jobs[0].unused(), expected, "{http}");
+        }
     }
 
     #[test]

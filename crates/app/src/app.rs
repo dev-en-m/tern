@@ -14,7 +14,7 @@ use collection::{
 };
 use collection::{OAuth2, OAuth2Flow};
 use eframe::egui;
-use engine::{EngineError, Response, TokenState, Variables};
+use engine::{Cookies, EngineError, Response, TokenState, Variables};
 use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
@@ -174,6 +174,15 @@ pub struct App {
     runner: Option<Runner>,
     preferences: Preferences,
     preferences_editor: Option<preferences::Editor>,
+    cookies: Cookies,
+    cookies_open: bool,
+    asking: Option<Asking>,
+}
+
+struct Asking {
+    tab: PathBuf,
+    prepared: Prepared,
+    answers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -256,8 +265,9 @@ impl App {
                 let environment = self
                     .environment
                     .as_deref()
-                    .and_then(|name| collection.environment(name));
-                let mut variables = collection.variables(&tab.path, environment, &tab.edit);
+                    .and_then(|name| collection.resolved_environment(name));
+                let mut variables =
+                    collection.variables(&tab.path, environment.as_ref(), &tab.edit);
                 variables.extend(self.runtime.clone());
                 variables
             }
@@ -523,6 +533,44 @@ impl App {
         None
     }
 
+    fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        let Some(asking) = &mut self.asking else {
+            return;
+        };
+        let (send, cancel) = egui::Modal::new(egui::Id::unique("prompts"))
+            .show(ctx, |ui| {
+                ui.heading("Values for this request");
+                for (name, value) in &mut asking.answers {
+                    ui.label(name.as_str());
+                    ui.text_edit_singleline(value)
+                        .accessible_name(name.as_str());
+                }
+                ui.horizontal(|ui| {
+                    let send = ui.button("Send request").clicked();
+                    (send, ui.button("Cancel").clicked())
+                })
+                .inner
+            })
+            .inner;
+        if !send && !cancel {
+            return;
+        }
+        let asked = self.asking.take().filter(|_| send);
+        if let (Some(mut asked), Some(collection)) = (asked, &self.collection)
+            && let Some(tab) = self.tabs.iter_mut().find(|t| t.path == asked.tab)
+        {
+            for (name, value) in asked.answers {
+                let variables = &mut asked.prepared.options.variables;
+                variables.insert(format!("?{name}"), value);
+            }
+            tab.in_flight = Some(spawn_send(
+                asked.prepared,
+                collection.root.clone(),
+                ctx.clone(),
+            ));
+        }
+    }
+
     pub fn with_preferences(mut self, path: PathBuf) -> Self {
         self.preferences = Preferences::load(path).unwrap_or_else(|(preferences, error)| {
             self.error = Some(error);
@@ -550,10 +598,12 @@ impl App {
         let environment = self
             .environment
             .as_deref()
-            .and_then(|name| collection.environment(name));
-        let mut jobs = runner::jobs(collection, &scope, environment, &self.runtime);
+            .and_then(|name| collection.resolved_environment(name));
+        let mut jobs = runner::jobs(collection, &scope, environment.as_ref(), &self.runtime);
         let tls = self.preferences.tls();
-        jobs.iter_mut().for_each(|job| job.set_tls(&tls));
+        let cookies = self.preferences.cookies.then_some(&self.cookies);
+        jobs.iter_mut()
+            .for_each(|job| job.set_network(&tls, cookies));
         self.runner = Some(Runner::start(
             title,
             jobs,
@@ -567,6 +617,12 @@ impl App {
         let Some(collection) = &mut self.collection else {
             return;
         };
+        let secrets = self
+            .environment
+            .as_deref()
+            .and_then(|name| collection.resolved_environment(name))
+            .map(|environment| secret_names(&environment))
+            .unwrap_or_default();
         let Some(environment) = self
             .environment
             .as_deref()
@@ -584,7 +640,7 @@ impl App {
             {
                 Some(variable) => variable.value = value,
                 None => environment.variables.push(Variable {
-                    secret: None,
+                    secret: secrets.contains(&name).then_some(true),
                     name: Some(name),
                     value,
                     disabled: None,
@@ -813,14 +869,23 @@ impl App {
         let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| {
             egui::Panel::bottom("preferences").show(ui, |ui| {
-                if ui
-                    .button("Preferences")
-                    .on_hover_text("Command+,")
-                    .clicked()
-                    || preferences_key
-                {
-                    self.preferences_editor = Some(preferences::Editor::new(&self.preferences));
-                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Preferences")
+                        .on_hover_text("Command+,")
+                        .clicked()
+                        || preferences_key
+                    {
+                        self.preferences_editor = Some(preferences::Editor::new(&self.preferences));
+                    }
+                    if ui
+                        .button("Cookies")
+                        .accessible_name("Stored cookies")
+                        .clicked()
+                    {
+                        self.cookies_open = true;
+                    }
+                });
             });
             match &self.collection {
                 None => {
@@ -891,8 +956,8 @@ impl App {
             .collection
             .as_ref()
             .zip(self.environment.as_deref())
-            .and_then(|(c, name)| c.environment(name))
-            .cloned();
+            .and_then(|(c, name)| c.resolved_environment(name));
+        let mut asking = None;
         let mut open_manager = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(error) = &self.error {
@@ -927,6 +992,7 @@ impl App {
             };
             let mut sent = http.clone();
             sent.auth = auth;
+            sent.headers = collection.headers(&tab.path, &http.headers);
             let busy = tab.in_flight.is_some() || blocked;
             let (send_clicked, save_clicked, copy_clicked) = ui
                 .horizontal(|ui| {
@@ -961,13 +1027,29 @@ impl App {
                     ),
                 );
             }
+            let unused = runner::unused_parts(
+                collection,
+                &tab.path,
+                &tab.edit,
+                &sent,
+                environment.as_ref(),
+            );
+            if let Some(message) = runner::unused_message(&unused) {
+                ui.colored_label(ui.visuals().warn_fg_color, message);
+            }
+            let (chain, broken) = self
+                .environment
+                .as_deref()
+                .map(|name| collection.environment_chain(name))
+                .unwrap_or_default();
+            if let Some(message) = broken {
+                ui.colored_label(ui.visuals().warn_fg_color, message);
+            }
             let missing = engine::missing_variables(&sent, &variables);
             if !missing.is_empty() {
-                let secret = environment.as_ref().filter(|e| {
-                    e.variables.iter().any(|v| {
-                        v.secret == Some(true)
-                            && v.name.as_ref().is_some_and(|n| missing.contains(n))
-                    })
+                let secret = chain.iter().rev().find(|e| {
+                    let names = secret_names(e);
+                    missing.iter().any(|name| names.contains(name))
                 });
                 ui.horizontal(|ui| {
                     ui.colored_label(
@@ -1004,6 +1086,8 @@ impl App {
                 )
                 .map(|mut prepared| {
                     prepared.options.tls = tls.clone();
+                    prepared.options.cookies =
+                        self.preferences.cookies.then(|| self.cookies.clone());
                     prepared
                 })
             };
@@ -1018,6 +1102,7 @@ impl App {
                     &mut tab.editor_tab,
                     &inherited,
                     &inherited_settings,
+                    &collection.inherited_headers(&tab.path),
                 );
                 if let (Some(config), Some(options)) = (
                     editor::oauth2_config(token_config.as_ref()),
@@ -1042,7 +1127,24 @@ impl App {
                 }
                 if send_now {
                     tab.response = None;
-                    tab.in_flight = prepared.ok().map(|prepared| spawn_send(prepared, collection.root.clone(), ui.ctx().clone()));
+                    match prepared {
+                        Ok(prepared) if !prepared.prompts.is_empty() => {
+                            asking = Some(Asking {
+                                tab: tab.path.clone(),
+                                answers: prepared
+                                    .prompts
+                                    .iter()
+                                    .map(|name| (name.clone(), String::new()))
+                                    .collect(),
+                                prepared,
+                            });
+                        }
+                        prepared => {
+                            tab.in_flight = prepared.ok().map(|prepared| {
+                                spawn_send(prepared, collection.root.clone(), ui.ctx().clone())
+                            });
+                        }
+                    }
                 }
             }
             if http != original {
@@ -1055,9 +1157,14 @@ impl App {
         if open_manager.is_some() {
             self.env_manager = open_manager;
         }
+        if asking.is_some() {
+            self.asking = asking;
+        }
+        self.prompt_dialog(ui.ctx());
         self.runner_window(ui.ctx());
         self.env_manager_window(ui.ctx());
         self.preferences_window(ui.ctx());
+        cookies_window(ui.ctx(), &self.cookies, &mut self.cookies_open);
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         clicked.new_collection = self.naming_dialog(ui.ctx());
@@ -1125,6 +1232,53 @@ fn curl_field(ui: &mut egui::Ui, text: &mut String) -> bool {
             false
         }
     }
+}
+
+fn cookies_window(ctx: &egui::Context, cookies: &Cookies, open: &mut bool) {
+    egui::Window::new("Stored cookies")
+        .collapsible(false)
+        .default_pos([80.0, 80.0])
+        .default_width(620.0)
+        .open(open)
+        .show(ctx, |ui| {
+            let rows = cookies.rows();
+            if rows.is_empty() {
+                ui.weak("No cookies. Tern stores the cookies of each response until you close it.");
+                return;
+            }
+            egui::ScrollArea::both().max_height(400.0).show(ui, |ui| {
+                egui::Grid::new("stored-cookies")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for title in ["", "Domain", "Name", "Value", "Path", "Expires"] {
+                            ui.strong(title);
+                        }
+                        ui.end_row();
+                        for row in &rows {
+                            if ui
+                                .button("Delete")
+                                .accessible_name(format!("Delete cookie {}", row.name))
+                                .clicked()
+                            {
+                                cookies.delete(row);
+                            }
+                            ui.label(&row.domain);
+                            ui.label(&row.name);
+                            ui.scope(|ui| {
+                                ui.set_width(200.0);
+                                ui.add(egui::Label::new(&row.value).truncate())
+                                    .on_hover_text(&row.value);
+                            });
+                            ui.label(&row.path);
+                            ui.label(&row.expires);
+                            ui.end_row();
+                        }
+                    });
+            });
+            if ui.button("Delete all cookies").clicked() {
+                cookies.clear();
+            }
+        });
 }
 
 fn spawn_send(prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> Receiver<Outcome> {
@@ -1895,6 +2049,82 @@ mod tests {
     }
 
     #[test]
+    fn send_asks_for_prompt_variables() {
+        let server = httpmock::MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/ada/").header("x-user", "ada");
+            then.status(200);
+        });
+        let (_dir, app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: \"{}/{{{{?User name}}}}/{{{{?Page}}}}\"\n  headers:\n    - {{name: x-user, value: \"{{{{?User name}}}}\"}}\n",
+            server.base_url()
+        ));
+        let mut harness = harness(app);
+        assert!(
+            harness
+                .query_by_label_contains("Missing variables")
+                .is_none()
+        );
+        harness.get_by_label("Send").click();
+        harness.run();
+        harness.get_by_label("Values for this request");
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.state().0.asking.is_none());
+        assert!(harness.state().0.tabs[0].in_flight.is_none());
+        harness.get_by_label("Send").click();
+        harness.run();
+        harness.state_mut().0.asking.as_mut().unwrap().answers[1].1 = "ada".into();
+        harness.run();
+        harness.get_by_label("Send request").click();
+        wait_for_response(&mut harness);
+        mock.assert();
+        assert!(harness.state().0.runtime.is_empty());
+    }
+
+    #[test]
+    fn cookies_window_lists_and_deletes() {
+        let server = httpmock::MockServer::start();
+        server.mock(|when, then| {
+            when.path("/set");
+            then.status(200)
+                .header("set-cookie", "one=1; Path=/")
+                .header("set-cookie", "two=2; Path=/");
+        });
+        let (_dir, app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: {}\n",
+            server.url("/set")
+        ));
+        let mut harness = harness(app);
+        let send = |harness: &mut Harness<'static, (App, Clicked)>| {
+            harness.state_mut().0.tabs[0].response = None;
+            harness.get_by_label("Send").click();
+            wait_for_response(harness);
+            harness.run();
+        };
+        harness.state_mut().0.preferences.cookies = false;
+        send(&mut harness);
+        harness.get_by_label("Stored cookies").click();
+        harness.run();
+        harness.get_by_label(
+            "No cookies. Tern stores the cookies of each response until you close it.",
+        );
+        harness.state_mut().0.preferences.cookies = true;
+        send(&mut harness);
+        harness.get_by_label("Delete cookie one").click();
+        harness.run();
+        assert!(harness.query_by_label("Delete cookie one").is_none());
+        harness.get_by_label("Delete cookie two");
+        harness.get_by_label("Delete all cookies").click();
+        harness.run();
+        assert!(harness.state().0.cookies.rows().is_empty());
+        harness.get_by_label("Run collection").click();
+        harness.step();
+        wait_for_run(&mut harness);
+        assert_eq!(harness.state().0.cookies.rows().len(), 2);
+    }
+
+    #[test]
     fn a_missing_ca_certificate_stops_sends_runs_and_tokens() {
         let (_dir, mut app) = with_file(
             "info:\n  name: r\nhttp:\n  url: http://127.0.0.1:1\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: http://127.0.0.1:1/token\n    credentials:\n      clientId: no-ca\n",
@@ -2519,6 +2749,53 @@ mod tests {
     }
 
     #[test]
+    fn a_script_keeps_an_inherited_secret() {
+        let store = MemoryStore::default();
+        let (dir, mut app) = with_secret(store.clone());
+        let child = dir.path().join("environments/child.yml");
+        fs::write(&child, "name: child\nextends: local\n").unwrap();
+        fs::write(
+            dir.path().join("environments/lost.yml"),
+            "name: lost\nextends: gone\n",
+        )
+        .unwrap();
+        app.open(dir.path());
+        app.environment = Some("child".into());
+        app.select(dir.path().join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Missing variables: token. Tern sends them as {{name}}.");
+        harness.get_by_label("Edit secrets").click();
+        harness.run();
+        harness.get_by_label("Environment: local");
+        harness.state_mut().0.env_manager = None;
+        harness.state_mut().0.apply_changes(
+            Variables::new(),
+            Variables::from([
+                ("token".into(), "s3cret".into()),
+                ("host".into(), "http://h2".into()),
+            ]),
+        );
+        harness.run();
+        let file = fs::read_to_string(&child).unwrap();
+        assert!(file.contains("http://h2"), "{file}");
+        assert!(!file.contains("s3cret"), "{file}");
+        assert_eq!(
+            store
+                .get(&secret_key(dir.path(), "child", "token"))
+                .as_deref(),
+            Some("s3cret")
+        );
+        assert_eq!(harness.state().0.variables()["token"], "s3cret".to_string());
+        harness.get_by_label("Environments").click();
+        harness.run();
+        harness.get_by_label("The variables of the environment local also apply.");
+        harness.state_mut().0.env_manager = None;
+        harness.state_mut().0.environment = Some("lost".into());
+        harness.run();
+        harness.get_by_label("The parent environment \"gone\" was not found.");
+    }
+
+    #[test]
     fn env_changes_without_environment_or_with_store_error() {
         let (_dir, mut app) = with_secret(MemoryStore::default());
         app.environment = None;
@@ -2571,6 +2848,31 @@ mod tests {
         assert_eq!(harness.state().0.environment.as_deref(), Some("production"));
         pick(&mut harness, "Environment", "No environment");
         assert_eq!(harness.state().0.environment, None);
+    }
+
+    #[test]
+    fn inherited_headers_are_shown() {
+        let (dir, _) = with_file(
+            "info:\n  name: r\nhttp:\n  url: http://x\n  headers:\n    - name: X-A\n      value: own\nruntime:\n  actions:\n    - type: set-variable\n",
+        );
+        fs::write(
+            dir.path().join("opencollection.yml"),
+            "info:\n  name: c\nrequest:\n  headers:\n    - name: x-a\n      value: one\n    - name: x-b\n      value: \"{{gone}}\"\n",
+        )
+        .unwrap();
+        let mut app = App::default();
+        app.open(dir.path());
+        app.select(dir.path().join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Missing variables: gone. Tern sends them as {{name}}.");
+        harness.get_by_label("Tern does not use these parts of the request: actions.");
+        harness.get_by_label("Headers").click();
+        harness.run();
+        harness.get_by_label("Inherited headers");
+        harness.get_by_label("x-a");
+        harness.get_by_label("From the collection. The request replaces it.");
+        harness.get_by_label("x-b");
+        harness.get_by_label("From the collection.");
     }
 
     #[test]

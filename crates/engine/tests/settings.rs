@@ -46,7 +46,7 @@ fn redirects(server: &MockServer) {
         then.status(302).header("location", "/b");
     });
     server.mock(|when, then| {
-        when.path("/b");
+        when.path("/b").header_missing("referer");
         then.status(302).header("location", "/c");
     });
     server.mock(|when, then| {

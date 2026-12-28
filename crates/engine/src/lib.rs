@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use collection::{
@@ -13,13 +14,16 @@ use reqwest::blocking::multipart::{Form, Part};
 use reqwest::header::CONTENT_TYPE;
 
 mod authorization;
+mod certificate;
 mod client;
+mod cookies;
 mod curl;
 mod dynamic;
 mod oauth2;
 
 pub use authorization::{Authorization, code_challenge, start_authorization};
 pub use client::Tls;
+pub use cookies::Cookies;
 pub use curl::to_curl;
 pub use dynamic::iso_timestamp;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
@@ -37,6 +41,7 @@ pub struct Options {
     pub encode_url: bool,
     pub config: serde_json::Value,
     pub tls: Tls,
+    pub cookies: Option<Cookies>,
 }
 
 impl Default for Options {
@@ -49,6 +54,7 @@ impl Default for Options {
             encode_url: false,
             config: serde_json::Value::Null,
             tls: Tls::default(),
+            cookies: None,
         }
     }
 }
@@ -91,6 +97,10 @@ fn variable_name(text: &str) -> String {
 }
 
 fn replace(text: &str, variables: &Variables, depth: usize) -> String {
+    fill(text, variables, depth, false)
+}
+
+fn fill(text: &str, variables: &Variables, depth: usize, json: bool) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -101,8 +111,12 @@ fn replace(text: &str, variables: &Variables, depth: usize) -> String {
         out.push_str(&rest[..start]);
         let name = variable_name(&rest[start + 2..end - 2]);
         match variables.get(&name) {
-            Some(value) if depth > 0 => out.push_str(&replace(value, variables, depth - 1)),
+            Some(value) if depth > 0 => out.push_str(&fill(value, variables, depth - 1, json)),
             _ => match dynamic::value(&name) {
+                Some(value) if json => {
+                    let quoted = serde_json::Value::from(value).to_string();
+                    out.push_str(&quoted[1..quoted.len() - 1]);
+                }
                 Some(value) => out.push_str(&value),
                 None => out.push_str(&rest[start..end]),
             },
@@ -127,6 +141,10 @@ pub fn interpolate_text(text: &str, variables: &Variables) -> String {
 }
 
 pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
+    let mut http = http.clone();
+    if let Some(BodyField::Known(Body::Json { data })) = &mut http.body {
+        *data = fill(data, variables, NESTING, true);
+    }
     let mut value = serde_json::to_value(http).expect("request is valid JSON");
     each_string(&mut value, &mut |text| {
         *text = replace(text, variables, NESTING);
@@ -134,20 +152,50 @@ pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
     serde_json::from_value(value).expect("interpolation keeps the shape")
 }
 
-pub fn missing_variables(http: &HttpDetails, variables: &Variables) -> Vec<String> {
-    let mut value =
-        serde_json::to_value(interpolate(http, variables)).expect("request is valid JSON");
-    let mut missing = BTreeSet::new();
+fn unresolved(mut value: serde_json::Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
     each_string(&mut value, &mut |text| {
         let mut rest = text.as_str();
         while let Some(start) = rest.find("{{")
             && let Some(length) = rest[start + 2..].find("}}")
         {
-            missing.insert(variable_name(&rest[start + 2..start + 2 + length]));
+            names.insert(variable_name(&rest[start + 2..start + 2 + length]));
             rest = &rest[start + length + 4..];
         }
     });
-    missing.into_iter().collect()
+    names
+}
+
+fn request_value(http: &HttpDetails, variables: &Variables) -> serde_json::Value {
+    serde_json::to_value(interpolate(http, variables)).expect("request is valid JSON")
+}
+
+pub fn missing_variables(http: &HttpDetails, variables: &Variables) -> Vec<String> {
+    unresolved(request_value(http, variables))
+        .into_iter()
+        .filter(|name| !name.starts_with('?'))
+        .collect()
+}
+
+fn drop_disabled(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(list) => {
+            list.retain(|item| item["disabled"] != true);
+            list.iter_mut().for_each(drop_disabled);
+        }
+        serde_json::Value::Object(map) => map.values_mut().for_each(drop_disabled),
+        _ => {}
+    }
+}
+
+pub fn prompts(http: &HttpDetails, variables: &Variables) -> Vec<String> {
+    let mut value = request_value(http, variables);
+    drop_disabled(&mut value);
+    unresolved(value)
+        .into_iter()
+        .filter_map(|name| name.strip_prefix('?').map(String::from))
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -173,31 +221,38 @@ pub struct CookieRow {
     pub http_only: bool,
 }
 
+fn expiry(d: cookie::time::OffsetDateTime) -> String {
+    format!(
+        "{} {:02}:{:02}:{:02} UTC",
+        d.date(),
+        d.hour(),
+        d.minute(),
+        d.second()
+    )
+}
+
+impl CookieRow {
+    fn new(c: &cookie::Cookie) -> Self {
+        CookieRow {
+            name: c.name().to_string(),
+            value: c.value().to_string(),
+            domain: c.domain().unwrap_or_default().to_string(),
+            path: c.path().unwrap_or_default().to_string(),
+            expires: c
+                .expires_datetime()
+                .map_or_else(|| "Session".to_string(), expiry),
+            secure: c.secure().unwrap_or(false),
+            http_only: c.http_only().unwrap_or(false),
+        }
+    }
+}
+
 fn cookies(headers: &[(String, String)]) -> Vec<CookieRow> {
     headers
         .iter()
         .filter(|(name, _)| name == "set-cookie")
         .filter_map(|(_, value)| cookie::Cookie::parse(value.as_str()).ok())
-        .map(|c| CookieRow {
-            name: c.name().to_string(),
-            value: c.value().to_string(),
-            domain: c.domain().unwrap_or_default().to_string(),
-            path: c.path().unwrap_or_default().to_string(),
-            expires: c.expires_datetime().map_or_else(
-                || "Session".to_string(),
-                |d| {
-                    format!(
-                        "{} {:02}:{:02}:{:02} UTC",
-                        d.date(),
-                        d.hour(),
-                        d.minute(),
-                        d.second()
-                    )
-                },
-            ),
-            secure: c.secure().unwrap_or(false),
-            http_only: c.http_only().unwrap_or(false),
-        })
+        .map(|c| CookieRow::new(&c))
         .collect()
 }
 
@@ -306,20 +361,19 @@ fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, Engine
             MultipartValue::Many(values) => values.as_slice(),
         };
         for value in values {
-            form = match entry.kind {
-                MultipartKind::Text => form.text(entry.name.clone(), value.clone()),
+            let mut part = match entry.kind {
+                MultipartKind::Text => Part::text(value.clone()),
                 MultipartKind::File => {
                     let path = base_dir.join(value);
-                    let mut part =
-                        Part::file(&path).map_err(|_| EngineError::FileNotFound(path.clone()))?;
-                    if let Some(content_type) = &entry.content_type {
-                        part = part
-                            .mime_str(content_type)
-                            .map_err(|e| EngineError::Request(describe(e)))?;
-                    }
-                    form.part(entry.name.clone(), part)
+                    Part::file(&path).map_err(|_| EngineError::FileNotFound(path.clone()))?
                 }
             };
+            if let Some(content_type) = entry.content_type.as_ref().filter(|t| !t.is_empty()) {
+                part = part
+                    .mime_str(content_type)
+                    .map_err(|e| EngineError::Request(describe(e)))?;
+            }
+            form = form.part(entry.name.clone(), part);
         }
     }
     Ok(form)
@@ -423,8 +477,16 @@ pub fn send(
 ) -> Result<Response, EngineError> {
     let mut http = interpolate(http, &options.variables);
     oauth2::authorize(&mut http, base_dir, options)?;
+    drop_replaced_header(&mut http);
+    let url = build_url(&http, options.encode_url)?;
+    if let Some(cookies) = &options.cookies {
+        for header in &mut http.headers {
+            if header.name.eq_ignore_ascii_case("cookie") {
+                header.value = cookies.merge(&header.value, &url);
+            }
+        }
+    }
     let http = &http;
-    let url = build_url(http, options.encode_url)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
         .map_err(|_| EngineError::BadMethod(method_text.clone()))?;
@@ -434,7 +496,11 @@ pub fn send(
         .iter()
         .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
 
-    let result = client::client(url.as_str(), base_dir, options)?
+    let mut builder = client::client(url.as_str(), base_dir, options)?;
+    if let Some(cookies) = &options.cookies {
+        builder = builder.cookie_provider(Arc::new(cookies.clone()));
+    }
+    let result = builder
         .redirect(options.redirect_policy())
         .build()
         .and_then(|client| {
@@ -479,6 +545,19 @@ pub fn send(
         headers,
         body,
     })
+}
+
+fn drop_replaced_header(http: &mut HttpDetails) {
+    let name = match &http.auth {
+        Some(AuthField::Known(Auth::Basic { .. } | Auth::Bearer { .. })) => "authorization",
+        Some(AuthField::Known(Auth::Apikey {
+            key: Some(key),
+            placement: None | Some(Placement::Header),
+            ..
+        })) => key,
+        _ => return,
+    };
+    http.headers.retain(|h| !h.name.eq_ignore_ascii_case(name));
 }
 
 fn request_error(e: reqwest::Error) -> EngineError {

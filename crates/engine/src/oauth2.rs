@@ -163,7 +163,10 @@ pub(crate) fn request(
             } else {
                 request.basic_auth(id, Some(secret))
             };
-            let response = request.form(&form).send()?;
+            let response = request
+                .header("accept", "application/json")
+                .form(&form)
+                .send()?;
             Ok((response.status(), response.text()?))
         })
         .map_err(request_error)?;

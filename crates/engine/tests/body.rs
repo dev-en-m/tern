@@ -204,13 +204,15 @@ fn multipart_text_and_files() {
             .body_includes("filename=\"b.txt\"")
             .body_includes("BBB")
             .body_includes("name=\"plain\"; filename=\"a.txt\"\r\nContent-Type: text/plain")
+            .body_includes("name=\"json\"\r\nContent-Type: application/json\r\n\r\n{}")
+            .body_includes("name=\"empty\"\r\n\r\ne")
             .body_excludes("skipped");
         then.status(200);
     });
     send_in(
         dir.path(),
         &server,
-        "  type: multipart-form\n  data:\n    - name: title\n      type: text\n      value: My avatar\n    - name: doc\n      type: file\n      value:\n        - files/a.txt\n        - files/b.txt\n      contentType: text/csv\n    - name: plain\n      type: file\n      value: files/a.txt\n    - name: skipped\n      type: text\n      value: x\n      disabled: true\n",
+        "  type: multipart-form\n  data:\n    - name: title\n      type: text\n      value: My avatar\n    - name: json\n      type: text\n      value: \"{}\"\n      contentType: application/json\n    - name: empty\n      type: text\n      value: e\n      contentType: \"\"\n    - name: doc\n      type: file\n      value:\n        - files/a.txt\n        - files/b.txt\n      contentType: text/csv\n    - name: plain\n      type: file\n      value: files/a.txt\n    - name: skipped\n      type: text\n      value: x\n      disabled: true\n",
     )
     .unwrap();
     mock.assert();

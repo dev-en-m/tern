@@ -1,0 +1,8 @@
+info:
+  name: fragment
+  type: http
+  seq: 6
+
+http:
+  method: GET
+  url: "{{baseUrl}}/url/fragment?a=1#part"

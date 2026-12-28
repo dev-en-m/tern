@@ -20,18 +20,23 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
 - OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
+- Inherited headers: a request gets the headers of the collection and of its folders. The nearest level wins. The Headers tab shows each inherited header with its source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
 - Environment manager: **Environments** in the toolbar. Create, rename, copy, and delete environments. Add, change, disable, and remove variables, and mark a variable as secret.
 - Secret variables: Tern keeps their values in the macOS keychain, not in the `.yml` file.
 - `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: runtime, request, folder, environment, collection. A warning names the variables that have no value.
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
-- Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomUUID}}`.
+- Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomFirstName}}`. All variables of Bruno have a value. The word lists come from [Faker](https://fakerjs.dev/) (MIT license).
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
 - Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
 - Request settings in a Settings tab: timeout, follow redirects, maximum number of redirects, and "Encode URL". A request without a value uses the value of the nearest folder, then of the collection. The tab shows the source of each inherited value.
+- Cookie store: Tern keeps the cookies of each response and sends them back. The "Cookies" button shows and deletes them.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
+- Parent environments (`extends`): an environment also uses the variables of its parent, and the nearest value wins.
+- Prompt variables: `{{?Name}}` asks for a value before each send. Tern does not keep the value. A run skips such a request.
+- Actions from Bruno ("Post response" variables): each `set-variable` action writes a runtime variable from an expression, for example `res.body.token`. An error in an action shows in the response.
 - Assertions from `runtime.assertions`, with all operators of Bruno. The left side is a JavaScript expression, for example `res.status`, `res.responseTime`, `res.body.items[0].id`, `res.body.items.length`, or `res.headers.content-type`.
 - Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
 - The Tests tab of the response shows the results of the assertions and the tests.
@@ -41,28 +46,26 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Proxy: from `config.proxy` in `opencollection.yml` (HTTP, HTTPS, and SOCKS, with a password and `bypassProxy`), or the system proxy. OAuth 2 token requests use it also.
-- Client certificates: from `config.clientCertificates`, as PEM files with a key that is not encrypted. Paths start at the collection folder.
-- Preferences (<kbd>⌘</kbd> <kbd>,</kbd>): a custom CA certificate, and a switch for the TLS certificate checks. Tern keeps them in `~/Library/Application Support/Tern`, not in the collection. The window shows a warning while the checks are off.
+- Client certificates: from `config.clientCertificates`, as PEM files or a PKCS 12 file (`.p12`, `.pfx`). `passphrase` opens an encrypted key or a PKCS 12 file. Paths start at the collection folder.
+- Preferences (<kbd>⌘</kbd> <kbd>,</kbd>): a custom CA certificate, and a switch for the TLS certificate checks. Another switch turns the cookie store off. Tern keeps the preferences in `~/Library/Application Support/Tern`, not in the collection. The window shows a warning while the checks are off.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.4
+## Not supported in v1.5
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
 - An editor for the proxy and the client certificates. Change them in Bruno or in `opencollection.yml`.
-- PKCS 12 certificates and encrypted private keys. The error message shows the `openssl` command that converts the file.
-- Global environments, external secret providers, and environment `extends`.
-- Dynamic variables that need faker data sets, for example `{{$randomFirstName}}`.
+- Global environments and external secret providers. A control to select the parent of an environment: change `extends` in the file.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - The OAuth 2 implicit flow.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
 - `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
-- Actions (`runtime.actions`). Tern keeps them in the file and does not run them.
+- The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
 - GraphQL, gRPC, and WebSocket requests.
-- Body variants (a list of bodies), and the `file` and `sparql` body types.
+- Body variants (a list of bodies), and the `file` and `sparql` body types. The window and `tern run` show a warning, and Tern sends the request with no body.
 - `.bru` collections.
 - Windows and Linux.
 
@@ -73,6 +76,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 
 - Mark a variable as **Secret** in the environment editor. Tern keeps its value in the macOS keychain (service `Tern`) and removes the value from the file.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
+- Cookies stay in memory only. They are lost when you close Tern. The "Cookies" button next to "Preferences" shows and deletes them.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
 - Scripts run in an embedded JavaScript engine (QuickJS) with no access to the file system or the network. A script stops after 5 seconds and can use at most 64 MB of memory.
 - A script can read and change the request, the variables, and the environment. Open only collections that you trust.
@@ -107,6 +111,7 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | `--delay <ms>` | Wait between requests. |
 | `--cacert <file>` | Trust the CA certificates in this PEM file. |
 | `--insecure` | Do not check TLS certificates. |
+| `--disable-cookies` | Do not store and send cookies between the requests of the run. |
 | `--reporter-junit <file>` | Write a JUnit report. |
 | `--reporter-json <file>` | Write a JSON report. |
 
@@ -166,8 +171,10 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 - In the URL, the query string is replaced by the query parameters when the request has any.
 - When "Encode URL" is off or not set, Tern sends the query parameters as they are written. Only characters that are not valid in a URL, for example spaces, are encoded.
 - Tern removes comments from a JSON body before it sends the body, and keeps them in the file. After that, the JSON must be valid: Tern does not send a body with a comma after the last item.
+- When a request has two enabled headers with the same name, Tern sends only the last one, as Bruno does. The authentication replaces a header with the same name.
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
+- "Copy as cURL" does not contain the stored cookies.
 - OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.
 
 ## Contributing

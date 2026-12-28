@@ -1,0 +1,11 @@
+info:
+  name: use-variable
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{baseUrl}}/scripts/use-variable"
+  headers:
+    - name: X-Saved
+      value: "{{saved}} {{userId}}"

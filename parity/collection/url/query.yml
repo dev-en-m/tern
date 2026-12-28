@@ -1,0 +1,22 @@
+info:
+  name: query
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/url/query?page=1&page=2&empty="
+  params:
+    - name: page
+      value: "1"
+      type: query
+    - name: page
+      value: "2"
+      type: query
+    - name: empty
+      value: ""
+      type: query
+    - name: off
+      value: x
+      type: query
+      disabled: true

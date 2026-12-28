@@ -1,0 +1,14 @@
+info:
+  name: json-own-type
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/json-own-type"
+  headers:
+    - name: Content-Type
+      value: application/vnd.api+json
+  body:
+    type: json
+    data: "{}"

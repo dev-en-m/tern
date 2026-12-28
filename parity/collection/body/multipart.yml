@@ -1,0 +1,26 @@
+info:
+  name: multipart
+  type: http
+  seq: 9
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/multipart"
+  body:
+    type: multipart-form
+    data:
+      - name: title
+        type: text
+        value: "é {{spaced}}"
+      - name: json
+        type: text
+        value: "{}"
+        contentType: application/json
+      - name: document
+        type: file
+        value:
+          - body/hello.txt
+      - name: off
+        type: text
+        value: x
+        disabled: true
