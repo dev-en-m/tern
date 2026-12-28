@@ -1,0 +1,10 @@
+info:
+  name: form-empty
+  type: http
+  seq: 19
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/form-empty"
+  body:
+    type: form-urlencoded

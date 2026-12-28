@@ -1,7 +1,9 @@
+use std::cell::Cell;
+
 use collection::{
-    Auth, AuthField, AuthSource, Body, BodyField, HttpDetails, InheritedSettings, KeyValue,
-    MultipartEntry, MultipartKind, MultipartValue, OAuth2, OAuth2Flow, Param, ParamKind, Placement,
-    RequestFile, Settings,
+    Auth, AuthField, AuthSource, Body, BodyField, FileEntry, HttpDetails, InheritedSettings,
+    KeyValue, MultipartEntry, MultipartKind, MultipartValue, OAuth2, OAuth2Flow, Param, ParamKind,
+    Placement, RequestFile, Settings,
 };
 use eframe::egui::{self, TextEdit, Ui};
 use serde_json::Value;
@@ -44,18 +46,22 @@ pub enum BodyKind {
     Json,
     Text,
     Xml,
+    Sparql,
     Form,
     Multipart,
+    File,
     Unsupported,
 }
 
-const BODY_KINDS: [(BodyKind, &str); 6] = [
+const BODY_KINDS: [(BodyKind, &str); 8] = [
     (BodyKind::None, "No body"),
     (BodyKind::Json, "JSON"),
     (BodyKind::Text, "Text"),
     (BodyKind::Xml, "XML"),
+    (BodyKind::Sparql, "SPARQL"),
     (BodyKind::Form, "Form URL-encoded"),
     (BodyKind::Multipart, "Multipart form"),
+    (BodyKind::File, "File"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,17 +103,19 @@ pub fn body_kind(body: &Option<BodyField>) -> BodyKind {
         Some(BodyField::Known(Body::Json { .. })) => BodyKind::Json,
         Some(BodyField::Known(Body::Text { .. })) => BodyKind::Text,
         Some(BodyField::Known(Body::Xml { .. })) => BodyKind::Xml,
+        Some(BodyField::Known(Body::Sparql { .. })) => BodyKind::Sparql,
+        Some(BodyField::Known(Body::File { .. })) => BodyKind::File,
         Some(BodyField::Known(Body::FormUrlencoded { .. })) => BodyKind::Form,
         Some(BodyField::Known(Body::MultipartForm { .. })) => BodyKind::Multipart,
-        Some(BodyField::Unsupported(_)) => BodyKind::Unsupported,
+        Some(BodyField::Variants(_) | BodyField::Unsupported(_)) => BodyKind::Unsupported,
     }
 }
 
 pub fn convert_body(body: Option<BodyField>, to: BodyKind) -> Option<BodyField> {
     let data = match body {
-        Some(BodyField::Known(Body::Json { data } | Body::Text { data } | Body::Xml { data })) => {
-            data
-        }
+        Some(BodyField::Known(
+            Body::Json { data } | Body::Text { data } | Body::Xml { data } | Body::Sparql { data },
+        )) => data,
         _ => String::new(),
     };
     let body = match to {
@@ -115,6 +123,8 @@ pub fn convert_body(body: Option<BodyField>, to: BodyKind) -> Option<BodyField> 
         BodyKind::Json => Body::Json { data },
         BodyKind::Text => Body::Text { data },
         BodyKind::Xml => Body::Xml { data },
+        BodyKind::Sparql => Body::Sparql { data },
+        BodyKind::File => Body::File { data: Vec::new() },
         BodyKind::Form => Body::FormUrlencoded { data: Vec::new() },
         BodyKind::Multipart => Body::MultipartForm { data: Vec::new() },
     };
@@ -457,7 +467,75 @@ fn multipart(ui: &mut Ui, entries: &mut Vec<MultipartEntry>) {
     );
 }
 
+fn files(ui: &mut Ui, entries: &mut Vec<FileEntry>) {
+    let (type_width, path_width) = field_widths(ui, 0.0);
+    let picked = Cell::new(None);
+    let first = entries.iter().all(|entry| !entry.selected);
+    rows(
+        ui,
+        "files",
+        entries,
+        "Add file",
+        || FileEntry {
+            selected: first,
+            ..Default::default()
+        },
+        |ui, i, entry| {
+            let radio = ui.radio(entry.selected, "").on_hover_text("Send this file");
+            if radio.accessible_name("Selected file").clicked() {
+                picked.set(Some(i));
+            }
+            for (width, text, hint) in [
+                (path_width, &mut entry.file_path, "File path"),
+                (type_width, &mut entry.content_type, "Content type"),
+            ] {
+                add_field(ui, width, TextEdit::singleline(text).hint_text(hint))
+                    .accessible_name(hint);
+            }
+        },
+    );
+    if let Some(picked) = picked.get() {
+        for (i, entry) in entries.iter_mut().enumerate() {
+            entry.selected = i == picked;
+        }
+    }
+}
+
 fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
+    let Some(BodyField::Variants(variants)) = body else {
+        return plain_body(ui, body, &BODY_KINDS);
+    };
+    let current = collection::selected_variant(variants);
+    let mut index = current;
+    let title = variants.get(current).map_or("", |v| v.title.as_str());
+    egui::ComboBox::from_id_salt("body-variant")
+        .selected_text(title)
+        .show_ui(ui, |ui| {
+            for (i, variant) in variants.iter().enumerate() {
+                ui.selectable_value(&mut index, i, &variant.title);
+            }
+        })
+        .response
+        .accessible_name("Body variant");
+    if index != current {
+        for (i, variant) in variants.iter_mut().enumerate() {
+            variant.selected = Some(i == index);
+        }
+    }
+    if let Some(variant) = variants.get_mut(index)
+        && let Some(BodyField::Known(edit)) = edit_variant(ui, &variant.body)
+    {
+        variant.body = edit;
+    }
+}
+
+fn edit_variant(ui: &mut Ui, body: &Body) -> Option<BodyField> {
+    let mut edit = Some(BodyField::Known(body.clone()));
+    plain_body(ui, &mut edit, &BODY_KINDS[1..]);
+    edit
+}
+
+fn plain_body(ui: &mut Ui, body: &mut Option<BodyField>, kinds: &[(BodyKind, &str)]) {
     let kind = body_kind(body);
     let selected = BODY_KINDS
         .iter()
@@ -466,7 +544,7 @@ fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
     egui::ComboBox::from_id_salt("body-kind")
         .selected_text(selected)
         .show_ui(ui, |ui| {
-            for (option, label) in BODY_KINDS {
+            for &(option, label) in kinds {
                 if ui.selectable_label(option == kind, label).clicked() && option != kind {
                     *body = convert_body(body.take(), option);
                 }
@@ -479,12 +557,14 @@ fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
         None => {
             ui.weak("This request has no body.");
         }
-        Some(BodyField::Unsupported(_)) => {
+        Some(BodyField::Variants(_) | BodyField::Unsupported(_)) => {
             ui.weak(
                 "This body type is not supported. Tern keeps it in the file and does not send it.",
             );
         }
-        Some(BodyField::Known(Body::Json { data } | Body::Text { data } | Body::Xml { data })) => {
+        Some(BodyField::Known(
+            Body::Json { data } | Body::Text { data } | Body::Xml { data } | Body::Sparql { data },
+        )) => {
             ui.add(
                 TextEdit::multiline(data)
                     .code_editor()
@@ -499,6 +579,7 @@ fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
         Some(BodyField::Known(Body::MultipartForm { data })) => {
             multipart(ui, data);
         }
+        Some(BodyField::Known(Body::File { data })) => files(ui, data),
     }
 }
 
@@ -992,6 +1073,76 @@ mod tests {
     }
 
     #[test]
+    fn file_fields_fill_the_width() {
+        assert!(used_width(Tab::Body, &["Body type", "File", "Add file"]) > 600.0);
+    }
+
+    #[test]
+    fn a_file_body_can_be_edited() {
+        let mut harness = harness("body: {type: text, data: x}\n", Tab::Body);
+        pick(&mut harness, "Body type", "SPARQL");
+        assert_eq!(
+            http(&harness).body,
+            Some(BodyField::Known(Body::Sparql { data: "x".into() }))
+        );
+        pick(&mut harness, "Body type", "File");
+        let files = |harness: &_| {
+            let body = serde_json::to_value(&http(harness).body).unwrap();
+            serde_json::from_value::<Vec<FileEntry>>(body["data"].clone()).unwrap()
+        };
+        for _ in 0..2 {
+            harness.get_by_label("Add file").click();
+            harness.run();
+        }
+        let selected = |harness: &_| {
+            files(harness)
+                .iter()
+                .map(|f| f.selected)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(&harness), [true, false]);
+        for (label, text) in [("File path", "a.png"), ("Content type", "image/png")] {
+            let field = harness.get_all_by_label(label).next().unwrap();
+            field.focus();
+            field.type_text(text);
+            harness.run();
+        }
+        assert_eq!(files(&harness)[0].file_path, "a.png");
+        assert_eq!(files(&harness)[0].content_type, "image/png");
+        let radio = harness.get_all_by_label("Selected file").nth(1).unwrap();
+        radio.click();
+        harness.run();
+        assert_eq!(selected(&harness), [false, true]);
+        harness.get_all_by_label("Remove").next().unwrap().click();
+        harness.run();
+        assert_eq!(files(&harness).len(), 1);
+    }
+
+    #[test]
+    fn variants_can_be_edited() {
+        let text = "body:\n  - {title: Small, body: {type: json, data: a}}\n  - {title: Big, selected: true, note: keep, body: {type: json, data: b}}\n";
+        let mut harness = harness(text, Tab::Body);
+        let before = serde_saphyr::from_str::<HttpDetails>(text).unwrap();
+        assert_eq!(http(&harness), &before);
+        pick(&mut harness, "Body type", "Text");
+        click(&mut harness, "Body type");
+        assert!(harness.query_by_label("No body").is_none());
+        click(&mut harness, "SPARQL");
+        pick(&mut harness, "Body type", "Text");
+        pick(&mut harness, "Body variant", "Small");
+        let value = serde_json::to_value(&http(&harness).body).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!([
+                {"title": "Small", "selected": true, "body": {"type": "json", "data": "a"}},
+                {"title": "Big", "selected": false, "note": "keep", "body": {"type": "text", "data": "b"}},
+            ])
+        );
+        let harness = self::harness("body: []\n", Tab::Body);
+        assert_eq!(http(&harness).body, Some(BodyField::Variants(vec![])));
+    }
+
+    #[test]
     fn multipart_fields_fill_the_width() {
         assert!(used_width(Tab::Body, &["Body type", "Multipart form", "Add field"]) > 600.0);
     }
@@ -1091,7 +1242,7 @@ mod tests {
 
     #[test]
     fn unsupported_body_is_kept_until_changed() {
-        let mut harness = harness("body:\n  type: sparql\n  data: x\n", Tab::Body);
+        let mut harness = harness("body:\n  type: new\n  data: x\n", Tab::Body);
         harness.get_by_label_contains("This body type is not supported.");
         assert_eq!(body_kind(&http(&harness).body), BodyKind::Unsupported);
         pick(&mut harness, "Body type", "Text");

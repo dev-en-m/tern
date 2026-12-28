@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use collection::{
-    AuthField, AuthSource, Collection, Environment, HttpDetails, LoadError, MemoryStore,
+    AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, LoadError, MemoryStore,
     RequestFile, SecretStore, Variable, copy_environment, create_environment, delete_environment,
     load_collection, rename_environment, save_environment,
 };
@@ -1111,6 +1111,7 @@ impl App {
             };
             let mut sent = http.clone();
             sent.auth = auth;
+            sent.body = sent.body.and_then(BodyField::selected);
             sent.headers = collection.headers(&tab.path, &http.headers);
             let busy = tab.in_flight.is_some() || blocked;
             let (send_clicked, save_clicked, copy_clicked) = ui

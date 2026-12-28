@@ -1,0 +1,14 @@
+info:
+  name: file-no-type
+  type: http
+  seq: 17
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/file-no-type"
+  body:
+    type: file
+    data:
+      - filePath: body/hello.txt
+        contentType: ""
+        selected: true

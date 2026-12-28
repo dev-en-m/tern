@@ -1,0 +1,14 @@
+info:
+  name: file-none
+  type: http
+  seq: 18
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/file-none"
+  body:
+    type: file
+    data:
+      - filePath: body/hello.txt
+        contentType: "image/png"
+        selected: false

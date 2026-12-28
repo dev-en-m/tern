@@ -147,6 +147,7 @@ pub fn prepare(
         ));
     }
     http.auth = auth;
+    http.body = http.body.and_then(BodyField::selected);
     http.headers = collection.headers(path, &http.headers);
     let unused = unused_parts(collection, path, file, &http, environment);
     let mut variables = collection.variables(path, environment, file);
@@ -378,7 +379,9 @@ mod tests {
     #[test]
     fn a_body_or_auth_that_is_not_supported_is_named() {
         for (http, expected) in [
-            ("body: {type: sparql, data: x}", vec!["the body"]),
+            ("body: {type: new, data: x}", vec!["the body"]),
+            ("body: [{title: A, body: {type: text, data: x}}]", vec![]),
+            ("body: {type: file}", vec![]),
             ("auth: {type: digest, username: a}", vec!["the auth"]),
             ("auth: inherit", vec![]),
             ("body: {type: text, data: x}", vec![]),
@@ -391,6 +394,27 @@ mod tests {
             let jobs = jobs(&collection, dir.path(), None, &Variables::new());
             assert_eq!(jobs[0].unused(), expected, "{http}");
         }
+    }
+
+    #[test]
+    fn the_selected_variant_is_sent() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header("content-type", "application/sparql-query")
+                .body("SELECT 2");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!(
+            "info:\n  name: r\nhttp:\n  method: POST\n  url: {}\n  body:\n    - {{title: A, body: {{type: text, data: a}}}}\n    - {{title: B, selected: true, body: {{type: sparql, data: SELECT 1}}}}\nruntime:\n  scripts:\n    - type: before-request\n      code: req.setBody(req.getBody().replace('1', '2'))\n",
+            server.base_url()
+        );
+        std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        std::fs::write(dir.path().join("r.yml"), text).unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        run_job(job, dir.path(), &mut RunState::default()).unwrap();
+        mock.assert();
     }
 
     #[test]

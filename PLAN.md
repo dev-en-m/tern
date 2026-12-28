@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.6 is done. 1.7 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.6 is done. 1.7 is in work. 1.8 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1593,3 +1593,41 @@ Design of target 5, filter and search:
 | `the_search_scrolls_to_the_match` | A match at the end of a long body. |
 | `a_layout_is_made_again_only_after_a_change` | No new layout without a change, and a new one after each type of change. |
 | `the_tree_can_be_filtered` | Name, method, URL, folder name, no match, and the state of a closed folder. |
+
+### 15.8 Version 1.7: all HTTP requests
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/body-types` | `file` and `sparql` bodies, body variants, and form bodies with no entries. | Done |
+| 2 | `feature/graphql` | GraphQL requests: query, variables, send, run and copy as cURL. | Open |
+| 3 | `feature/digest-wsse` | Digest and WSSE auth. | Open |
+| 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Open |
+| 5 | `feature/oauth1` | OAuth 1. | Open |
+| 6 | `feature/ntlm` | NTLM. | Open |
+| 7 | `feature/streams` | Server-sent events, and the OAuth 2 implicit flow. | Open |
+
+The bodies come first, because Tern sends these requests without their body. GraphQL is next, because Tern skips such requests. The design of each target is written before its code starts.
+
+The rules for all targets:
+
+- The Bruno CLI 4.4.0 is the reference. Each new part gets requests in `parity/collection`.
+- A new auth type works on a request, a folder and the collection, in the window and in `tern run`.
+- "Copy as cURL" supports the new part, or shows that it is not in the command.
+
+Design of target 1, body types:
+
+- `collection`: `Body::Sparql` and `Body::File`. A file body is a list of files with `filePath`, `contentType` and `selected`. Tern sends the first selected file.
+- The content type of the file replaces a `Content-Type` header of the request, as in Bruno. When the content type is empty, Tern uses the header, or else `application/octet-stream`. Bruno sends an empty header then.
+- A file that does not exist gives an error, as for a multipart form. Bruno sends the request with no body.
+- With no selected file, the request has an empty body and the type `application/octet-stream`, as in Bruno.
+- Bruno writes a form or a file body with no entries without `data`. Tern reads and writes the same. Before, Tern showed such a body as not supported.
+- Body variants are a list of bodies with a title. They are in the OpenCollection types 0.16.1. Tern sends the selected one, or the first one when none is selected. Bruno 4.4.0 does not read them and sends no body.
+- `app`: the types "SPARQL" and "File" in the Body tab. For variants, a list selects the variant, and the editor below changes it. Tern does not create, rename or delete variants.
+
+| Test | What it checks |
+|---|---|
+| `file_and_sparql_bodies_load_and_save`, `an_empty_form_has_no_data` | The YAML format, unknown fields, and a body with no `data`. |
+| `variants_give_the_selected_body` | A selected variant, no selected variant, an empty list, and an unknown body in the list. |
+| `file_body`, `sparql_body` | The bytes, each rule for the content type, no selected file, and a missing file. |
+| `curl_round_trip` | The command for both types sends the same request. |
+| `a_file_body_can_be_edited`, `variants_can_be_edited` | Add, select and remove a file. Select and change a variant. A look at the tab changes nothing. |

@@ -131,6 +131,18 @@ fn curl_round_trip() {
             "<a b=\"1\"/>",
         ),
         (
+            "method: POST\nurl: BASE/sparql\nbody: { type: sparql, data: 'SELECT ?s' }",
+            "SELECT ?s",
+        ),
+        (
+            "method: POST\nurl: BASE/file\nbody:\n  type: file\n  data:\n    - { filePath: 'a;\"b.txt', contentType: text/csv, selected: true }",
+            "file text",
+        ),
+        (
+            "method: POST\nurl: BASE/no-file\nbody: { type: file }",
+            "content-type: application/octet-stream",
+        ),
+        (
             "method: POST\nurl: BASE/form\nbody:\n  type: form-urlencoded\n  data:\n    - { name: a b, value: \"1&2=3 +é\" }\n    - { name: unused, value: x, disabled: true }\n    - { name: c, value: '' }",
             "a+b=1%262%3D3+%2B%C3%A9&c=",
         ),
@@ -170,8 +182,12 @@ fn curl_round_trip() {
                 .unwrap()
                 .0;
             let (http, ignored) = from_curl(&text).unwrap();
-            assert!(ignored.is_empty(), "{ignored:?}");
-            send(&http, dir.path(), &options).unwrap();
+            if ignored.is_empty() {
+                send(&http, dir.path(), &options).unwrap();
+            } else {
+                assert!(text.contains("--data-binary"), "{ignored:?}");
+                send(&original, dir.path(), &options).unwrap();
+            }
         });
         assert_eq!(imported, sent, "{text}");
         let run = receive(|base| {

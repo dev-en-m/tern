@@ -183,13 +183,11 @@ fn oauth2_password_loads() {
 
 #[test]
 fn unknown_body_does_not_fail() {
-    match body("sparql-body.yml") {
-        BodyField::Unsupported(value) => assert_eq!(value["type"], "sparql"),
-        other => panic!("{other:?}"),
-    }
-    match body("body-variants.yml") {
-        BodyField::Unsupported(value) => assert_eq!(value[0]["title"], "Small"),
-        other => panic!("{other:?}"),
+    let list = "[{title: A, body: {type: new}}, {title: B, body: {type: text, data: x}}]";
+    for text in ["{type: new, data: x}", list] {
+        let field: BodyField = serde_saphyr::from_str(text).unwrap();
+        assert!(matches!(field, BodyField::Unsupported(_)), "{field:?}");
+        assert_eq!(field.clone().selected(), Some(field));
     }
 }
 
@@ -256,4 +254,58 @@ fn oauth2_authorization_code_keeps_every_key() {
     );
     let before: serde_json::Value = serde_saphyr::from_str(yaml).unwrap();
     assert_eq!(serde_json::to_value(&auth).unwrap(), before);
+}
+
+#[test]
+fn file_and_sparql_bodies_load_and_save() {
+    let sparql = body("sparql-body.yml");
+    assert!(matches!(&sparql, BodyField::Known(Body::Sparql { data }) if data.contains("SELECT")));
+    let text = "{type: file, data: [{filePath: a.png, contentType: image/png, selected: true, description: d}, {filePath: b, new: 1}]}";
+    let field: BodyField = serde_saphyr::from_str(text).unwrap();
+    let BodyField::Known(Body::File { data }) = &field else {
+        panic!("{field:?}");
+    };
+    assert_eq!(data[0].file_path, "a.png");
+    assert_eq!(data[0].content_type, "image/png");
+    assert!(data[0].selected && !data[1].selected);
+    assert_eq!(
+        serde_json::to_value(&field).unwrap(),
+        serde_json::json!({"type": "file", "data": [
+            {"filePath": "a.png", "contentType": "image/png", "selected": true, "description": "d"},
+            {"filePath": "b", "contentType": "", "selected": false, "new": 1},
+        ]})
+    );
+}
+
+#[test]
+fn an_empty_form_has_no_data() {
+    for kind in ["form-urlencoded", "multipart-form", "file"] {
+        let value = serde_json::json!({ "type": kind });
+        let field: BodyField = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(field, BodyField::Known(_)), "{field:?}");
+        assert_eq!(serde_json::to_value(&field).unwrap(), value);
+    }
+}
+
+#[test]
+fn variants_give_the_selected_body() {
+    let text = |data: &str| Some(BodyField::Known(Body::Text { data: data.into() }));
+    for (list, expected) in [
+        (
+            "[{title: A, body: {type: text, data: a}}, {title: B, selected: true, body: {type: text, data: b}}]",
+            text("b"),
+        ),
+        (
+            "[{title: A, body: {type: text, data: a}}, {title: B, selected: false, body: {type: text, data: b}}]",
+            text("a"),
+        ),
+        ("[]", None),
+    ] {
+        let field: BodyField = serde_saphyr::from_str(list).unwrap();
+        assert!(matches!(field, BodyField::Variants(_)), "{field:?}");
+        assert_eq!(field.selected(), expected);
+    }
+    assert!(
+        matches!(body("body-variants.yml").selected(), Some(BodyField::Known(Body::Json { data })) if data.contains("\"A\""))
+    );
 }
