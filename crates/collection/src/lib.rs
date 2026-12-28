@@ -215,6 +215,23 @@ pub struct Environment {
     pub other: Other,
 }
 
+impl Environment {
+    pub fn parent(&self) -> Option<&str> {
+        self.other.get("extends")?.as_str()
+    }
+
+    fn is_named(&self, name: &str) -> bool {
+        self.name == name || self.path.file_stem().is_some_and(|stem| stem == name)
+    }
+}
+
+fn merge_variables(merged: &mut Vec<Variable>, variables: &[Variable]) {
+    for variable in variables.iter().filter(|v| v.disabled != Some(true)) {
+        merged.retain(|v| v.name != variable.name);
+        merged.push(variable.clone());
+    }
+}
+
 impl Variable {
     fn is_secret(&self) -> bool {
         self.secret == Some(true)
@@ -376,7 +393,10 @@ pub fn rename_environment(
     store: &dyn SecretStore,
 ) -> Result<PathBuf, SaveError> {
     let name = name.trim();
-    let old: Environment = load_yaml(source)?;
+    let old = Environment {
+        path: source.to_path_buf(),
+        ..load_yaml(source)?
+    };
     if old.name == name {
         return Ok(source.to_path_buf());
     }
@@ -388,6 +408,12 @@ pub fn rename_environment(
     };
     save_file(source, &renamed)?;
     fs::rename(source, &path).map_err(io_error(source))?;
+    for mut child in load_environments(&root.join("environments"), &mut Vec::new()) {
+        if child.parent().is_some_and(|parent| old.is_named(parent)) {
+            child.other.insert("extends".into(), name.into());
+            save_file(&child.path, &child)?;
+        }
+    }
     delete_secrets(root, &old, store)?;
     Ok(path)
 }
@@ -836,6 +862,39 @@ impl Collection {
 
     pub fn environment(&self, name: &str) -> Option<&Environment> {
         self.environments.iter().find(|e| e.name == name)
+    }
+
+    pub fn environment_chain(&self, name: &str) -> (Vec<&Environment>, Option<String>) {
+        let mut chain: Vec<&Environment> = self.environment(name).into_iter().collect();
+        while let Some(parent) = chain.last().and_then(|e| e.parent()) {
+            let Some(found) = self.environments.iter().find(|e| e.is_named(parent)) else {
+                chain.reverse();
+                let warning = format!("The parent environment \"{parent}\" was not found.");
+                return (chain, Some(warning));
+            };
+            let start = chain.iter().position(|e| e.path == found.path);
+            if let Some(start) = start {
+                let mut names: Vec<&str> = chain[start..].iter().map(|e| e.name.as_str()).collect();
+                names.push(&found.name);
+                let warning = format!("The environments extend each other: {}.", names.join(", "));
+                chain.reverse();
+                return (chain, Some(warning));
+            }
+            chain.push(found);
+        }
+        chain.reverse();
+        (chain, None)
+    }
+
+    pub fn resolved_environment(&self, name: &str) -> Option<Environment> {
+        let (mut chain, _) = self.environment_chain(name);
+        let mut environment = chain.pop()?.clone();
+        let own = std::mem::take(&mut environment.variables);
+        for parent in chain {
+            merge_variables(&mut environment.variables, &parent.variables);
+        }
+        merge_variables(&mut environment.variables, &own);
+        Some(environment)
     }
 
     pub fn folders(&self, path: &Path) -> Vec<(&str, &RequestDefaults)> {

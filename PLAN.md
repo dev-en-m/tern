@@ -1381,7 +1381,7 @@ The comparison test of version 1.5 found more wrong requests. Version 1.4.1 fixe
 | 2 | `feature/cookies` | A cookie store for the window and for a run, `--disable-cookies`, and a window to see and delete cookies. |
 | 3 | `feature/actions` | `runtime.actions` of the type `set-variable`. |
 | 4 | `feature/prompt-variables` | `{{?Name}}` asks before a send. A run skips the request, as Bruno does. |
-| 5 | `feature/environment-extends` | `extends`, and `clientCertificates` of an environment. |
+| 5 | `feature/environment-extends` | `extends`. Not `clientCertificates` of an environment: Bruno does not read them, so Tern keeps the warning. |
 | 6 | `feature/faker` | The faker variables of Bruno. |
 | 7 | `feature/pkcs12` | PKCS 12 files and encrypted keys. |
 
@@ -1434,6 +1434,22 @@ Design of target 4, prompt variables:
 | `prompts_are_named_once` | Two uses, a nested variable, a disabled header, no "missing variable" message. |
 | `a_run_skips_a_request_with_a_prompt` | The skip and its reason. |
 | `send_asks_for_prompt_variables` | Fields, cancel, send, an empty value. |
+
+Design of target 5, environment `extends`:
+
+- `collection`: `environment_chain(name)` gives the ancestors and the environment, and a warning when a parent is missing or the chain is a circle. The parts of the chain before the fault still apply. `resolved_environment(name)` merges the enabled variables. The nearest environment wins. A disabled variable does not hide the variable of the parent.
+- The window, the runner and `tern run` use the resolved environment. The environment manager edits and saves only the variables of one file.
+- `bru.setEnvVar` on a variable of the parent writes to the selected environment. It keeps the secret mark, so that a secret goes to the keychain and not to the file.
+- A new name for an environment also changes the `extends` of its children.
+- A control to select the parent comes in version 1.6. Until then the manager shows the parent as text.
+
+| Test | What it checks |
+|---|---|
+| `extends_merges_the_chain` | Three levels, disabled variables, secrets of the parent. |
+| `a_broken_chain_gives_a_warning` | A missing parent and a circle. |
+| `rename_updates_the_children` | `extends` after a new name. |
+| `a_script_keeps_an_inherited_secret` | No plain text in the file. |
+| `run_uses_the_parent_environment` | `tern run`, with `--env-var` and the mask of a secret. |
 
 ### 15.6 Definition of done for each version
 

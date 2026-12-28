@@ -33,6 +33,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
+- Parent environments (`extends`): an environment also uses the variables of its parent, and the nearest value wins.
 - Prompt variables: `{{?Name}}` asks for a value before each send. Tern does not keep the value. A run skips such a request.
 - Actions from Bruno ("Post response" variables): each `set-variable` action writes a runtime variable from an expression, for example `res.body.token`. An error in an action shows in the response.
 - Assertions from `runtime.assertions`, with all operators of Bruno. The left side is a JavaScript expression, for example `res.status`, `res.responseTime`, `res.body.items[0].id`, `res.body.items.length`, or `res.headers.content-type`.
@@ -56,7 +57,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
 - An editor for the proxy and the client certificates. Change them in Bruno or in `opencollection.yml`.
 - PKCS 12 certificates and encrypted private keys. The error message shows the `openssl` command that converts the file.
-- Global environments, external secret providers, and environment `extends`.
+- Global environments and external secret providers. A control to select the parent of an environment: change `extends` in the file.
 - Dynamic variables that need faker data sets, for example `{{$randomFirstName}}`.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - The OAuth 2 implicit flow.

@@ -510,6 +510,46 @@ fn cut_secrets_are_masked() {
 }
 
 #[test]
+fn run_uses_the_parent_environment() {
+    let server = server();
+    let dir = collection(&[
+        (
+            "environments/base.yml",
+            "name: base\nextends: gone\nvariables:\n  - name: path\n    value: none\n  - name: key\n    secret: true\n",
+        ),
+        (
+            "environments/child.yml",
+            "name: child\nextends: base\nvariables:\n  - name: path\n    value: ok\n",
+        ),
+        (
+            "a.yml",
+            &request(
+                "A",
+                1,
+                &server.url("/{{path}}"),
+                "console.log(bru.getEnvVar('key'), bru.getEnvVar('path')); test('200', () => expect(res.status).to.equal(200))",
+            ),
+        ),
+    ]);
+    let run = tern(&[
+        "run",
+        text(dir.path()),
+        "--env=child",
+        "--env-var=key=s3cr3t",
+    ]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    assert!(
+        run.out
+            .starts_with("warning: The parent environment \"gone\" was not found.\n"),
+        "{}",
+        run.out
+    );
+    assert!(run.out.contains("log: *** ok"), "{}", run.out);
+    let run = tern(&["run", text(dir.path()), "--env=none"]);
+    assert_eq!(run.code, 2);
+}
+
+#[test]
 fn secrets_are_masked() {
     let server = server();
     let dir = collection(&[
