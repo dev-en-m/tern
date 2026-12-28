@@ -36,7 +36,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Cookie store: Tern keeps the cookies of each response and sends them back. The "Cookies" button shows and deletes them.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
-- Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
+- Duplicate, move, rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
 - Parent environments (`extends`): an environment also uses the variables of its parent, and the nearest value wins. Select the parent in the environment manager.
 - Prompt variables: `{{?Name}}` asks for a value before each send. Tern does not keep the value. A run skips such a request.
 - Actions from Bruno ("Post response" variables): each `set-variable` action writes a runtime variable from an expression, for example `res.body.token`. An error in an action shows in the response.
