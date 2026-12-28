@@ -96,6 +96,10 @@ fn variable_name(text: &str) -> String {
 }
 
 fn replace(text: &str, variables: &Variables, depth: usize) -> String {
+    fill(text, variables, depth, false)
+}
+
+fn fill(text: &str, variables: &Variables, depth: usize, json: bool) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -106,8 +110,12 @@ fn replace(text: &str, variables: &Variables, depth: usize) -> String {
         out.push_str(&rest[..start]);
         let name = variable_name(&rest[start + 2..end - 2]);
         match variables.get(&name) {
-            Some(value) if depth > 0 => out.push_str(&replace(value, variables, depth - 1)),
+            Some(value) if depth > 0 => out.push_str(&fill(value, variables, depth - 1, json)),
             _ => match dynamic::value(&name) {
+                Some(value) if json => {
+                    let quoted = serde_json::Value::from(value).to_string();
+                    out.push_str(&quoted[1..quoted.len() - 1]);
+                }
                 Some(value) => out.push_str(&value),
                 None => out.push_str(&rest[start..end]),
             },
@@ -132,6 +140,10 @@ pub fn interpolate_text(text: &str, variables: &Variables) -> String {
 }
 
 pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
+    let mut http = http.clone();
+    if let Some(BodyField::Known(Body::Json { data })) = &mut http.body {
+        *data = fill(data, variables, NESTING, true);
+    }
     let mut value = serde_json::to_value(http).expect("request is valid JSON");
     each_string(&mut value, &mut |text| {
         *text = replace(text, variables, NESTING);

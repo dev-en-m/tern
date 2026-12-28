@@ -1451,6 +1451,19 @@ Design of target 5, environment `extends`:
 | `a_script_keeps_an_inherited_secret` | No plain text in the file. |
 | `run_uses_the_parent_environment` | `tern run`, with `--env-var` and the mask of a secret. |
 
+Design of target 6, faker variables:
+
+- `crates/engine/vendor/faker.json` has word lists and patterns from `@faker-js/faker` 9.9.0, the version that Bruno uses. A pattern such as `{first} {last}` uses other lists. Long lists contain a sample of the words.
+- No new dependency. The `fake` crate has other names and other formats.
+- A generated value is escaped in a JSON body, as in Bruno. For example, `{{$randomLoremParagraphs}}` contains line breaks.
+- An IBAN is always German and has a valid check number. Bruno uses more countries.
+
+| Test | What it checks |
+|---|---|
+| `all_dynamic_variables_of_bruno_have_a_value` | Each name of Bruno gives a text with no open pattern. |
+| `data_set_variables_have_the_right_format` | Email, IBAN, phone number, sentence, dates. |
+| `generated_text_is_escaped_in_a_json_body` | Line breaks in a JSON body. |
+
 ### 15.6 Definition of done for each version
 
 - [ ] The comparison test shows no difference that this plan does not record.
