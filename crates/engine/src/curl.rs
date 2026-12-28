@@ -155,6 +155,9 @@ pub fn to_curl(
         Some(BodyField::Known(Body::Text { data })) => raw(RAW, data, "text/plain"),
         Some(BodyField::Known(Body::Xml { data })) => raw(RAW, data, "application/xml"),
         Some(BodyField::Known(Body::Sparql { data })) => raw(RAW, data, crate::SPARQL_TYPE),
+        Some(BodyField::Known(Body::Graphql(body))) => {
+            raw(RAW, &crate::graphql_text(body), "application/json");
+        }
         Some(BodyField::Known(Body::File { data })) => match crate::selected_file(data) {
             Some(file) => {
                 let path = base_dir.join(&file.file_path);

@@ -1,0 +1,11 @@
+info:
+  name: no-body
+  type: graphql
+  seq: 3
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql/no-body"
+  headers:
+    - name: Content-Type
+      value: application/graphql+json

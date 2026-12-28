@@ -28,6 +28,7 @@ KNOWN = {
     "/body/json-invalid": "Tern shows an error and does not send a JSON body that is not valid.",
     "/body/file-no-type": "Bruno sends an empty content type. Tern sends application/octet-stream.",
     "/body/json-empty": "Bruno sends a form content type with an empty JSON body.",
+    "/graphql/script": "Bruno sends the variables as text after a script changes the body. Tern sends JSON.",
     "/auth/key-query": "The Bruno CLI drops an API key in the query when the URL has a variable.",
     "/scripts/action-broken": "Bruno writes the error of an action into the variable. Tern shows the error only.",
     "/variables/prompt-off": "Bruno skips a request when a disabled header has a prompt variable. Tern sends it.",

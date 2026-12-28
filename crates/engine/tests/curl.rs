@@ -135,6 +135,10 @@ fn curl_round_trip() {
             "SELECT ?s",
         ),
         (
+            "method: POST\nurl: BASE/graphql\nbody: { type: graphql, query: '{ a(x: \"1\") }', variables: '{\"n\":1}' }",
+            "{\"query\":\"{ a(x: \\\"1\\\") }\",\"variables\":{\"n\":1}}",
+        ),
+        (
             "method: POST\nurl: BASE/file\nbody:\n  type: file\n  data:\n    - { filePath: 'a;\"b.txt', contentType: text/csv, selected: true }",
             "file text",
         ),

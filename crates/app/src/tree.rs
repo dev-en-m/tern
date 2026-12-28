@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use collection::{Item, ItemKind};
+use collection::{Item, ItemKind, RequestFile};
 use eframe::egui;
 
 use crate::search::contains;
@@ -20,17 +20,21 @@ pub enum Action {
     MoveTo(PathBuf, PathBuf),
 }
 
+fn method(file: &RequestFile) -> &str {
+    if file.is_graphql() {
+        return "GQL";
+    }
+    let http = file.http.as_ref();
+    http.and_then(|h| h.method.as_deref()).unwrap_or_default()
+}
+
 pub fn matches(item: &Item, filter: &str) -> bool {
     contains(&item.name, filter)
         || match &item.kind {
             ItemKind::Folder(children, _) => children.iter().any(|item| matches(item, filter)),
-            ItemKind::Request(file) => file.http.iter().any(|http| {
-                let texts = [&http.method, &http.url];
-                texts
-                    .into_iter()
-                    .flatten()
-                    .any(|text| contains(text, filter))
-            }),
+            ItemKind::Request(file) => [method(file), &file.request().url.unwrap_or_default()]
+                .into_iter()
+                .any(|text| contains(text, filter)),
         }
 }
 
@@ -99,9 +103,8 @@ pub fn show(
                     .header_response
             }
             ItemKind::Request(file) => {
-                let method = file.http.as_ref().and_then(|h| h.method.as_deref());
                 ui.horizontal(|ui| {
-                    ui.weak(method.unwrap_or_default());
+                    ui.weak(method(file));
                     let is_selected = selected == Some(item.path.as_path());
                     let response = ui.selectable_label(is_selected, &item.name);
                     if response.clicked() {

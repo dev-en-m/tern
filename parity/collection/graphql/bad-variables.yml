@@ -1,0 +1,11 @@
+info:
+  name: bad-variables
+  type: graphql
+  seq: 5
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql/bad-variables"
+  body:
+    query: "{ a }"
+    variables: "{ x"

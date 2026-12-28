@@ -9,6 +9,7 @@ use serde_json::Value;
 pub type Other = BTreeMap<String, Value>;
 
 mod curl;
+mod graphql;
 
 pub use curl::from_curl;
 
@@ -18,12 +19,41 @@ pub struct RequestFile {
     pub info: Option<RequestInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "graphql")]
+    pub graphql: Option<HttpDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
     #[serde(flatten)]
     pub other: Other,
+}
+
+impl RequestFile {
+    pub fn is_graphql(&self) -> bool {
+        let kind = self.info.as_ref().and_then(|info| info.other.get("type"));
+        kind.is_some_and(|kind| kind == "graphql")
+    }
+
+    pub fn request(&self) -> HttpDetails {
+        if !self.is_graphql() {
+            return self.http.clone().unwrap_or_default();
+        }
+        let mut request = self.graphql.clone().unwrap_or_default();
+        request.method.get_or_insert_with(|| "POST".into());
+        request
+            .body
+            .get_or_insert_with(|| BodyField::Known(Body::Graphql(GraphqlBody::default())));
+        request
+    }
+
+    pub fn set_request(&mut self, request: HttpDetails) {
+        if self.is_graphql() {
+            self.graphql = Some(request);
+        } else {
+            self.http = Some(request);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -590,6 +620,7 @@ pub enum Body {
     Sparql {
         data: String,
     },
+    Graphql(GraphqlBody),
     FormUrlencoded {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         data: Vec<KeyValue>,
@@ -602,6 +633,16 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         data: Vec<FileEntry>,
     },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GraphqlBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variables: Option<String>,
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1524,6 +1565,19 @@ pub fn create_request_with(
         &serde_json::json!({
             "info": { "name": name, "type": "http", "seq": seq },
             "http": http
+        }),
+    )?;
+    Ok(path)
+}
+
+pub fn create_graphql_request(folder: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let seq = next_seq(folder);
+    let path = free_path(folder, &slug(name), ".yml");
+    write_new(
+        &path,
+        &serde_json::json!({
+            "info": { "name": name, "type": "graphql", "seq": seq },
+            "graphql": { "method": "POST", "url": "" }
         }),
     )?;
     Ok(path)

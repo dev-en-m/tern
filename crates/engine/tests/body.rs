@@ -318,3 +318,58 @@ fn missing_body_file_is_an_error() {
     .unwrap_err();
     assert_eq!(error.to_string(), "The file was not found: ./missing.bin");
 }
+
+#[test]
+fn graphql_body() {
+    let own = "headers:\n  - {name: Content-Type, value: application/graphql+json}\n";
+    for (headers, body, content_type, sent) in [
+        (
+            "",
+            "query: \"{ a(x: \\\"1\\\") }\", variables: '{\"n\": 1.0} // c'",
+            "application/json",
+            r#"{"query":"{ a(x: \"1\") }","variables":{"n": 1.0} }"#,
+        ),
+        (
+            own,
+            "query: a",
+            "application/graphql+json",
+            r#"{"query":"a","variables":{}}"#,
+        ),
+        (
+            "",
+            "variables: ' '",
+            "application/json",
+            r#"{"query":"","variables":{}}"#,
+        ),
+    ] {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header("content-type", content_type).body(sent);
+            then.status(200);
+        });
+        let body = format!("  {{type: graphql, {body}}}\n");
+        send_with_headers(here(), &server, headers, &body).unwrap();
+        mock.assert();
+    }
+    let server = MockServer::start();
+    let error = send_in(here(), &server, "  {type: graphql, variables: '{ x'}\n").unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.starts_with("The GraphQL variables are not valid JSON:"),
+        "{text}"
+    );
+}
+
+#[test]
+fn graphql_text_gets_the_variables() {
+    let body = "{type: graphql, query: '{ a(id: {{id}}) }', variables: '{\"t\": \"{{$randomLoremParagraphs}}\"}'}";
+    let http: HttpDetails = serde_saphyr::from_str(&format!("body: {body}")).unwrap();
+    let variables = [("id".to_string(), "7".to_string())].into();
+    let value = serde_json::to_value(engine::interpolate(&http, &variables).body).unwrap();
+    assert_eq!(value["query"], "{ a(id: 7) }");
+    let text = value["variables"].as_str().unwrap();
+    assert!(
+        serde_json::from_str::<serde_json::Value>(text).is_ok(),
+        "{text}"
+    );
+}

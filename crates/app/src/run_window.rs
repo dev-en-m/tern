@@ -193,7 +193,7 @@ mod tests {
         .unwrap();
         fs::write(
             root.join("c.yml"),
-            "info:\n  name: C\n  seq: 3\n  type: graphql\n",
+            "info:\n  name: C\n  seq: 3\n  type: grpc\n",
         )
         .unwrap();
         let collection = load_collection(root).unwrap();
@@ -233,7 +233,7 @@ mod tests {
         assert!(runner.rows[1].status.starts_with("Could not connect"));
         assert_eq!(
             runner.rows[2].status,
-            "Skipped: GraphQL requests are not supported."
+            "Skipped: gRPC requests are not supported."
         );
         assert_eq!(runner.progress(), "Done: 3 of 3 requests");
     }
