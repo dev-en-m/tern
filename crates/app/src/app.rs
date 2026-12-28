@@ -1070,11 +1070,10 @@ impl App {
                 });
             }
             ui.separator();
-            let mut settings = tab.edit.settings.clone();
             let token_config = (tab.editor_tab == editor::Tab::Auth)
                 .then(|| engine::interpolate(&sent, &variables).auth)
                 .flatten();
-            let inherited_settings = collection.settings(&tab.path, settings.as_ref());
+            let inherited_settings = collection.settings(&tab.path, tab.edit.settings.as_ref());
             let tls = self.preferences.tls();
             let prepare = |file: &RequestFile| {
                 runner::prepare(
@@ -1098,7 +1097,7 @@ impl App {
                 editor::show(
                     ui,
                     &mut http,
-                    &mut settings,
+                    &mut tab.edit,
                     &mut tab.editor_tab,
                     &inherited,
                     &inherited_settings,
@@ -1111,9 +1110,6 @@ impl App {
                     token_row(ui, config, &collection.root, options, &mut tab.token);
                 }
             });
-            if settings != tab.edit.settings {
-                tab.edit.settings = settings;
-            }
             let send_now = send_clicked || (send_key && !busy);
             if send_now || copy_clicked {
                 let mut file = tab.edit.clone();
@@ -1732,6 +1728,41 @@ mod tests {
         assert!(!harness.state().0.dirty(0));
         harness.get_by_label("Tab: ping");
         assert_eq!(file_url(&ping).as_deref(), Some("http://ping/v2"));
+    }
+
+    #[test]
+    fn a_look_at_each_tab_changes_nothing() {
+        let files = [
+            "info:\n  name: r\nhttp:\n  url: x\n",
+            "info: {name: r, tags: [a, 5]}\nhttp: {url: x}\nruntime:\n  variables: [{name: a}, {name: b, value: {type: number, data: 5}}]\n  scripts: [{type: tests}, {type: other, code: x}]\n  assertions: [{expression: res.status}]\n  actions: [{type: other}, {type: set-variable, phase: after-response}]\ndocs: {type: text/markdown}\n",
+        ];
+        for content in files {
+            let (_dir, app) = with_file(content);
+            let mut harness = harness(app);
+            for (tab, _) in editor::TABS {
+                harness.state_mut().0.tabs[0].editor_tab = tab;
+                harness.run();
+                assert!(!harness.state().0.dirty(0), "{tab:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn edits_in_the_new_tabs_are_saved() {
+        let (dir, app) = with_file("info:\n  name: r\nhttp:\n  url: x\n");
+        let mut harness = harness(app);
+        harness.state_mut().0.tabs[0].editor_tab = editor::Tab::Docs;
+        harness.run();
+        harness.get_by_label("Docs text").focus();
+        harness.run();
+        harness.get_by_label("Docs text").type_text("About r");
+        harness.run();
+        assert!(harness.state().0.dirty(0));
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert!(!harness.state().0.dirty(0));
+        let saved = collection::load_request(&dir.path().join("r.yml")).unwrap();
+        assert_eq!(saved.other["docs"], "About r");
     }
 
     #[test]
@@ -3087,7 +3118,9 @@ mod tests {
         let mut harness = harness(app);
         harness.get_by_label("Send").click();
         wait_for_response(&mut harness);
-        harness.get_by_label("Tests").click();
+        let tabs = harness.get_all_by_label("Tests");
+        let below = tabs.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        below.unwrap().click();
         harness.run();
         harness.get_by_label("1 passed, 1 failed");
         harness.get_by_label("Actual: 7");

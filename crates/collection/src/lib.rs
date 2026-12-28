@@ -12,7 +12,7 @@ mod curl;
 
 pub use curl::from_curl;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<RequestInfo>,
@@ -198,9 +198,30 @@ fn value_text(value: &Value) -> Option<String> {
     }
 }
 
+fn set_value_text(value: &mut Value, text: String) {
+    let inner = match value {
+        Value::Array(variants) => {
+            let selected = variants.iter().position(|v| v["selected"] == true);
+            variants
+                .get_mut(selected.unwrap_or(0))
+                .and_then(|v| v.get_mut("value"))
+        }
+        Value::Object(typed) => typed.get_mut("data"),
+        _ => None,
+    };
+    match inner {
+        Some(inner) => set_value_text(inner, text),
+        None => *value = text.into(),
+    }
+}
+
 impl Variable {
     pub fn text(&self) -> Option<String> {
         self.value.as_ref().and_then(value_text)
+    }
+
+    pub fn set_text(&mut self, text: String) {
+        set_value_text(self.value.get_or_insert_default(), text);
     }
 }
 

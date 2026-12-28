@@ -64,7 +64,7 @@ fn row(ui: &mut Ui, variable: &mut Variable, shown: &mut bool) -> bool {
         .accessible_name("Variable value")
         .changed()
     {
-        variable.value = Some(Value::String(value));
+        variable.set_text(value);
     }
     if secret {
         if ui.button(if *shown { "Hide" } else { "Show" }).clicked() {
@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_values_are_kept_until_edited() {
+    fn typed_values_keep_their_type() {
         let mut harness = harness(
             "name: e\nvariables:\n  - name: n\n    value:\n      type: number\n      data: \"5\"\n",
         );
@@ -256,7 +256,10 @@ mod tests {
             Some(json!({"type": "number", "data": "5"}))
         );
         type_into(&mut harness, "Variable value", 0, "0");
-        assert_eq!(variables(&harness)[0].value, Some(json!("50")));
+        assert_eq!(
+            variables(&harness)[0].value,
+            Some(json!({"type": "number", "data": "50"}))
+        );
     }
 
     #[test]
