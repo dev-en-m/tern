@@ -1405,6 +1405,22 @@ Design of target 2, cookies:
 | `disable_cookies` | The option of `tern run`. |
 | `cookies_window` | Send, list, delete one, delete all, and the preference. |
 
+Design of target 3, actions:
+
+- `collection`: `Collection::actions(path, request)` gives the enabled `set-variable` actions with the phase `after-response` as pairs of a variable name and an expression. The order is collection, folders, request. The nearest level replaces an action for the same variable.
+- `runner`: after a response, each action evaluates its expression and writes a runtime variable. The after-response scripts run next. An error in one action does not stop the others. The response shows the error.
+- Bruno ignores the `scope` of the variable and always writes a runtime variable. Tern does the same.
+- Tern shows the warning for an action with another type or phase, because Bruno does not run it either.
+- An expression can use `res`, `req` and `bru`. The query `res('path')` comes in version 1.8 and shows an error until then.
+- When an action fails, Bruno writes the error into the variable. Tern shows the error and does not change the variable.
+- An editor for actions comes in version 1.6.
+
+| Test | What it checks |
+|---|---|
+| `actions_merge_by_name` | Collection, folder, request, a disabled action, another phase. |
+| `actions_set_runtime_variables` | The value in the next request, the order with scripts, an error in one action. |
+| `unused_parts_are_named` | No warning for a supported action. |
+
 ### 15.6 Definition of done for each version
 
 - [ ] The comparison test shows no difference that this plan does not record.

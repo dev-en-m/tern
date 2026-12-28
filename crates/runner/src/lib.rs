@@ -5,7 +5,7 @@ use std::path::Path;
 
 use collection::{
     Assertion, Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, Item,
-    ItemKind, RequestFile, ScriptPlan,
+    ItemKind, RequestFile, ScriptPlan, is_supported_action,
 };
 use engine::{Cookies, Options, Tls, Variables};
 
@@ -18,6 +18,7 @@ pub struct Prepared {
     pub options: Options,
     pub assertions: Vec<Assertion>,
     pub scripts: ScriptPlan,
+    pub actions: Vec<(String, String)>,
     pub environment: Option<Variables>,
     pub process_env: Variables,
     pub runtime: Variables,
@@ -88,15 +89,10 @@ pub fn unused_parts(
                 .any(|item| item.get("disabled") != Some(&Value::Bool(true)))
         })
     };
-    let folders = collection.folders(path);
     let actions = collection
-        .root_file
-        .request
-        .iter()
-        .chain(folders.iter().map(|(_, defaults)| *defaults))
-        .map(|defaults| &defaults.other)
-        .chain(file.runtime.iter().map(|runtime| &runtime.other))
-        .any(|other| has_items(other.get("actions")));
+        .enabled_actions(path, file)
+        .into_iter()
+        .any(|action| !is_supported_action(action));
     let prompts = serde_json::to_string(http).is_ok_and(|text| text.contains("{{?"));
     let of_environment = |key: &str| environment.and_then(|e| e.other.get(key));
     [
@@ -175,6 +171,7 @@ pub fn prepare(
             )
         },
         scripts: collection.scripts(path, file),
+        actions: collection.actions(path, file),
         environment: environment.map(|e| {
             e.variables
                 .iter()
@@ -296,12 +293,14 @@ mod tests {
     fn unused_parts_are_named() {
         let action = "actions:\n    - type: set-variable\n";
         let off = "actions:\n    - type: set-variable\n      disabled: true\n";
+        let supported = "actions:\n    - type: set-variable\n      phase: after-response\n";
         for (root, folder, request, environment, expected) in [
             ("", "", "", "", vec![]),
             (off, off, off, "", vec![]),
             (action, "", "", "", vec!["actions"]),
             ("", action, "", "", vec!["actions"]),
             ("", "", action, "", vec!["actions"]),
+            (supported, supported, supported, "", vec![]),
             (
                 "headers:\n    - name: a\n      value: \"{{?Ask me}}\"\n",
                 "",

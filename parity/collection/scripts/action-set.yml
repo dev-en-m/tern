@@ -16,3 +16,44 @@ runtime:
       variable:
         name: fromAction
         scope: runtime
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: "res.body.path + res.status"
+        method: jsonq
+      variable:
+        name: fromAction2
+        scope: request
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body
+        method: jsonq
+      variable:
+        name: actionObject
+        scope: request
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body.a.b
+        method: jsonq
+      variable:
+        name: actionBroken
+        scope: request
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: "'request'"
+        method: jsonq
+      variable:
+        name: actionLevel
+        scope: request
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body
+        method: jsonq
+      variable:
+        name: actionOff
+        scope: request
+      disabled: true
