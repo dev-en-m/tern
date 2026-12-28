@@ -26,7 +26,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Secret variables: Tern keeps their values in the macOS keychain, not in the `.yml` file.
 - `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: runtime, request, folder, environment, collection. A warning names the variables that have no value.
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
-- Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomUUID}}`.
+- Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomFirstName}}`. All variables of Bruno have a value. The word lists come from [Faker](https://fakerjs.dev/) (MIT license).
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
 - Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
 - Request settings in a Settings tab: timeout, follow redirects, maximum number of redirects, and "Encode URL". A request without a value uses the value of the nearest folder, then of the collection. The tab shows the source of each inherited value.
@@ -58,7 +58,6 @@ Tern opens files with these items without an error and keeps them when it saves.
 - An editor for the proxy and the client certificates. Change them in Bruno or in `opencollection.yml`.
 - PKCS 12 certificates and encrypted private keys. The error message shows the `openssl` command that converts the file.
 - Global environments and external secret providers. A control to select the parent of an environment: change `extends` in the file.
-- Dynamic variables that need faker data sets, for example `{{$randomFirstName}}`.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - The OAuth 2 implicit flow.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.

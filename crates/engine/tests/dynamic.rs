@@ -104,16 +104,16 @@ fn each_use_gives_a_new_value() {
 
 #[test]
 fn unsupported_dynamic_variable_is_missing() {
-    let http = url("{{$randomFirstName}} {{$guid}}");
+    let http = url("{{$randomNothing}} {{$guid}}");
     assert!(
         interpolate(&http, &Variables::new())
             .url
             .unwrap()
-            .starts_with("{{$randomFirstName}} ")
+            .starts_with("{{$randomNothing}} ")
     );
     assert_eq!(
         missing_variables(&http, &Variables::new()),
-        ["$randomFirstName"]
+        ["$randomNothing"]
     );
 }
 
@@ -141,4 +141,77 @@ fn iso_dates_are_correct() {
         engine::iso_timestamp(1_798_675_200_000),
         "2026-12-31T00:00:00.000Z"
     );
+}
+
+const BRUNO: &str = "guid timestamp isoTimestamp randomUUID randomNanoId randomAlphaNumeric randomBoolean randomInt randomColor randomHexColor randomAbbreviation randomIP randomIPV4 randomIPV6 randomMACAddress randomPassword randomLocale randomUserAgent randomProtocol randomSemver randomFirstName randomLastName randomFullName randomNamePrefix randomNameSuffix randomJobArea randomJobDescriptor randomJobTitle randomJobType randomPhoneNumber randomPhoneNumberExt randomCity randomStreetName randomStreetAddress randomCountry randomCountryCode randomLatitude randomLongitude randomAvatarImage randomImageUrl randomAbstractImage randomAnimalsImage randomBusinessImage randomCatsImage randomCityImage randomFoodImage randomNightlifeImage randomFashionImage randomPeopleImage randomNatureImage randomSportsImage randomTransportImage randomImageDataUri randomBankAccount randomBankAccountName randomCreditCardMask randomBankAccountBic randomBankAccountIban randomTransactionType randomCurrencyCode randomCurrencyName randomCurrencySymbol randomBitcoin randomCompanyName randomCompanySuffix randomBs randomBsAdjective randomBsBuzz randomBsNoun randomCatchPhrase randomCatchPhraseAdjective randomCatchPhraseDescriptor randomCatchPhraseNoun randomDatabaseColumn randomDatabaseType randomDatabaseCollation randomDatabaseEngine randomDateFuture randomDatePast randomDateRecent randomWeekday randomMonth randomDomainName randomDomainSuffix randomDomainWord randomEmail randomExampleEmail randomUserName randomUrl randomFileName randomFileType randomFileExt randomCommonFileName randomCommonFileType randomCommonFileExt randomFilePath randomDirectoryPath randomMimeType randomPrice randomProduct randomProductAdjective randomProductMaterial randomProductName randomDepartment randomNoun randomVerb randomIngverb randomAdjective randomWord randomWords randomPhrase randomLoremWord randomLoremWords randomLoremSentence randomLoremSentences randomLoremParagraph randomLoremParagraphs randomLoremText randomLoremSlug randomLoremLines";
+
+#[test]
+fn all_dynamic_variables_of_bruno_have_a_value() {
+    for name in BRUNO.split(' ') {
+        for _ in 0..50 {
+            let text = value(&format!("${name}"));
+            assert!(
+                !text.is_empty() && !text.contains(['{', '}']),
+                "{name}: {text}"
+            );
+        }
+    }
+    let http = url("{{$randomNothing}}");
+    assert_eq!(
+        missing_variables(&http, &Variables::new()),
+        ["$randomNothing"]
+    );
+}
+
+#[test]
+fn data_set_variables_have_the_right_format() {
+    for _ in 0..200 {
+        let email = value("$randomExampleEmail");
+        let (user, host) = email.split_once('@').unwrap();
+        assert!(!user.is_empty() && host.starts_with("example."), "{email}");
+        let iban = value("$randomBankAccountIban");
+        let digits: u128 = format!("{}1314{}", &iban[4..], &iban[2..4])
+            .parse()
+            .unwrap();
+        assert!(
+            iban.starts_with("DE") && iban.len() == 22 && digits % 97 == 1,
+            "{iban}"
+        );
+        let mask = value("$randomCreditCardMask");
+        assert!(
+            mask.len() == 22 && mask[4..20].chars().all(|c| c == '*'),
+            "{mask}"
+        );
+        let phone = value("$randomPhoneNumberExt");
+        assert!(
+            phone.len() == 19 && phone[14..].starts_with(" x"),
+            "{phone}"
+        );
+        let sentence = value("$randomLoremSentence");
+        assert!(
+            sentence.starts_with(|c: char| c.is_ascii_uppercase()),
+            "{sentence}"
+        );
+        let now = value("$isoTimestamp");
+        assert!(value("$randomDatePast") <= now);
+        assert!(value("$randomDateRecent") <= now);
+        assert!(value("$randomDateFuture") >= now);
+    }
+}
+
+#[test]
+fn generated_text_is_escaped_in_a_json_body() {
+    let http: HttpDetails = serde_saphyr::from_str(
+        "body: {type: json, data: '{\"a\": \"{{$randomLoremParagraphs}}\", \"b\": {{raw}}}'}\n",
+    )
+    .unwrap();
+    let variables = Variables::from([("raw".to_string(), "[\"x\"]".to_string())]);
+    let Some(collection::BodyField::Known(collection::Body::Json { data })) =
+        interpolate(&http, &variables).body
+    else {
+        panic!("not a JSON body");
+    };
+    let json: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(json["a"].as_str().unwrap().lines().count(), 3);
+    assert_eq!(json["b"][0], "x");
 }

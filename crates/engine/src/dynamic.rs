@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const ALPHANUMERIC: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -75,6 +77,53 @@ pub fn iso_timestamp(ms: u64) -> String {
     )
 }
 
+static FAKER: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../vendor/faker.json")).expect("the word lists are valid")
+});
+
+fn part(key: &str) -> Option<String> {
+    if let Some(patterns) = FAKER.get(key) {
+        return Some(expand(&patterns[fastrand::usize(..patterns.len())]));
+    }
+    if let Some((low, high)) = key.split_once('-') {
+        let (low, high): (u32, u32) = (low.parse().ok()?, high.parse().ok()?);
+        return Some(fastrand::u32(low..=high).to_string());
+    }
+    if let Some(word) = FAKER.get(&key.to_lowercase()) {
+        let word = &word[fastrand::usize(..word.len())];
+        return Some(word[..1].to_uppercase() + &word[1..]);
+    }
+    let alphabet: &[u8] = match key.get(..1)? {
+        "#" => b"0123456789",
+        "A" => b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "b" => b"023456789acdefghjklmnpqrstuvwxyz",
+        _ => return None,
+    };
+    Some(pick(alphabet, key[1..].parse().ok()?))
+}
+
+fn expand(pattern: &str) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some((before, (key, after))) = rest
+        .split_once('{')
+        .and_then(|(before, rest)| Some((before, rest.split_once('}')?)))
+    {
+        out.push_str(before);
+        out.push_str(&part(key).unwrap_or_default());
+        rest = after;
+    }
+    out + rest
+}
+
+fn iban() -> String {
+    let account = pick(b"0123456789", 18);
+    let number: u128 = format!("{account}131400").parse().unwrap_or_default();
+    format!("DE{:02}{account}", 98 - number % 97)
+}
+
+const DAY: u64 = 86_400_000;
+
 pub fn value(name: &str) -> Option<String> {
     Some(match name {
         "$guid" | "$randomUUID" => uuid(),
@@ -94,6 +143,14 @@ pub fn value(name: &str) -> Option<String> {
         "$randomPassword" => pick(MIXED, 15),
         "$randomBankAccount" => pick(b"0123456789", 8),
         "$randomPrice" => format!("{}.{:02}", fastrand::u32(0..1000), fastrand::u8(0..100)),
-        _ => return None,
+        "$randomBankAccountIban" => iban(),
+        "$randomCreditCardMask" => {
+            let iban = iban();
+            format!("{}{}{}", &iban[..4], "*".repeat(16), &iban[20..])
+        }
+        "$randomDateFuture" => iso_timestamp(now_ms() + fastrand::u64(DAY..365 * DAY)),
+        "$randomDatePast" => iso_timestamp(now_ms() - fastrand::u64(DAY..365 * DAY)),
+        "$randomDateRecent" => iso_timestamp(now_ms() - fastrand::u64(1..DAY)),
+        _ => return part(name.strip_prefix('$').filter(|n| n.starts_with("random"))?),
     })
 }
