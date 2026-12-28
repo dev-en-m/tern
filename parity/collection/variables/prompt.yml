@@ -1,0 +1,11 @@
+info:
+  name: prompt
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{baseUrl}}/variables/prompt"
+  headers:
+    - name: X-Prompt
+      value: "{{?Your name}}"

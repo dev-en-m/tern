@@ -176,6 +176,13 @@ pub struct App {
     preferences_editor: Option<preferences::Editor>,
     cookies: Cookies,
     cookies_open: bool,
+    asking: Option<Asking>,
+}
+
+struct Asking {
+    tab: PathBuf,
+    prepared: Prepared,
+    answers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -523,6 +530,44 @@ impl App {
             kind => self.create(&kind, &name),
         }
         None
+    }
+
+    fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        let Some(asking) = &mut self.asking else {
+            return;
+        };
+        let (send, cancel) = egui::Modal::new(egui::Id::unique("prompts"))
+            .show(ctx, |ui| {
+                ui.heading("Values for this request");
+                for (name, value) in &mut asking.answers {
+                    ui.label(name.as_str());
+                    ui.text_edit_singleline(value)
+                        .accessible_name(name.as_str());
+                }
+                ui.horizontal(|ui| {
+                    let send = ui.button("Send request").clicked();
+                    (send, ui.button("Cancel").clicked())
+                })
+                .inner
+            })
+            .inner;
+        if !send && !cancel {
+            return;
+        }
+        let asked = self.asking.take().filter(|_| send);
+        if let (Some(mut asked), Some(collection)) = (asked, &self.collection)
+            && let Some(tab) = self.tabs.iter_mut().find(|t| t.path == asked.tab)
+        {
+            for (name, value) in asked.answers {
+                let variables = &mut asked.prepared.options.variables;
+                variables.insert(format!("?{name}"), value);
+            }
+            tab.in_flight = Some(spawn_send(
+                asked.prepared,
+                collection.root.clone(),
+                ctx.clone(),
+            ));
+        }
     }
 
     pub fn with_preferences(mut self, path: PathBuf) -> Self {
@@ -906,6 +951,7 @@ impl App {
             .zip(self.environment.as_deref())
             .and_then(|(c, name)| c.environment(name))
             .cloned();
+        let mut asking = None;
         let mut open_manager = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(error) = &self.error {
@@ -1069,7 +1115,24 @@ impl App {
                 }
                 if send_now {
                     tab.response = None;
-                    tab.in_flight = prepared.ok().map(|prepared| spawn_send(prepared, collection.root.clone(), ui.ctx().clone()));
+                    match prepared {
+                        Ok(prepared) if !prepared.prompts.is_empty() => {
+                            asking = Some(Asking {
+                                tab: tab.path.clone(),
+                                answers: prepared
+                                    .prompts
+                                    .iter()
+                                    .map(|name| (name.clone(), String::new()))
+                                    .collect(),
+                                prepared,
+                            });
+                        }
+                        prepared => {
+                            tab.in_flight = prepared.ok().map(|prepared| {
+                                spawn_send(prepared, collection.root.clone(), ui.ctx().clone())
+                            });
+                        }
+                    }
                 }
             }
             if http != original {
@@ -1082,6 +1145,10 @@ impl App {
         if open_manager.is_some() {
             self.env_manager = open_manager;
         }
+        if asking.is_some() {
+            self.asking = asking;
+        }
+        self.prompt_dialog(ui.ctx());
         self.runner_window(ui.ctx());
         self.env_manager_window(ui.ctx());
         self.preferences_window(ui.ctx());
@@ -1967,6 +2034,40 @@ mod tests {
         let app = App::default().with_preferences(path);
         assert!(app.preferences.verify);
         assert!(app.error.unwrap().starts_with("Could not read"));
+    }
+
+    #[test]
+    fn send_asks_for_prompt_variables() {
+        let server = httpmock::MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/ada/").header("x-user", "ada");
+            then.status(200);
+        });
+        let (_dir, app) = with_file(&format!(
+            "info:\n  name: r\nhttp:\n  url: \"{}/{{{{?User name}}}}/{{{{?Page}}}}\"\n  headers:\n    - {{name: x-user, value: \"{{{{?User name}}}}\"}}\n",
+            server.base_url()
+        ));
+        let mut harness = harness(app);
+        assert!(
+            harness
+                .query_by_label_contains("Missing variables")
+                .is_none()
+        );
+        harness.get_by_label("Send").click();
+        harness.run();
+        harness.get_by_label("Values for this request");
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.state().0.asking.is_none());
+        assert!(harness.state().0.tabs[0].in_flight.is_none());
+        harness.get_by_label("Send").click();
+        harness.run();
+        harness.state_mut().0.asking.as_mut().unwrap().answers[1].1 = "ada".into();
+        harness.run();
+        harness.get_by_label("Send request").click();
+        wait_for_response(&mut harness);
+        mock.assert();
+        assert!(harness.state().0.runtime.is_empty());
     }
 
     #[test]

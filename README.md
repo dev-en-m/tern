@@ -33,6 +33,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename or a delete.
+- Prompt variables: `{{?Name}}` asks for a value before each send. Tern does not keep the value. A run skips such a request.
 - Actions from Bruno ("Post response" variables): each `set-variable` action writes a runtime variable from an expression, for example `res.body.token`. An error in an action shows in the response.
 - Assertions from `runtime.assertions`, with all operators of Bruno. The left side is a JavaScript expression, for example `res.status`, `res.responseTime`, `res.body.items[0].id`, `res.body.items.length`, or `res.headers.content-type`.
 - Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
@@ -62,7 +63,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
 - `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
-- Prompt variables (`{{?Name}}`), the client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
+- The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
 - GraphQL, gRPC, and WebSocket requests.
 - Body variants (a list of bodies), and the `file` and `sparql` body types. The window and `tern run` show a warning, and Tern sends the request with no body.
 - `.bru` collections.

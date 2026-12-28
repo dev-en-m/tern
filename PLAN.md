@@ -1421,6 +1421,20 @@ Design of target 3, actions:
 | `actions_set_runtime_variables` | The value in the next request, the order with scripts, an error in one action. |
 | `unused_parts_are_named` | No warning for a supported action. |
 
+Design of target 4, prompt variables:
+
+- `engine`: `prompts(http, variables)` gives each name of `{{?Name}}` one time. It looks at the enabled parts of the request and at the variables that they use.
+- `app`: "Send" opens a dialog with one field for each name. An empty field sends an empty text. "Cancel" does not send. Tern does not keep the values, and scripts cannot read them.
+- `runner`: a run skips the request and shows the names. Bruno does the same. Bruno also skips a request when a variable that the request does not use has a prompt. Tern sends that request.
+- "Copy as cURL" keeps `{{?Name}}` and names it in the notice.
+- Not in this target: a prompt in the proxy or certificate settings.
+
+| Test | What it checks |
+|---|---|
+| `prompts_are_named_once` | Two uses, a nested variable, a disabled header, no "missing variable" message. |
+| `a_run_skips_a_request_with_a_prompt` | The skip and its reason. |
+| `send_asks_for_prompt_variables` | Fields, cancel, send, an empty value. |
+
 ### 15.6 Definition of done for each version
 
 - [ ] The comparison test shows no difference that this plan does not record.

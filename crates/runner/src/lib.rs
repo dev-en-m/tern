@@ -23,6 +23,7 @@ pub struct Prepared {
     pub process_env: Variables,
     pub runtime: Variables,
     pub unused: Vec<&'static str>,
+    pub prompts: Vec<String>,
 }
 
 pub struct Job {
@@ -93,7 +94,6 @@ pub fn unused_parts(
         .enabled_actions(path, file)
         .into_iter()
         .any(|action| !is_supported_action(action));
-    let prompts = serde_json::to_string(http).is_ok_and(|text| text.contains("{{?"));
     let of_environment = |key: &str| environment.and_then(|e| e.other.get(key));
     [
         (
@@ -105,7 +105,6 @@ pub fn unused_parts(
             "the auth",
         ),
         (actions, "actions"),
-        (prompts, "prompt variables"),
         (
             of_environment("extends").is_some(),
             "the parent environment",
@@ -156,7 +155,9 @@ pub fn prepare(
     let unused = unused_parts(collection, path, file, &http, environment);
     let mut variables = collection.variables(path, environment, file);
     variables.extend(runtime.clone());
+    let prompts = engine::prompts(&http, &variables);
     Ok(Prepared {
+        prompts,
         http,
         options: Options {
             config: collection
@@ -224,6 +225,12 @@ pub fn jobs(
 
 pub fn run_job(job: Job, base_dir: &Path, state: &mut RunState) -> Result<Outcome, String> {
     let mut prepared = job.prepared?;
+    if !prepared.prompts.is_empty() {
+        return Err(format!(
+            "A run cannot ask for the prompt variables {}.",
+            prepared.prompts.join(", ")
+        ));
+    }
     for (name, value) in &state.env_changes {
         let original = prepared.environment.as_ref().and_then(|e| e.get(name));
         if prepared.options.variables.get(name) == original {
@@ -307,7 +314,6 @@ mod tests {
                 "",
                 "extends: base\nclientCertificates:\n  - domain: a\n",
                 vec![
-                    "prompt variables",
                     "the parent environment",
                     "the client certificates of the environment",
                 ],
@@ -357,6 +363,23 @@ mod tests {
             prepared: Err("x".into()),
         };
         assert!(skipped.unused().is_empty());
+    }
+
+    #[test]
+    fn a_run_skips_a_request_with_a_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        let text = "info:\n  name: r\nhttp:\n  url: http://127.0.0.1:1/{{?User}}/{{?Id}}\n";
+        std::fs::write(dir.path().join("r.yml"), text).unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        assert!(job.unused().is_empty());
+        assert_eq!(
+            run_job(job, dir.path(), &mut RunState::default())
+                .err()
+                .unwrap(),
+            "A run cannot ask for the prompt variables Id, User."
+        );
     }
 
     #[test]

@@ -29,6 +29,7 @@ KNOWN = {
     "/body/json-empty": "Bruno sends a form content type with an empty JSON body.",
     "/auth/key-query": "The Bruno CLI drops an API key in the query when the URL has a variable.",
     "/scripts/action-broken": "Bruno writes the error of an action into the variable. Tern shows the error only.",
+    "/variables/prompt-off": "Bruno skips a request when a disabled header has a prompt variable. Tern sends it.",
     "/cookies/merge": "Tern keeps the cookies of the Cookie header. The Bruno CLI merges them, and then replaces them.",
 }
 

@@ -139,20 +139,50 @@ pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
     serde_json::from_value(value).expect("interpolation keeps the shape")
 }
 
-pub fn missing_variables(http: &HttpDetails, variables: &Variables) -> Vec<String> {
-    let mut value =
-        serde_json::to_value(interpolate(http, variables)).expect("request is valid JSON");
-    let mut missing = BTreeSet::new();
+fn unresolved(mut value: serde_json::Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
     each_string(&mut value, &mut |text| {
         let mut rest = text.as_str();
         while let Some(start) = rest.find("{{")
             && let Some(length) = rest[start + 2..].find("}}")
         {
-            missing.insert(variable_name(&rest[start + 2..start + 2 + length]));
+            names.insert(variable_name(&rest[start + 2..start + 2 + length]));
             rest = &rest[start + length + 4..];
         }
     });
-    missing.into_iter().collect()
+    names
+}
+
+fn request_value(http: &HttpDetails, variables: &Variables) -> serde_json::Value {
+    serde_json::to_value(interpolate(http, variables)).expect("request is valid JSON")
+}
+
+pub fn missing_variables(http: &HttpDetails, variables: &Variables) -> Vec<String> {
+    unresolved(request_value(http, variables))
+        .into_iter()
+        .filter(|name| !name.starts_with('?'))
+        .collect()
+}
+
+fn drop_disabled(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(list) => {
+            list.retain(|item| item["disabled"] != true);
+            list.iter_mut().for_each(drop_disabled);
+        }
+        serde_json::Value::Object(map) => map.values_mut().for_each(drop_disabled),
+        _ => {}
+    }
+}
+
+pub fn prompts(http: &HttpDetails, variables: &Variables) -> Vec<String> {
+    let mut value = request_value(http, variables);
+    drop_disabled(&mut value);
+    unresolved(value)
+        .into_iter()
+        .filter_map(|name| name.strip_prefix('?').map(String::from))
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 #[derive(Debug, Clone)]
