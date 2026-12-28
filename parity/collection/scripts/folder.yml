@@ -2,3 +2,21 @@ info:
   name: scripts
   type: folder
   seq: 5
+request:
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: "'folder'"
+        method: jsonq
+      variable:
+        name: actionLevel
+        scope: request
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: req.getMethod()
+        method: jsonq
+      variable:
+        name: actionFolder
+        scope: request

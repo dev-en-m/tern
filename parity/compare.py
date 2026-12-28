@@ -28,8 +28,8 @@ KNOWN = {
     "/body/json-invalid": "Tern shows an error and does not send a JSON body that is not valid.",
     "/body/json-empty": "Bruno sends a form content type with an empty JSON body.",
     "/auth/key-query": "The Bruno CLI drops an API key in the query when the URL has a variable.",
+    "/scripts/action-broken": "Bruno writes the error of an action into the variable. Tern shows the error only.",
     "/cookies/merge": "Tern keeps the cookies of the Cookie header. The Bruno CLI merges them, and then replaces them.",
-    "/scripts/action-use": "PLAN.md 15.5, target 3: actions.",
 }
 
 

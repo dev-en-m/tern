@@ -8,4 +8,4 @@ http:
   url: "{{baseUrl}}/scripts/action-use"
   headers:
     - name: X-Action
-      value: "{{fromAction}}"
+      value: "{{fromAction}} {{fromAction2}} {{actionObject}} {{actionLevel}} {{actionOff}} {{actionFolder}}"

@@ -179,6 +179,10 @@ pub struct Variable {
     pub other: Other,
 }
 
+pub fn is_supported_action(action: &Value) -> bool {
+    action["type"] == "set-variable" && action["phase"] == "after-response"
+}
+
 fn value_text(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
@@ -734,6 +738,40 @@ impl Collection {
             process_env: self.process_env.clone(),
             errors: Vec::new(),
         }
+    }
+
+    pub fn enabled_actions<'a>(&'a self, path: &Path, request: &'a RequestFile) -> Vec<&'a Value> {
+        self.root_file
+            .request
+            .iter()
+            .chain(self.folders(path).into_iter().map(|(_, defaults)| defaults))
+            .map(|defaults| &defaults.other)
+            .chain(request.runtime.iter().map(|runtime| &runtime.other))
+            .filter_map(|other| other.get("actions")?.as_array())
+            .flatten()
+            .filter(|action| action["disabled"] != true)
+            .collect()
+    }
+
+    pub fn actions(&self, path: &Path, request: &RequestFile) -> Vec<(String, String)> {
+        let mut actions: Vec<(String, String)> = Vec::new();
+        for action in self.enabled_actions(path, request) {
+            let text = |pointer: &str| {
+                action
+                    .pointer(pointer)
+                    .and_then(value_text)
+                    .unwrap_or_default()
+            };
+            let (name, expression) = (text("/variable/name"), text("/selector/expression"));
+            if !is_supported_action(action) || name.is_empty() {
+                continue;
+            }
+            match actions.iter_mut().find(|(n, _)| *n == name) {
+                Some(entry) => entry.1 = expression,
+                None => actions.push((name, expression)),
+            }
+        }
+        actions
     }
 
     pub fn scripts(&self, path: &Path, request: &RequestFile) -> ScriptPlan {

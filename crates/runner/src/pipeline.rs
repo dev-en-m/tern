@@ -129,6 +129,21 @@ fn run_all(
     Ok(())
 }
 
+fn run_actions(actions: &[(String, String)], context: &mut Context) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|(name, expression)| {
+            let code = format!(
+                "bru.setVar({}, (0, eval)({}));",
+                Value::from(name.as_str()),
+                Value::from(format!("({expression})"))
+            );
+            let error = script::run(&code, context).err()?;
+            Some(format!("Action error (variable {name}): {}", error.message))
+        })
+        .collect()
+}
+
 fn merge_variables(variables: &mut Variables, prepared: &Prepared, context: &Context) {
     for (name, value) in &context.env_changes {
         let original = prepared.environment.as_ref().and_then(|e| e.get(name));
@@ -181,6 +196,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
     let mut errors = Vec::new();
     if let Ok(response) = &result {
         context.response = Some(to_response(response));
+        errors.extend(run_actions(&prepared.actions, &mut context));
         errors.extend(run_all(&prepared.scripts.after, "after-response", &mut context).err());
         merge_variables(&mut options.variables, prepared, &context);
         match script::check(&assertions(prepared, &options.variables), &context) {
@@ -250,6 +266,42 @@ mod tests {
         format!(
             "info:\n  name: r\nhttp:\n  method: POST\n  url: \"{url}\"\n  headers:\n    - name: X-Old\n      value: a\n  body:\n    type: text\n    data: hello\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n  scripts:\n{scripts}"
         )
+    }
+
+    #[test]
+    fn actions_set_runtime_variables() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200).body("{\"token\":\"t\\\"1\",\"id\":7}");
+        });
+        let action = |name: &str, expression: &str| {
+            format!(
+                "    - type: set-variable\n      phase: after-response\n      selector:\n        expression: '{expression}'\n      variable:\n        name: {name}\n"
+            )
+        };
+        let text = request(
+            &server.url("/"),
+            &[(
+                "after-response",
+                "bru.setVar('id', bru.getVar('id') + '!');",
+            )],
+        );
+        let text = format!(
+            "{text}  actions:\n{}{}{}{}",
+            action("token", "res.body.token"),
+            action("bad", "res.body.a.b"),
+            action("worse", "res.("),
+            action("id", "res.body.id")
+        );
+        let dir = collection(&text, "");
+        let outcome = run(&dir, &Variables::new());
+        assert_eq!(outcome.runtime["token"], "t\"1");
+        assert_eq!(outcome.runtime["id"], "7!");
+        assert!(!outcome.runtime.contains_key("bad"));
+        let error = outcome.script_error.unwrap();
+        assert!(error.contains("Action error (variable bad): "), "{error}");
+        assert!(error.contains("Action error (variable worse): "), "{error}");
     }
 
     #[test]
