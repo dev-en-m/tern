@@ -738,7 +738,7 @@ pub enum LoadError {
     BruCollection { path: PathBuf },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct InfoFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<RequestInfo>,
@@ -1093,6 +1093,27 @@ pub enum SaveError {
     Name(String),
 }
 
+pub fn load_info(path: &Path) -> Result<InfoFile, LoadError> {
+    if is_folder_file(path) && !path.exists() {
+        return Ok(InfoFile::default());
+    }
+    load_yaml(path)
+}
+
+pub fn save_info(path: &Path, file: &InfoFile) -> Result<(), SaveError> {
+    let mut file = file.clone();
+    let named = file.info.as_ref().is_some_and(|info| info.name.is_some());
+    if is_folder_file(path) && !named {
+        let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
+        named_info(&mut file.info, &folder.to_string_lossy(), "folder");
+    }
+    save_file(path, &file)
+}
+
+fn is_folder_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "folder.yml")
+}
+
 pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
     save_file(path, file)
 }
@@ -1389,17 +1410,9 @@ fn named_info(info: &mut Option<RequestInfo>, name: &str, kind: &str) {
 pub fn rename_item(path: &Path, name: &str) -> Result<PathBuf, SaveError> {
     let extension = if path.is_dir() {
         let file = path.join("folder.yml");
-        let mut folder = if file.exists() {
-            load_yaml(&file)?
-        } else {
-            InfoFile {
-                info: None,
-                request: None,
-                other: Other::new(),
-            }
-        };
+        let mut folder = load_info(&file)?;
         named_info(&mut folder.info, name, "folder");
-        save_file(&file, &folder)?;
+        save_info(&file, &folder)?;
         ""
     } else {
         let mut request = load_request(path)?;

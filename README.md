@@ -30,6 +30,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
 - Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
 - Editors for all parts of a request: variables, "after the response" variables, scripts, assertions, tests, docs (Markdown text), and tags.
+- Settings of a collection and of a folder: headers, auth, variables, scripts, tests, docs, and request settings. Use the **Settings** button next to the name of the collection, or **Settings** in the menu of a folder.
 - Request settings in a Settings tab: timeout, follow redirects, maximum number of redirects, and "Encode URL". A request without a value uses the value of the nearest folder, then of the collection. The tab shows the source of each inherited value.
 - Cookie store: Tern keeps the cookies of each response and sends them back. The "Cookies" button shows and deletes them.
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".

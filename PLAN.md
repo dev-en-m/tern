@@ -1494,7 +1494,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | No | Branch | Target | Status |
 |---|---|---|---|
 | 1 | `feature/request-tabs` | Request tabs for variables, scripts, assertions, tests and docs. Tags in the Settings tab. | Done |
-| 2 | `feature/item-settings` | A settings window for the collection and for a folder: headers, auth, variables, scripts, tests, docs, tags and request settings. | |
+| 2 | `feature/item-settings` | A settings window for the collection and for a folder: headers, auth, variables, scripts, tests, docs, tags and request settings. | Done |
 | 3 | `feature/network-settings` | The proxy and the client certificates of the collection. A control for the parent of an environment. | |
 | 4 | `feature/tree-edit` | Duplicate a request or a folder. Move it up, down, or into a different folder. | |
 | 5 | `feature/search` | A filter for the tree, and a search in the response body. | |
@@ -1526,3 +1526,19 @@ Design of target 1, request tabs:
 | `docs_can_be_edited`, `tags_can_be_edited` | A text, an object, an empty text, and a tag that is in the list already. |
 | `a_look_at_each_tab_changes_nothing` | No change in the request after a visit to each tab. |
 | `edits_in_the_new_tabs_are_saved` | The window saves the file, and the file loads again with the change. |
+
+Design of target 2, settings of a collection and a folder:
+
+- The button "Settings" next to the name of the collection, and "Settings" in the menu of a folder, open one window. Tabs: Headers, Auth, Variables, Scripts, Tests, Docs and Settings. The Settings tab has the request settings, and for a folder also the tags.
+- The window stops input to the rest of Tern, so a folder cannot be renamed or deleted during an edit. "Save settings" or Command+S writes the file and loads the collection again. "Discard changes" shows in place of "Close" when something changed.
+- `collection`: `load_info` and `save_info` read and write `folder.yml` and `opencollection.yml`. A folder with no `folder.yml` gets one at the first save, with the name of the folder.
+- "No auth" and "Inherit" have the same effect for a folder, as in Bruno: a request then uses the auth of the next level up. The collection has no "Inherit".
+- New docs are an object with `content` and `type: text/markdown`, as Bruno writes them.
+
+| Test | What it checks |
+|---|---|
+| `info_files_load_and_save` | A folder with and without `folder.yml`, the collection file, and fields that Tern does not know. |
+| `each_tab_edits_the_file` | One change in each tab, for a folder and for the collection. |
+| `a_look_at_each_settings_tab_changes_nothing` | The button "Close" stays after a visit to each tab. |
+| `folder_settings_apply_to_requests` | A header from the window shows as inherited header of a request. |
+| `command_s_saves_the_settings` | Command+S saves the window, not the request behind it. |

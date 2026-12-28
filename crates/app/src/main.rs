@@ -3,6 +3,7 @@ mod details;
 mod editor;
 mod env_editor;
 mod env_manager;
+mod item_settings;
 mod preferences;
 mod response;
 mod run_window;
