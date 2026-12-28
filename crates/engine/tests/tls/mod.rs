@@ -26,7 +26,7 @@ impl Server {
     }
 }
 
-fn openssl(dir: &Path, args: &str) {
+pub fn openssl(dir: &Path, args: &str) {
     let output = Command::new(OPENSSL)
         .current_dir(dir)
         .args(args.split(' '))

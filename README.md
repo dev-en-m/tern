@@ -45,7 +45,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Proxy: from `config.proxy` in `opencollection.yml` (HTTP, HTTPS, and SOCKS, with a password and `bypassProxy`), or the system proxy. OAuth 2 token requests use it also.
-- Client certificates: from `config.clientCertificates`, as PEM files with a key that is not encrypted. Paths start at the collection folder.
+- Client certificates: from `config.clientCertificates`, as PEM files or a PKCS 12 file (`.p12`, `.pfx`). `passphrase` opens an encrypted key or a PKCS 12 file. Paths start at the collection folder.
 - Preferences (<kbd>⌘</kbd> <kbd>,</kbd>): a custom CA certificate, and a switch for the TLS certificate checks. Another switch turns the cookie store off. Tern keeps the preferences in `~/Library/Application Support/Tern`, not in the collection. The window shows a warning while the checks are off.
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
@@ -56,7 +56,6 @@ Tern opens files with these items without an error and keeps them when it saves.
 
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
 - An editor for the proxy and the client certificates. Change them in Bruno or in `opencollection.yml`.
-- PKCS 12 certificates and encrypted private keys. The error message shows the `openssl` command that converts the file.
 - Global environments and external secret providers. A control to select the parent of an environment: change `extends` in the file.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - The OAuth 2 implicit flow.

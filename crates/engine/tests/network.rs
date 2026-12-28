@@ -283,18 +283,107 @@ fn client_certificate() {
         entry[key] = json!(value);
         with(json!([entry])).unwrap_err().to_string()
     };
-    assert!(changed("type", "pkcs12").contains("openssl pkcs12"));
     assert!(changed("privateKeyFilePath", "none").starts_with("The file was not found: "));
     assert_eq!(
         changed("privateKeyFilePath", "certs/c.cnf"),
         "The client certificate for localhost is not valid. Tern needs a PEM certificate and a PEM key."
     );
-    fs::write(
-        certs.join("locked.key"),
-        "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAA==\n-----END ENCRYPTED PRIVATE KEY-----\n",
-    )
-    .unwrap();
-    assert!(changed("privateKeyFilePath", "certs/locked.key").contains("openssl pkey"));
+}
+
+#[test]
+fn pkcs12_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = tls::certificates(dir.path());
+    let export = "pkcs12 -export -inkey client.key -in client.pem -certfile ca.pem";
+    tls::openssl(
+        dir.path(),
+        &format!("{export} -passout pass:secret -out old.p12"),
+    );
+    tls::openssl(
+        dir.path(),
+        &format!(
+            "{export} -passout pass:secret -keypbe AES-256-CBC -certpbe AES-256-CBC -out new.p12"
+        ),
+    );
+    tls::openssl(
+        dir.path(),
+        &format!("{export} -passout pass: -out open.p12"),
+    );
+    tls::openssl(
+        dir.path(),
+        "pkcs12 -export -nokeys -in client.pem -passout pass:secret -out nokey.p12",
+    );
+    let server = tls::serve(dir.path(), true);
+    let request = http(&server.url());
+    let with = |file: &str, passphrase: Value| {
+        let entry = json!({
+            "domain": "localhost",
+            "type": "pkcs12",
+            "pkcs12FilePath": file,
+            "passphrase": passphrase,
+        });
+        let config = json!({ "clientCertificates": [entry] });
+        send(&request, dir.path(), &tls_options(Some(&ca), config))
+    };
+    for (file, passphrase) in [
+        ("old.p12", json!("secret")),
+        ("new.p12", json!("secret")),
+        ("open.p12", json!("")),
+        ("open.p12", Value::Null),
+    ] {
+        assert_eq!(with(file, passphrase).unwrap().status, 200, "{file}");
+    }
+    for (file, passphrase) in [
+        ("old.p12", "wrong"),
+        ("old.p12", "a\0b"),
+        ("client.pem", "secret"),
+        ("nokey.p12", "secret"),
+    ] {
+        let message = with(file, json!(passphrase)).unwrap_err().to_string();
+        assert_eq!(
+            message,
+            format!(
+                "Tern cannot read {}. Check the file and the passphrase.",
+                dir.path().join(file).display()
+            )
+        );
+    }
+}
+
+#[test]
+fn encrypted_private_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = tls::certificates(dir.path());
+    tls::openssl(
+        dir.path(),
+        "pkcs8 -topk8 -v2 aes-256-cbc -in client.key -passout pass:secret -out pkcs8.key",
+    );
+    tls::openssl(
+        dir.path(),
+        "rsa -aes256 -in client.key -passout pass:secret -out rsa.key",
+    );
+    let server = tls::serve(dir.path(), true);
+    let request = http(&server.url());
+    let with = |file: &str, passphrase: Value| {
+        let entry = json!({
+            "domain": "localhost",
+            "type": "pem",
+            "certificateFilePath": "client.pem",
+            "privateKeyFilePath": file,
+            "passphrase": passphrase,
+        });
+        let config = json!({ "clientCertificates": [entry] });
+        send(&request, dir.path(), &tls_options(Some(&ca), config))
+    };
+    for file in ["pkcs8.key", "rsa.key"] {
+        let key = fs::read_to_string(dir.path().join(file)).unwrap();
+        assert!(key.contains("ENCRYPTED"), "{key}");
+        assert_eq!(with(file, json!("secret")).unwrap().status, 200, "{file}");
+        for passphrase in [json!("wrong"), Value::Null] {
+            let message = with(file, passphrase).unwrap_err().to_string();
+            assert!(message.starts_with("Tern cannot read "), "{message}");
+        }
+    }
 }
 
 #[test]

@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: planned. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: the code of 1.4.1 and 1.5 is complete, 1.6 to 2.0 are planned. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1375,15 +1375,15 @@ The comparison test of version 1.5 found more wrong requests. Version 1.4.1 fixe
 
 ### 15.5 Version 1.5: the same request as Bruno
 
-| No | Branch | Target |
-|---|---|---|
-| 1 | `feature/parity-test` | A collection with one request for each supported feature. A script runs it with Tern and with the Bruno CLI against a local server and compares what the server receives. It runs on this Mac, not in CI. |
-| 2 | `feature/cookies` | A cookie store for the window and for a run, `--disable-cookies`, and a window to see and delete cookies. |
-| 3 | `feature/actions` | `runtime.actions` of the type `set-variable`. |
-| 4 | `feature/prompt-variables` | `{{?Name}}` asks before a send. A run skips the request, as Bruno does. |
-| 5 | `feature/environment-extends` | `extends`. Not `clientCertificates` of an environment: Bruno does not read them, so Tern keeps the warning. |
-| 6 | `feature/faker` | The faker variables of Bruno. |
-| 7 | `feature/pkcs12` | PKCS 12 files and encrypted keys. |
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/parity-test` | A collection with one request for each supported feature. A script runs it with Tern and with the Bruno CLI against a local server and compares what the server receives. It runs on this Mac, not in CI. | Done |
+| 2 | `feature/cookies` | A cookie store for the window and for a run, `--disable-cookies`, and a window to see and delete cookies. | Done |
+| 3 | `feature/actions` | `runtime.actions` of the type `set-variable`. | Done |
+| 4 | `feature/prompt-variables` | `{{?Name}}` asks before a send. A run skips the request, as Bruno does. | Done |
+| 5 | `feature/environment-extends` | `extends`. Not `clientCertificates` of an environment: Bruno does not read them, so Tern keeps the warning. | Done |
+| 6 | `feature/faker` | The faker variables of Bruno. | Done |
+| 7 | `feature/pkcs12` | PKCS 12 files and encrypted keys. | Done |
 
 Target 1 comes first, because it finds faults like the one in section 15.4 for all later targets.
 
@@ -1464,9 +1464,25 @@ Design of target 6, faker variables:
 | `data_set_variables_have_the_right_format` | Email, IBAN, phone number, sentence, dates. |
 | `generated_text_is_escaped_in_a_json_body` | Line breaks in a JSON body. |
 
+Design of target 7, PKCS 12 files and encrypted keys:
+
+- `engine`: a client certificate of the type `pkcs12` reads `pkcs12FilePath` with `passphrase`. A `pem` entry with an encrypted key uses `passphrase` too. Both can contain variables.
+- AWS-LC reads the files. Tern has it already for TLS, so there is no new package. The crates `p12-keystore` and `pkcs8` add 36 packages, some of them release candidates.
+- The module `certificate.rs` is the only one with `unsafe` code. It frees each object of AWS-LC with one guard type.
+- A wrong passphrase gives an error with the file name. The error never contains the passphrase.
+
+| Test | What it checks |
+|---|---|
+| `pkcs12_certificate` | Files with old and new encryption, a wrong passphrase, a file that is not valid, and a server that needs the certificate. |
+| `encrypted_private_key` | PKCS 8 and the older PEM format, a wrong and a missing passphrase. |
+
 ### 15.6 Definition of done for each version
 
-- [ ] The comparison test shows no difference that this plan does not record.
-- [ ] kumo and the demo save back with no change.
-- [ ] New code has 100% coverage, with the exceptions of section 13.9.
-- [ ] The README lists the new features, and "Not supported" is correct.
+- The comparison test shows no difference that this plan does not record.
+- kumo and the demo save back with no change.
+- New code has 100% coverage, with the exceptions of section 13.9.
+- The README lists the new features, and "Not supported" is correct.
+
+| Version | Result |
+|---|---|
+| 1.5 | All four are complete. The comparison test sends 56 requests with each program and finds no new difference. |
