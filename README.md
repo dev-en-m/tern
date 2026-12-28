@@ -95,6 +95,14 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 cargo run -p app --release
 ```
 
+To make an app for the Applications folder:
+
+```sh
+crates/app/bundle.sh
+```
+
+The script writes `target/release/Tern.app` (about 23 MB). Move it into **Applications**. The app has a local signature only, not one from Apple. It opens on the Mac that built it, but macOS blocks a downloaded copy on another Mac.
+
 To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 17 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
 
 The **Scripts** folder shows a secret and two scripts. **Log in with a secret** sends the secret variable `password`: click **Edit secrets** and enter a value one time. Its script sets the runtime variable `token`. **Use the token** adds the token in a header with a script, and checks the response with two assertions and a test.
