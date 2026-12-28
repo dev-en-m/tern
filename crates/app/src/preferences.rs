@@ -10,6 +10,7 @@ pub struct Preferences {
     path: Option<PathBuf>,
     pub ca_certificate: String,
     pub verify: bool,
+    pub cookies: bool,
 }
 
 impl Default for Preferences {
@@ -18,6 +19,7 @@ impl Default for Preferences {
             path: None,
             ca_certificate: String::new(),
             verify: true,
+            cookies: true,
         }
     }
 }
@@ -36,6 +38,7 @@ impl Preferences {
             Ok(value) => Ok(Self {
                 ca_certificate: value["caCertificate"].as_str().unwrap_or_default().into(),
                 verify: value["verifyTlsCertificates"].as_bool().unwrap_or(true),
+                cookies: value["storeCookies"].as_bool().unwrap_or(true),
                 ..default
             }),
             Err(e) => Err((
@@ -55,6 +58,7 @@ impl Preferences {
         let value = json!({
             "caCertificate": self.ca_certificate,
             "verifyTlsCertificates": self.verify,
+            "storeCookies": self.cookies,
         });
         path.parent()
             .map_or(Ok(()), fs::create_dir_all)
@@ -96,6 +100,7 @@ impl Editor {
                 )
                 .accessible_name("CA certificate");
                 ui.checkbox(&mut self.edit.verify, "Verify TLS certificates");
+                ui.checkbox(&mut self.edit.cookies, "Store and send cookies");
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -132,6 +137,7 @@ mod tests {
         assert!(!preferences.tls().insecure);
         preferences.ca_certificate = ca.display().to_string();
         preferences.verify = false;
+        preferences.cookies = false;
         preferences.save().unwrap();
         let loaded = Preferences::load(path).unwrap();
         assert_eq!(loaded, preferences);

@@ -1,0 +1,8 @@
+info:
+  name: cookie-path
+  type: http
+  seq: 6
+
+http:
+  method: GET
+  url: "{{baseUrl}}/cookies/deep/use"

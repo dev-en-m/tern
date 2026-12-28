@@ -15,6 +15,9 @@ class Compare(unittest.TestCase):
         right = record(headers=[("x-a", "1"), ("user-agent", "bruno")])
         self.assertEqual(left, right)
 
+    def test_normalize_ignores_the_order_of_cookies(self):
+        self.assertEqual(record(headers=[("Cookie", "b=1; a=2")])["headers"], [("cookie", "a=2; b=1")])
+
     def test_normalize_keeps_an_explicit_accept_header(self):
         self.assertEqual(record(headers=[("Accept", "text/csv")])["headers"], [("accept", "text/csv")])
 
@@ -61,7 +64,7 @@ class Compare(unittest.TestCase):
             with urllib.request.urlopen(f"{base}/redirect/start") as reply:
                 self.assertTrue(reply.url.endswith("/redirect/end"))
             with urllib.request.urlopen(f"{base}/cookies/set") as reply:
-                self.assertEqual(reply.headers["Set-Cookie"], "parity=yes; Path=/")
+                self.assertEqual(reply.headers.get_all("Set-Cookie")[0], "parity=yes; Path=/")
             log = server.take()
             self.assertEqual([r["path"] for r in log], ["/oauth/token", "/redirect/start", "/redirect/end", "/cookies/set"])
             self.assertEqual(log[0]["body"], "a=1")

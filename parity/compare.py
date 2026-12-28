@@ -28,8 +28,8 @@ KNOWN = {
     "/body/json-invalid": "Tern shows an error and does not send a JSON body that is not valid.",
     "/body/json-empty": "Bruno sends a form content type with an empty JSON body.",
     "/auth/key-query": "The Bruno CLI drops an API key in the query when the URL has a variable.",
+    "/cookies/merge": "Tern keeps the cookies of the Cookie header. The Bruno CLI merges them, and then replaces them.",
     "/scripts/action-use": "PLAN.md 15.5, target 3: actions.",
-    "/cookies/use": "PLAN.md 15.5, target 2: cookies.",
 }
 
 
@@ -44,6 +44,8 @@ def normalize(method, target, headers, body):
             value = value.replace(boundary[1], "BOUNDARY")
         if value == "application/x-www-form-urlencoded":
             text = text.replace("+", "%20")
+        if name == "cookie":
+            value = "; ".join(sorted(value.split("; ")))
         if name not in CLIENT_HEADERS and not (name == "accept" and value in DEFAULT_ACCEPT):
             kept.append((name, value))
     return {
@@ -102,8 +104,9 @@ class Server:
                 self.send_response(302 if path.endswith("/start") else 200)
                 if path.endswith("/start"):
                     self.send_header("Location", path.replace("/start", "/end"))
-                if path == "/cookies/set":
+                if path.startswith("/cookies/set"):
                     self.send_header("Set-Cookie", "parity=yes; Path=/")
+                    self.send_header("Set-Cookie", "deep=1; Path=/cookies/deep; Secure")
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
