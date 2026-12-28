@@ -256,6 +256,120 @@ fn unsupported_body_sends_no_body() {
         when.header_missing("content-type").body("");
         then.status(200);
     });
-    send_in(here(), &server, "  type: sparql\n  data: SELECT\n").unwrap();
+    send_in(here(), &server, "  type: new\n  data: SELECT\n").unwrap();
     mock.assert();
+}
+
+#[test]
+fn sparql_body() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "application/sparql-query")
+            .body("SELECT \"x\"");
+        then.status(200);
+    });
+    send_in(here(), &server, "  type: sparql\n  data: SELECT \"x\"\n").unwrap();
+    mock.assert();
+}
+
+#[test]
+fn file_body() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.bin"), [0, 159, 146, 150]).unwrap();
+    let own = "headers:\n  - {name: Content-Type, value: a/b}\n";
+    let file = |kind: &str, selected: bool| {
+        format!(
+            "  type: file\n  data:\n    - {{filePath: no.bin, contentType: x/y, selected: false}}\n    - {{filePath: a.bin, contentType: '{kind}', selected: {selected}}}\n"
+        )
+    };
+    for (headers, body, content_type, size) in [
+        ("", file("image/png", true), "image/png", "4"),
+        (own, file("image/png", true), "image/png", "4"),
+        (own, file("", true), "a/b", "4"),
+        ("", file("", true), "application/octet-stream", "4"),
+        (
+            "",
+            file("image/png", false),
+            "application/octet-stream",
+            "0",
+        ),
+        ("", "  type: file\n".into(), "application/octet-stream", "0"),
+    ] {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header("content-type", content_type)
+                .header_count("content-type", ".*", 1)
+                .header("content-length", size);
+            then.status(200);
+        });
+        send_with_headers(dir.path(), &server, headers, &body).unwrap();
+        mock.assert();
+    }
+}
+
+#[test]
+fn missing_body_file_is_an_error() {
+    let server = MockServer::start();
+    let error = send_in(
+        here(),
+        &server,
+        "  type: file\n  data:\n    - {filePath: missing.bin, contentType: a/b, selected: true}\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "The file was not found: ./missing.bin");
+}
+
+#[test]
+fn graphql_body() {
+    let own = "headers:\n  - {name: Content-Type, value: application/graphql+json}\n";
+    for (headers, body, content_type, sent) in [
+        (
+            "",
+            "query: \"{ a(x: \\\"1\\\") }\", variables: '{\"n\": 1.0} // c'",
+            "application/json",
+            r#"{"query":"{ a(x: \"1\") }","variables":{"n": 1.0} }"#,
+        ),
+        (
+            own,
+            "query: a",
+            "application/graphql+json",
+            r#"{"query":"a","variables":{}}"#,
+        ),
+        (
+            "",
+            "variables: ' '",
+            "application/json",
+            r#"{"query":"","variables":{}}"#,
+        ),
+    ] {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header("content-type", content_type).body(sent);
+            then.status(200);
+        });
+        let body = format!("  {{type: graphql, {body}}}\n");
+        send_with_headers(here(), &server, headers, &body).unwrap();
+        mock.assert();
+    }
+    let server = MockServer::start();
+    let error = send_in(here(), &server, "  {type: graphql, variables: '{ x'}\n").unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.starts_with("The GraphQL variables are not valid JSON:"),
+        "{text}"
+    );
+}
+
+#[test]
+fn graphql_text_gets_the_variables() {
+    let body = "{type: graphql, query: '{ a(id: {{id}}) }', variables: '{\"t\": \"{{$randomLoremParagraphs}}\"}'}";
+    let http: HttpDetails = serde_saphyr::from_str(&format!("body: {body}")).unwrap();
+    let variables = [("id".to_string(), "7".to_string())].into();
+    let value = serde_json::to_value(engine::interpolate(&http, &variables).body).unwrap();
+    assert_eq!(value["query"], "{ a(id: 7) }");
+    let text = value["variables"].as_str().unwrap();
+    assert!(
+        serde_json::from_str::<serde_json::Value>(text).is_ok(),
+        "{text}"
+    );
 }

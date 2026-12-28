@@ -54,8 +54,7 @@ pub struct RunState {
 pub fn unsupported_kind(file: &RequestFile) -> Option<&str> {
     let kind = file.info.as_ref()?.other.get("type")?.as_str()?;
     match kind {
-        "http" => None,
-        "graphql" => Some("GraphQL"),
+        "http" | "graphql" => None,
         "grpc" => Some("gRPC"),
         "websocket" => Some("WebSocket"),
         other => Some(other),
@@ -66,8 +65,14 @@ pub fn auth_name(auth: &AuthField) -> &str {
     match auth {
         AuthField::Known(Auth::Basic { .. }) => "Basic",
         AuthField::Known(Auth::Bearer { .. }) => "Bearer",
+        AuthField::Known(Auth::Digest { .. }) => "Digest",
+        AuthField::Known(Auth::Wsse { .. }) => "WSSE",
         AuthField::Known(Auth::Apikey { .. }) => "API key",
+        AuthField::Known(Auth::Ntlm { .. }) => "NTLM",
+        AuthField::Known(Auth::Oauth1(_)) => "OAuth 1",
         AuthField::Known(Auth::Oauth2(_)) => "OAuth 2",
+        AuthField::Known(Auth::Awsv4(_)) => "AWS Signature 4",
+        AuthField::Known(Auth::EdgeGrid(_)) => "Akamai EdgeGrid",
         AuthField::Keyword(word) => word,
         AuthField::Unsupported(value) => value
             .get("type")
@@ -134,7 +139,7 @@ pub fn prepare(
     if let Some(kind) = unsupported_kind(file) {
         return Err(format!("{kind} requests are not supported."));
     }
-    let mut http = file.http.clone().unwrap_or_default();
+    let mut http = file.request();
     let (auth, source) = collection.auth(path, http.auth.as_ref());
     if let (
         AuthSource::Folder(_) | AuthSource::Collection,
@@ -147,6 +152,7 @@ pub fn prepare(
         ));
     }
     http.auth = auth;
+    http.body = http.body.and_then(BodyField::selected);
     http.headers = collection.headers(path, &http.headers);
     let unused = unused_parts(collection, path, file, &http, environment);
     let mut variables = collection.variables(path, environment, file);
@@ -162,6 +168,7 @@ pub fn prepare(
                 .get("config")
                 .cloned()
                 .unwrap_or_default(),
+            aws_files: engine::aws_files(|name| std::env::var(name).ok()),
             ..Options::new(
                 variables,
                 Some(&collection.settings(path, file.settings.as_ref()).settings),
@@ -378,8 +385,11 @@ mod tests {
     #[test]
     fn a_body_or_auth_that_is_not_supported_is_named() {
         for (http, expected) in [
-            ("body: {type: sparql, data: x}", vec!["the body"]),
-            ("auth: {type: digest, username: a}", vec!["the auth"]),
+            ("body: {type: new, data: x}", vec!["the body"]),
+            ("body: [{title: A, body: {type: text, data: x}}]", vec![]),
+            ("body: {type: file}", vec![]),
+            ("auth: {type: hawk, username: a}", vec!["the auth"]),
+            ("auth: {type: digest, username: a}", vec![]),
             ("auth: inherit", vec![]),
             ("body: {type: text, data: x}", vec![]),
         ] {
@@ -391,6 +401,27 @@ mod tests {
             let jobs = jobs(&collection, dir.path(), None, &Variables::new());
             assert_eq!(jobs[0].unused(), expected, "{http}");
         }
+    }
+
+    #[test]
+    fn the_selected_variant_is_sent() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header("content-type", "application/sparql-query")
+                .body("SELECT 2");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!(
+            "info:\n  name: r\nhttp:\n  method: POST\n  url: {}\n  body:\n    - {{title: A, body: {{type: text, data: a}}}}\n    - {{title: B, selected: true, body: {{type: sparql, data: SELECT 1}}}}\nruntime:\n  scripts:\n    - type: before-request\n      code: req.setBody(req.getBody().replace('1', '2'))\n",
+            server.base_url()
+        );
+        std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        std::fs::write(dir.path().join("r.yml"), text).unwrap();
+        let collection = load_collection(dir.path()).unwrap();
+        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        run_job(job, dir.path(), &mut RunState::default()).unwrap();
+        mock.assert();
     }
 
     #[test]

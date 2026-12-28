@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.5 is done. 1.6 is complete and waits for its release. 1.7 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.6 is done. 1.7 is complete and waits for its release. 1.8 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1468,7 +1468,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 
 - `engine`: a client certificate of the type `pkcs12` reads `pkcs12FilePath` with `passphrase`. A `pem` entry with an encrypted key uses `passphrase` too. Both can contain variables.
 - AWS-LC reads the files. Tern has it already for TLS, so there is no new package. The crates `p12-keystore` and `pkcs8` add 36 packages, some of them release candidates.
-- The module `certificate.rs` is the only one with `unsafe` code. It frees each object of AWS-LC with one guard type.
+- The module `certificate.rs` has `unsafe` code. It frees each object of AWS-LC with one guard type. Version 1.7 adds a second module with `unsafe` code, `hash.rs`.
 - A wrong passphrase gives an error with the file name. The error never contains the passphrase.
 
 | Test | What it checks |
@@ -1487,9 +1487,11 @@ Design of target 7, PKCS 12 files and encrypted keys:
 |---|---|
 | 1.5 | All four are complete. The comparison test sends 56 requests with each program and finds no new difference. |
 | 1.6 | All four are complete. The comparison test finds no new difference. |
+| 1.7 | All four are complete. The comparison test sends 90 requests with each program and finds no new difference. |
 
 - [x] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.
-- [ ] `release/1.6.0` is merged into `main` (by the owner) and `develop`. Tag `v1.6.0` is on `main`.
+- [x] `release/1.6.0` is merged into `main` (by the owner) and `develop`. Tag `v1.6.0` is on `main`.
+- [ ] `release/1.7.0` is merged into `main` (by the owner) and `develop`. Tag `v1.7.0` is on `main`.
 
 ### 15.7 Version 1.6: edit all in the window
 
@@ -1593,3 +1595,157 @@ Design of target 5, filter and search:
 | `the_search_scrolls_to_the_match` | A match at the end of a long body. |
 | `a_layout_is_made_again_only_after_a_change` | No new layout without a change, and a new one after each type of change. |
 | `the_tree_can_be_filtered` | Name, method, URL, folder name, no match, and the state of a closed folder. |
+
+### 15.8 Version 1.7: all HTTP requests
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/body-types` | `file` and `sparql` bodies, body variants, and form bodies with no entries. | Done |
+| 2 | `feature/graphql` | GraphQL requests: query, variables, send, run and copy as cURL. | Done |
+| 3 | `feature/digest-wsse` | Digest and WSSE auth. | Done |
+| 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Done |
+| 5 | `feature/oauth1` | OAuth 1. | Done |
+| 6 | `feature/ntlm` | NTLM. | Done |
+| 7 | `feature/streams` | Server-sent events, and the OAuth 2 implicit flow. | Done |
+
+The bodies come first, because Tern sends these requests without their body. GraphQL is next, because Tern skips such requests. The design of each target is written before its code starts.
+
+The rules for all targets:
+
+- The Bruno CLI 4.4.0 is the reference. Each new part gets requests in `parity/collection`.
+- A new auth type works on a request, a folder and the collection, in the window and in `tern run`.
+- "Copy as cURL" supports the new part, or shows that it is not in the command.
+
+Design of target 1, body types:
+
+- `collection`: `Body::Sparql` and `Body::File`. A file body is a list of files with `filePath`, `contentType` and `selected`. Tern sends the first selected file.
+- The content type of the file replaces a `Content-Type` header of the request, as in Bruno. When the content type is empty, Tern uses the header, or else `application/octet-stream`. Bruno sends an empty header then.
+- A file that does not exist gives an error, as for a multipart form. Bruno sends the request with no body.
+- With no selected file, the request has an empty body and the type `application/octet-stream`, as in Bruno.
+- Bruno writes a form or a file body with no entries without `data`. Tern reads and writes the same. Before, Tern showed such a body as not supported.
+- Body variants are a list of bodies with a title. They are in the OpenCollection types 0.16.1. Tern sends the selected one, or the first one when none is selected. Bruno 4.4.0 does not read them and sends no body.
+- `app`: the types "SPARQL" and "File" in the Body tab. For variants, a list selects the variant, and the editor below changes it. Tern does not create, rename or delete variants.
+
+| Test | What it checks |
+|---|---|
+| `file_and_sparql_bodies_load_and_save`, `an_empty_form_has_no_data` | The YAML format, unknown fields, and a body with no `data`. |
+| `variants_give_the_selected_body` | A selected variant, no selected variant, an empty list, and an unknown body in the list. |
+| `file_body`, `sparql_body` | The bytes, each rule for the content type, no selected file, and a missing file. |
+| `curl_round_trip` | The command for both types sends the same request. |
+| `a_file_body_can_be_edited`, `variants_can_be_edited` | Add, select and remove a file. Select and change a variant. A look at the tab changes nothing. |
+
+Design of target 2, GraphQL:
+
+- `collection`: a file with `info.type: graphql` has its request in `graphql`, not in `http`. The fields are the same, but the body has `query` and `variables` and no `type`. `RequestFile::request` gives the request for both types. The method is POST when the file has none.
+- `engine`: the body is JSON with `query` and `variables`. The type is `application/json`, but a `Content-Type` header of the request wins. Comments in the variables are removed. Empty variables are `{}`. Variables that are not valid JSON give an error, and Tern sends nothing.
+- A script gets the body as `{query, variables}`, with the variables as text, as in Bruno. When a script changes the body and keeps both as text, Tern sends the variables as JSON. Bruno sends them as text then, and a server does not accept that.
+- `app`: the Body tab has two fields, "Query" and "Variables". The tree shows "GQL" in place of the method, as Bruno does. The dialog "New request" can make a GraphQL request.
+- Not in this target: the schema of a server, and completion of names in the query.
+
+| Test | What it checks |
+|---|---|
+| `graphql_requests_load_and_save` | The YAML format, unknown fields, variants, no body, no method, and an empty body. |
+| `graphql_body` | The JSON, comments, empty variables, a `Content-Type` header, and variables that are not valid. |
+| `a_script_can_change_a_graphql_body` | A changed query, and a body with other fields. |
+| `curl_round_trip` | The command sends the same request. |
+| `graphql_can_be_edited`, `a_new_graphql_request` | Both fields, a look that changes nothing, save, send, and the tree. |
+| `runs_every_request_in_order`, `tern run` | A GraphQL request in a run. gRPC is still skipped. |
+
+Design of target 3, Digest and WSSE:
+
+- Digest: Tern sends the request without auth. When the server answers 401 with a Digest challenge, Tern sends the request a second time with the answer. The response time is the time of both.
+- Tern supports MD5, SHA-256 and their `-sess` types, with `qop=auth` and without `qop`. Bruno supports only MD5. With another challenge, Tern shows the 401 response.
+- Tern does not answer when the request has its own `Authorization` header, as in Bruno, or when the user name is empty.
+- After a redirect, Tern answers only a GET request, and only on the same server. The answer never goes to a different server.
+- WSSE: the header `X-WSSE` with user name, digest, nonce and time. The digest is the Base64 text of the hexadecimal SHA-1 value, as in Bruno. The WSSE specification uses the bytes of the SHA-1 value.
+- Tern replaces variables in the WSSE password first. The Bruno CLI calculates the digest from the text `{{name}}`, so its header is wrong with a variable.
+- "Copy as cURL" writes `--digest`, and the import reads it. A WSSE header is valid for a short time only, so it is not in the command, and Tern shows that.
+- `engine`: AWS-LC calculates the hash values, because it is there already. The module `hash.rs` has one `unsafe` call. NTLM needs the same function.
+
+| Test | What it checks |
+|---|---|
+| `the_examples_of_the_standards` | The examples of RFC 2617 and RFC 7616, and a `-sess` type. |
+| `challenges_that_tern_cannot_answer` | Another scheme, another algorithm, `auth-int` only, missing fields, broken text. |
+| `digest_sends_the_request_again` | The body comes two times, own header, empty user name, wrong password. |
+| `digest_after_a_redirect` | The same server, a different server, and a POST request. |
+| `wsse_header` | The parts of the header, a variable in the password, and an own header. |
+| `digest_and_wsse_can_be_edited`, `digest_in_a_curl_command` | The Auth tab, inherited auth, copy and import. |
+
+Design of target 4, AWS Signature 4 and Akamai EdgeGrid:
+
+- `engine`: the module `signed.rs` signs the finished request, so the signature is for the bytes that Tern sends. It replaces an own `Authorization` header.
+- AWS: when the service or the region is empty, Tern reads it from the host name, as Bruno does. The default region is `us-east-1`. S3 requests also get `X-Amz-Content-Sha256`.
+- AWS: when there is no profile and a key is empty, Tern sends the request without a signature, as Bruno does.
+- AWS profiles: Tern reads the keys from `~/.aws/credentials` and `~/.aws/config`, or from the files that `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` name. A profile without keys gives an error. Bruno sends the request without a signature. Profiles that use a role, SSO or another program are not supported.
+- EdgeGrid: the same fields as Bruno. When a token or the secret is empty, Tern shows an error and sends nothing, as Bruno does.
+- A signature is valid for one address only, so Tern does not follow a redirect of a signed request. It shows the redirect response. This also keeps the session token on the first server. Bruno signs again on the same server.
+- "Copy as cURL" writes `--aws-sigv4`, and the import reads it. An EdgeGrid signature and the keys of a profile are not in the command, and Tern shows that.
+
+| Test | What it checks |
+|---|---|
+| `aws_signatures_of_the_reference_library` | Signatures from `aws4`, the library that Bruno uses: path, query, body, token, S3 and a port. |
+| `edgegrid_signatures_of_akamai` | The test data of Akamai: query, body, body limit, signed headers and base URL. |
+| `service_and_region_come_from_the_host` | The host names of AWS. |
+| `aws_signs_the_request`, `edgegrid_signs_the_request` | The headers on the server, a multipart body, an own header, and errors. |
+| `aws_without_keys_sends_no_signature`, `aws_reads_the_keys_of_a_profile` | Missing keys, both files, and a profile without keys. |
+| `a_signed_request_follows_no_redirect` | The redirect response. |
+| `signed_auth_can_be_edited`, `aws_in_a_curl_command` | The Auth tab, copy and import. |
+
+Design of target 5, OAuth 1:
+
+- `engine`: the module `oauth1.rs` signs the finished request with the rules of RFC 5849, as Bruno does. It supports HMAC and RSA with SHA-1, SHA-256 and SHA-512, and PLAINTEXT.
+- The parameters go into the header, the query or the body. Tern does not change the text of the query or the form that the user wrote.
+- The parameters can go only into a form body or an empty body. With another body, Tern shows an error. Bruno removes the body of the user and sends only the parameters.
+- The private key is a PEM text or a file. A path starts at the collection folder. AWS-LC signs, in the module `certificate.rs`, because `aws-lc-rs` has no RSA signature with SHA-1.
+- Tern does not follow a redirect, as for the other signatures.
+- A signature is valid for one nonce, so "Copy as cURL" does not contain it, and Tern shows that.
+- Bruno has no window for the sign-in steps of OAuth 1. The fields callback URL and verifier are there for requests that the user makes for these steps.
+
+| Test | What it checks |
+|---|---|
+| `oauth1_signatures_of_the_reference_library`, `oauth1_parameters_in_the_query_and_the_body` | Results of the Bruno library: each HMAC type, PLAINTEXT, the realm, the body hash, and each place. |
+| `rsa_signatures_agree_with_openssl`, `oauth1_signs_with_a_private_key` | Each RSA type, a key as text and as a file, and errors. |
+| `oauth1_makes_its_own_nonce_and_time`, `oauth1_adds_parameters_to_the_body` | The request on the server, an own header, and a body that is not a form. |
+| `oauth1_can_be_edited`, `oauth1_is_not_in_a_curl_command` | The Auth tab and the message after a copy. |
+
+Design of target 6, NTLM:
+
+- Tern sends the request without NTLM. When the server answers 401 and offers `NTLM`, Tern sends the request two more times: with the first message, and with the answer to the challenge. Bruno does the same.
+- The server knows the user by the connection. Tern reads each response to its end, so all requests use one connection, and it uses HTTP/1.1.
+- `engine`: the module `ntlm.rs` makes the messages. It supports only NTLMv2. Bruno also has the old type, but its result is wrong. AWS-LC has the hash functions MD4 and MD5.
+- Tern does not send the name of the computer. Bruno sends it.
+- Tern uses the time of the server when the challenge has one.
+- After a redirect, the rules of Digest apply: a GET request, and only the same server. Tern then signs in again for the new address.
+- Tern does not sign in when the user name is empty. A wrong password gives the 401 response after one try.
+- "Copy as cURL" writes `--ntlm`, and the import reads it. The domain is a part of the user name there.
+
+| Test | What it checks |
+|---|---|
+| `the_ntlm_example_of_microsoft` | The NTLMv2 example of the Microsoft document MS-NLMP. |
+| `the_time_of_the_server_is_used`, `broken_challenges` | The parts of the challenge, and data that is not valid. |
+| `ntlm_answers_on_one_connection` | The order, the body, an own header, and 100 more requests on a server that checks the connection. |
+| `ntlm_stops_after_a_wrong_login`, `ntlm_signs_in_again_after_a_redirect` | A wrong password, a broken challenge, an empty user name, and a redirect. |
+| `ntlm_can_be_edited`, `ntlm_in_a_curl_command` | The Auth tab, copy and import, and curl on the same test server. |
+
+Design of target 7, event streams and the OAuth 2 implicit flow:
+
+- A response with the type `text/event-stream` is a stream. The collection file has no field for it.
+- `engine`: the module `live.rs` reads the stream in a thread. `Options.live` shares the response with the window and has the stop flag.
+- The window shows the last 64 KB of the text while the stream runs. **Stop** or a closed tab ends the stream. After the end, the scripts and the tests run on the full text.
+- In the window, the timeout applies only until the headers arrive. A quiet stream does not end.
+- `tern run` and the run window have no **Stop** for a stream. There, Tern ends a stream after the timeout of the request and keeps the text, so a run does not wait without end.
+- When the connection breaks, Tern keeps the text that arrived and shows no error.
+- After **Stop**, a quiet connection can stay open until the timeout passes one more time. Then the thread ends.
+- Tern shows the events as text. It has no table of events.
+- The implicit flow sends `response_type=token` and no PKCE. There is no token request.
+- The token is in the fragment of the callback URL, and a browser does not send the fragment. The callback page has a small script that removes the fragment from the address and sends it to Tern on the local port.
+- The flow gives no refresh token. A send with an expired token shows the message for **Get token**.
+- The key of a stored token now contains the authorization URL, because this flow has no token URL.
+
+| Test | What it checks |
+|---|---|
+| `a_live_stream_shows_each_event_and_stops` | Each event, a pause longer than the timeout, the stop, and the closed connection. |
+| `a_stream_without_a_window_ends_after_the_timeout`, `a_stream_keeps_its_text_when_the_server_ends_it` | The end by the timeout, by the server, and by a broken connection. |
+| `an_event_stream_shows_its_text_and_can_be_stopped`, `a_closed_tab_stops_its_event_stream` | The response panel and the closed tab. |
+| `implicit_flow`, `implicit_flow_expires_and_fails` | The address, both callback requests, an expired token, and errors. |
+| `auth_oauth2_implicit_fields`, `get_token_with_the_implicit_flow` | The Auth tab and **Get token**. |

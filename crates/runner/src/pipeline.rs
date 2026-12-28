@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use collection::{Auth, AuthField, Body, BodyField, HttpDetails, KeyValue, ScriptLevel};
+use collection::{
+    Auth, AuthField, Body, BodyField, GraphqlBody, HttpDetails, KeyValue, ScriptLevel,
+};
 use engine::{EngineError, Response, Variables};
 use script::{Assertion, Check, ConsoleLine, Context, ScriptError};
 use serde_json::Value;
@@ -32,19 +34,39 @@ impl Outcome {
 fn text_body(http: &HttpDetails) -> Option<String> {
     match &http.body {
         Some(BodyField::Known(Body::Json { data })) => Some(engine::strip_json_comments(data)),
-        Some(BodyField::Known(Body::Text { data } | Body::Xml { data })) => Some(data.clone()),
+        Some(BodyField::Known(
+            Body::Text { data } | Body::Xml { data } | Body::Sparql { data },
+        )) => Some(data.clone()),
+        Some(BodyField::Known(Body::Graphql(body))) => Some(
+            serde_json::json!({
+                "query": body.query.as_deref().unwrap_or_default(),
+                "variables": body.variables.as_deref().unwrap_or("{}"),
+            })
+            .to_string(),
+        ),
         _ => None,
     }
+}
+
+fn graphql_body(text: &str) -> Option<GraphqlBody> {
+    let body: GraphqlBody = serde_json::from_str(text).ok()?;
+    (body.query.is_some() && body.variables.is_some() && body.other.is_empty()).then_some(body)
 }
 
 fn apply_body(http: &mut HttpDetails, before: Option<String>, after: Option<String>) {
     let Some(text) = after.filter(|text| Some(text) != before.as_ref()) else {
         return;
     };
+    if let (Some(BodyField::Known(Body::Graphql(body))), Some(changed)) =
+        (&mut http.body, graphql_body(&text))
+    {
+        *body = changed;
+        return;
+    }
     match &mut http.body {
-        Some(BodyField::Known(Body::Json { data } | Body::Text { data } | Body::Xml { data })) => {
-            *data = text
-        }
+        Some(BodyField::Known(
+            Body::Json { data } | Body::Text { data } | Body::Xml { data } | Body::Sparql { data },
+        )) => *data = text,
         body => {
             *body = Some(BodyField::Known(
                 if serde_json::from_str::<serde_json::Value>(&text).is_ok() {
@@ -591,6 +613,39 @@ mod tests {
         let original = http.clone();
         apply_body(&mut http, before.clone(), before);
         assert_eq!(http, original);
+    }
+
+    #[test]
+    fn a_script_can_change_a_graphql_body() {
+        for (script, sent) in [
+            (
+                "b.query = '{ b }'; req.setBody(b)",
+                r#"{"query":"{ b }","variables":{"n":1}}"#,
+            ),
+            ("req.setBody({ query: '{ c }' })", r#"{"query":"{ c }"}"#),
+            (
+                "console.log(typeof b.variables)",
+                r#"{"query":"{ a }","variables":{"n":1}}"#,
+            ),
+        ] {
+            let server = MockServer::start();
+            let mock = server.mock(|when, then| {
+                when.header("content-type", "application/json").body(sent);
+                then.status(200);
+            });
+            let text = format!(
+                "info: {{name: q, type: graphql}}\ngraphql:\n  url: {}\n  body: {{query: '{{ a }}', variables: '{{\"n\":1}}'}}\nruntime:\n  scripts:\n    - type: before-request\n      code: |-\n        const b = req.getBody(); {script};\n",
+                server.base_url()
+            );
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+            std::fs::write(dir.path().join("q.yml"), text).unwrap();
+            let collection = collection::load_collection(dir.path()).unwrap();
+            let job = crate::jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+            let outcome = execute(&job.prepared.unwrap(), dir.path());
+            assert!(outcome.result.is_ok(), "{}", outcome.status());
+            mock.assert();
+        }
     }
 
     #[test]

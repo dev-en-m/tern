@@ -1,0 +1,12 @@
+info:
+  name: digest-no-qop
+  type: http
+  seq: 31
+
+http:
+  method: GET
+  url: "{{baseUrl}}/auth/digest-no-qop"
+  auth:
+    type: digest
+    username: "u{{userId}}"
+    password: parity-secret

@@ -9,6 +9,7 @@ use serde_json::Value;
 pub type Other = BTreeMap<String, Value>;
 
 mod curl;
+mod graphql;
 
 pub use curl::from_curl;
 
@@ -18,12 +19,41 @@ pub struct RequestFile {
     pub info: Option<RequestInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "graphql")]
+    pub graphql: Option<HttpDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
     #[serde(flatten)]
     pub other: Other,
+}
+
+impl RequestFile {
+    pub fn is_graphql(&self) -> bool {
+        let kind = self.info.as_ref().and_then(|info| info.other.get("type"));
+        kind.is_some_and(|kind| kind == "graphql")
+    }
+
+    pub fn request(&self) -> HttpDetails {
+        if !self.is_graphql() {
+            return self.http.clone().unwrap_or_default();
+        }
+        let mut request = self.graphql.clone().unwrap_or_default();
+        request.method.get_or_insert_with(|| "POST".into());
+        request
+            .body
+            .get_or_insert_with(|| BodyField::Known(Body::Graphql(GraphqlBody::default())));
+        request
+    }
+
+    pub fn set_request(&mut self, request: HttpDetails) {
+        if self.is_graphql() {
+            self.graphql = Some(request);
+        } else {
+            self.http = Some(request);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -544,17 +574,85 @@ pub struct KeyValue {
 #[serde(untagged)]
 pub enum BodyField {
     Known(Body),
+    Variants(Vec<BodyVariant>),
     Unsupported(Value),
+}
+
+impl BodyField {
+    pub fn selected(self) -> Option<BodyField> {
+        let BodyField::Variants(mut variants) = self else {
+            return Some(self);
+        };
+        let index = selected_variant(&variants);
+        (index < variants.len()).then(|| BodyField::Known(variants.swap_remove(index).body))
+    }
+}
+
+pub fn selected_variant(variants: &[BodyVariant]) -> usize {
+    variants
+        .iter()
+        .position(|v| v.selected == Some(true))
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BodyVariant {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    pub body: Body,
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Body {
-    Json { data: String },
-    Text { data: String },
-    Xml { data: String },
-    FormUrlencoded { data: Vec<KeyValue> },
-    MultipartForm { data: Vec<MultipartEntry> },
+    Json {
+        data: String,
+    },
+    Text {
+        data: String,
+    },
+    Xml {
+        data: String,
+    },
+    Sparql {
+        data: String,
+    },
+    Graphql(GraphqlBody),
+    FormUrlencoded {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        data: Vec<KeyValue>,
+    },
+    MultipartForm {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        data: Vec<MultipartEntry>,
+    },
+    File {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        data: Vec<FileEntry>,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GraphqlBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variables: Option<String>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FileEntry {
+    pub file_path: String,
+    pub content_type: String,
+    pub selected: bool,
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -624,6 +722,18 @@ pub enum Auth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    Digest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
+    Wsse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
     Apikey {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
@@ -632,7 +742,115 @@ pub enum Auth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<Placement>,
     },
+    Ntlm {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
+    },
+    Oauth1(Box<OAuth1>),
     Oauth2(Box<OAuth2>),
+    Awsv4(Box<AwsV4>),
+    #[serde(rename = "akamai-edgegrid")]
+    EdgeGrid(Box<EdgeGrid>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuth1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<PrivateKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_body_hash: Option<bool>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrivateKey {
+    #[serde(rename = "type")]
+    pub kind: PrivateKeyKind,
+    #[serde(default)]
+    pub value: String,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrivateKeyKind {
+    #[default]
+    Text,
+    File,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwsV4 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_access_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_name: Option<String>,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeGrid {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "baseURL")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_to_sign: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_size: Option<Value>,
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -670,7 +888,14 @@ pub struct OAuth2 {
 pub enum OAuth2Flow {
     ClientCredentials,
     AuthorizationCode,
+    Implicit,
     ResourceOwnerPasswordCredentials,
+}
+
+impl OAuth2Flow {
+    pub fn needs_browser(self) -> bool {
+        matches!(self, Self::AuthorizationCode | Self::Implicit)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1467,6 +1692,19 @@ pub fn create_request_with(
         &serde_json::json!({
             "info": { "name": name, "type": "http", "seq": seq },
             "http": http
+        }),
+    )?;
+    Ok(path)
+}
+
+pub fn create_graphql_request(folder: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    let seq = next_seq(folder);
+    let path = free_path(folder, &slug(name), ".yml");
+    write_new(
+        &path,
+        &serde_json::json!({
+            "info": { "name": name, "type": "graphql", "seq": seq },
+            "graphql": { "method": "POST", "url": "" }
         }),
     )?;
     Ok(path)

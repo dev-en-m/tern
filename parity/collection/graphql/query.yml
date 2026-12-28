@@ -1,0 +1,21 @@
+info:
+  name: query
+  type: graphql
+  seq: 1
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql/query?a=1"
+  params:
+    - name: a
+      value: "1"
+      type: query
+  auth:
+    type: bearer
+    token: t
+  body:
+    query: |-
+      query A($id: ID) {
+        user(id: $id) { name(x: "{{userId}}") }
+      }
+    variables: '{"id":{{userId}},"list":[1,"a"]}'

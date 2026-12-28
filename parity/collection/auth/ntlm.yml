@@ -1,0 +1,13 @@
+info:
+  name: ntlm
+  type: http
+  seq: 43
+
+http:
+  method: GET
+  url: "{{baseUrl}}/auth/ntlm"
+  auth:
+    type: ntlm
+    username: "u{{userId}}"
+    password: parity-secret
+    domain: Office

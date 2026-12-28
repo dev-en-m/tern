@@ -15,10 +15,14 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Open a collection folder. Folders and requests show as a tree, in `seq` order.
 - Create collections, folders, and requests. File names are slugs of the name (`Create User` → `create-user.yml`).
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
-- Bodies: JSON (checked before it is sent), text, XML, form URL-encoded, and multipart (text and files).
-- Authentication: Basic, Bearer, API key (in a header or in the query string), and OAuth 2.
-- OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
-- OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
+- Bodies: JSON (checked before it is sent), text, XML, SPARQL, form URL-encoded, multipart (text and files), and a file. When a request has a list of body variants, the Body tab selects the one to send.
+- GraphQL requests: a query and its variables. Select "GraphQL request" in the **New request** dialog.
+- Authentication: Basic, Digest, NTLM, WSSE, AWS Signature 4, Akamai EdgeGrid, OAuth 1, Bearer, API key (in a header or in the query string), and OAuth 2.
+- OAuth 1: HMAC, RSA and PLAINTEXT signatures, in the header, the query or a form body. Tern signs with a token that you have. It does not do the sign-in steps that give a token.
+- AWS Signature 4: enter the keys, or the name of a profile in `~/.aws/credentials` or `~/.aws/config`. Tern does not follow a redirect of a request that has an AWS, EdgeGrid or OAuth 1 signature. It shows the redirect response.
+- OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, the password flow, and the implicit flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
+- OAuth 2 authorization code and implicit: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser. The implicit flow has no refresh, so select **Get token** again when the token expires.
+- Server-sent events: when the response has the type `text/event-stream`, the window shows the text while it arrives. **Stop** ends the stream, and the scripts and tests then run. A run ends each stream after the timeout of the request and keeps the text.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
 - Inherited headers: a request gets the headers of the collection and of its folders. The nearest level wins. The Headers tab shows each inherited header with its source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
@@ -46,7 +50,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - The Tests tab of the response shows the results of the assertions and the tests.
 - Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
 - Import cURL: in the **New request** dialog or in the menu of a folder. Paste a command, and Tern makes a request from it. Tern never runs the text and never reads a file from it (`-d @file`). The dialog lists the options that Tern ignores.
-- **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command. The proxy and the certificates are not in the command.
+- **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command. The proxy, the certificates, a WSSE header, an EdgeGrid or OAuth 1 signature, and the keys of an AWS profile are not in the command.
 - Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Proxy: from `config.proxy` in `opencollection.yml` (HTTP, HTTPS, and SOCKS, with a password and `bypassProxy`), or the system proxy. OAuth 2 token requests use it also.
@@ -55,20 +59,19 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.6
+## Not supported in v1.7
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
 - Global environments and external secret providers.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
-- The OAuth 2 implicit flow.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
-- OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
+- NTLM with extended protection (channel binding), and Kerberos.
+- AWS profiles that use a role, SSO, or another program for the keys.
 - `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
 - The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
-- GraphQL, gRPC, and WebSocket requests.
-- Body variants (a list of bodies), and the `file` and `sparql` body types. The window and `tern run` show a warning, and Tern sends the request with no body.
+- gRPC and WebSocket requests, and the schema of a GraphQL server.
 - `.bru` collections.
 - Windows and Linux.
 
@@ -92,7 +95,7 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 cargo run -p app --release
 ```
 
-To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 17 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, all five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
+To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 17 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
 
 The **Scripts** folder shows a secret and two scripts. **Log in with a secret** sends the secret variable `password`: click **Edit secrets** and enter a value one time. Its script sets the runtime variable `token`. **Use the token** adds the token in a header with a script, and checks the response with two assertions and a test.
 
@@ -125,8 +128,8 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | 2 | The arguments or the collection are not valid. |
 
 - An HTTP status such as 404 is not a failure. Add an assertion to check the status.
-- Tern skips the requests that it does not support, for example GraphQL. They do not fail the run.
-- The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow fails.
+- Tern skips the requests that it does not support, for example gRPC. They do not fail the run.
+- The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow or implicit flow fails.
 - The command never writes into the collection. `bru.setEnvVar` changes the value for the run only.
 - The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
 - The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. Tern does not hide other values.
@@ -178,7 +181,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
 - "Copy as cURL" does not contain the stored cookies.
-- OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.
+- OAuth 2 tokens are shared by all open requests with the same authorization URL, token URL, client ID, flow, and user name.
 
 ## Contributing
 

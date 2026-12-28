@@ -1,0 +1,21 @@
+info:
+  name: aws-post
+  type: http
+  seq: 34
+
+http:
+  method: POST
+  url: "{{baseUrl}}/auth/aws-post"
+  headers:
+    - name: X-One
+      value: "  a   b"
+  body:
+    type: json
+    data: '{"a": 1}'
+  auth:
+    type: awsv4
+    accessKeyId: "AK{{userId}}"
+    secretAccessKey: parity-secret
+    service: s3
+    region: eu-west-1
+    sessionToken: parity-token

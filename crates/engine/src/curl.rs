@@ -7,9 +7,12 @@ use collection::{
 };
 use reqwest::Url;
 
-use crate::{EngineError, Options, build_url, enabled, interpolate, missing_variables, oauth2};
+use crate::{
+    EngineError, Options, build_url, enabled, interpolate, missing_variables, oauth2, signed,
+};
 
 const TOKEN: &str = "access_token";
+const RAW: &str = "--data-raw";
 
 fn quote(text: &str) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "-._~/:=@%+,".contains(c);
@@ -92,28 +95,53 @@ pub fn to_curl(
     let mut http = interpolate(http, &variables);
     oauth2::place_token(&mut http, &token);
     crate::drop_replaced_header(&mut http);
-    let url = build_url(&http, options.encode_url)?.to_string();
+    crate::place_file_type(&mut http);
+    let url = build_url(&http, options.encode_url)?;
 
     let mut args: Vec<(&str, String)> = Vec::new();
-    if url.contains(['[', ']', '{', '}']) {
+    if url.as_str().contains(['[', ']', '{', '}']) {
         args.push(("--globoff", String::new()));
     }
-    if options.follow_redirects && options.max_redirects > 0 {
+    if options.follow_redirects && options.max_redirects > 0 && !signed::is_signed(&http) {
         args.push(("--location", String::new()));
     }
     for h in http.headers.iter().filter(|h| enabled(h.disabled)) {
         args.push(("--header", header(&h.name, &h.value)));
     }
+    if matches!(http.auth, Some(AuthField::Known(Auth::Digest { .. }))) {
+        args.push(("--digest", String::new()));
+    }
     if let Some(AuthField::Known(auth)) = &http.auth {
         match auth {
-            Auth::Basic { username, password } => args.push((
-                "--user",
-                format!(
-                    "{}:{}",
-                    username.as_deref().unwrap_or_default(),
-                    password.as_deref().unwrap_or_default()
-                ),
-            )),
+            Auth::Ntlm {
+                username,
+                password,
+                domain,
+            } => {
+                let domain = match signed::filled(domain) {
+                    Some(domain) => format!("{domain}\\"),
+                    None => String::new(),
+                };
+                args.push(("--ntlm", String::new()));
+                args.push((
+                    "--user",
+                    format!(
+                        "{domain}{}:{}",
+                        username.as_deref().unwrap_or_default(),
+                        password.as_deref().unwrap_or_default()
+                    ),
+                ));
+            }
+            Auth::Basic { username, password } | Auth::Digest { username, password } => {
+                args.push((
+                    "--user",
+                    format!(
+                        "{}:{}",
+                        username.as_deref().unwrap_or_default(),
+                        password.as_deref().unwrap_or_default()
+                    ),
+                ))
+            }
             Auth::Bearer { token } => args.push((
                 "--header",
                 format!(
@@ -129,7 +157,21 @@ pub fn to_curl(
                 "--header",
                 header(key, value.as_deref().unwrap_or_default()),
             )),
-            Auth::Apikey { .. } | Auth::Oauth2(_) => {}
+            Auth::Awsv4(config) => {
+                if let Some((id, secret, token)) = signed::command_keys(config) {
+                    let (service, region) = signed::aws_scope(config, &url);
+                    args.push(("--aws-sigv4", format!("aws:amz:{region}:{service}")));
+                    args.push(("--user", format!("{id}:{secret}")));
+                    if let Some(token) = token {
+                        args.push(("--header", header("X-Amz-Security-Token", token)));
+                    }
+                }
+            }
+            Auth::Apikey { .. }
+            | Auth::Oauth2(_)
+            | Auth::Wsse { .. }
+            | Auth::EdgeGrid(_)
+            | Auth::Oauth1(_) => {}
         }
     }
     let has_content_type = http
@@ -137,30 +179,43 @@ pub fn to_curl(
         .iter()
         .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
     let before_body = args.len();
-    let mut raw = |data: &str, kind: &str| {
+    let mut raw = |flag: &'static str, data: &str, kind: &str| {
         if !has_content_type {
             args.push(("--header", format!("Content-Type: {kind}")));
         }
-        args.push(("--data-raw", data.to_string()));
+        args.push((flag, data.to_string()));
     };
     match &http.body {
         Some(BodyField::Known(Body::Json { data })) => {
             let data = crate::strip_json_comments(data);
             if !data.trim().is_empty() {
-                raw(&data, "application/json");
+                raw(RAW, &data, "application/json");
             }
         }
-        Some(BodyField::Known(Body::Text { data })) => raw(data, "text/plain"),
-        Some(BodyField::Known(Body::Xml { data })) => raw(data, "application/xml"),
-        Some(BodyField::Known(Body::FormUrlencoded { data })) => {
-            args.push(("--data-raw", form(data)))
+        Some(BodyField::Known(Body::Text { data })) => raw(RAW, data, "text/plain"),
+        Some(BodyField::Known(Body::Xml { data })) => raw(RAW, data, "application/xml"),
+        Some(BodyField::Known(Body::Sparql { data })) => raw(RAW, data, crate::SPARQL_TYPE),
+        Some(BodyField::Known(Body::Graphql(body))) => {
+            raw(RAW, &crate::graphql_text(body), "application/json");
         }
+        Some(BodyField::Known(Body::File { data })) => match crate::selected_file(data) {
+            Some(file) => {
+                let path = base_dir.join(&file.file_path);
+                raw(
+                    "--data-binary",
+                    &format!("@{}", path.display()),
+                    crate::FILE_TYPE,
+                );
+            }
+            None => raw(RAW, "", crate::FILE_TYPE),
+        },
+        Some(BodyField::Known(Body::FormUrlencoded { data })) => args.push((RAW, form(data))),
         Some(BodyField::Known(Body::MultipartForm { data })) => {
             for entry in data.iter().filter(|e| enabled(e.disabled)) {
                 args.extend(parts(entry, base_dir));
             }
         }
-        Some(BodyField::Unsupported(_)) | None => {}
+        Some(BodyField::Variants(_) | BodyField::Unsupported(_)) | None => {}
     }
     let has_body = args.len() > before_body;
     let method = http.method.as_deref().unwrap_or("GET").to_uppercase();
@@ -182,9 +237,12 @@ pub fn to_curl(
         }
         quote(&text)
     };
-    let mut lines = vec![format!("curl {}", restore(&url))];
+    let mut lines = vec![format!("curl {}", restore(url.as_str()))];
     for (flag, value) in &args {
-        let takes_value = !matches!(*flag, "--globoff" | "--location" | "--head");
+        let takes_value = !matches!(
+            *flag,
+            "--globoff" | "--location" | "--head" | "--digest" | "--ntlm"
+        );
         lines.push(if takes_value {
             format!("{flag} {}", restore(value))
         } else {

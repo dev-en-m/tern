@@ -91,10 +91,7 @@ fn exit_codes() {
         ),
         ("bad/throws.yml", &request("C", 2, &ok, "throw 'broken'")),
         ("offline.yml", &request("D", 9, "http://127.0.0.1:1", "")),
-        (
-            "graphql/q.yml",
-            "info:\n  name: Q\n  type: graphql\n  seq: 1\n",
-        ),
+        ("grpc/q.yml", "info:\n  name: Q\n  type: grpc\n  seq: 1\n"),
         ("empty/folder.yml", "info:\n  name: Empty\n"),
     ]);
     let root = text(dir.path());
@@ -118,12 +115,12 @@ fn exit_codes() {
     assert_eq!(offline.code, 1);
     assert!(offline.out.contains("Could not connect"), "{}", offline.out);
 
-    let skipped = tern(&["run", root, "graphql"]);
+    let skipped = tern(&["run", root, "grpc"]);
     assert_eq!(skipped.code, 1);
     assert!(
         skipped
             .out
-            .contains("graphql/Q: Skipped: GraphQL requests are not supported."),
+            .contains("grpc/Q: Skipped: gRPC requests are not supported."),
         "{}",
         skipped.out
     );
@@ -294,7 +291,7 @@ fn tls_options() {
     let server = tls::serve(certs.path(), false);
     let dir = collection(&[
         ("a.yml", &request("A", 1, &server.url(), "")),
-        ("graphql.yml", "info:\n  name: Q\n  type: graphql\n"),
+        ("grpc.yml", "info:\n  name: Q\n  type: grpc\n"),
     ]);
     let root = text(dir.path());
     let code = |args: &[&str]| tern(&[&["run", root], args].concat()).code;
@@ -322,7 +319,7 @@ fn junit_report() {
             .replace("name: Get <user> & \\\"co\\\"", "name: 'Get <user> & \"co\"'"),
         ),
         ("down.yml", &request("Down", 2, "http://127.0.0.1:1", "")),
-        ("q.yml", "info:\n  name: Q\n  type: graphql\n  seq: 3\n"),
+        ("q.yml", "info:\n  name: Q\n  type: grpc\n  seq: 3\n"),
     ]);
     let (junit, report) = (dir.path().join("r.xml"), dir.path().join("r.json"));
     let run = tern(&[
@@ -354,7 +351,7 @@ fn junit_report() {
         ),
         (
             "string(//testsuite[3]//skipped/@message)",
-            "GraphQL requests are not supported.",
+            "gRPC requests are not supported.",
         ),
     ] {
         assert_eq!(xpath(&junit, expression), expected, "{expression}");
@@ -375,7 +372,7 @@ fn junit_report() {
     assert_eq!(first["tests"][0]["passed"], false);
     assert_eq!(
         report["requests"][2]["skipped"],
-        "GraphQL requests are not supported."
+        "gRPC requests are not supported."
     );
 }
 

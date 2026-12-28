@@ -1,0 +1,20 @@
+info:
+  name: file
+  type: http
+  seq: 16
+
+http:
+  method: POST
+  url: "{{baseUrl}}/body/file"
+  headers:
+    - name: Content-Type
+      value: text/custom
+  body:
+    type: file
+    data:
+      - filePath: missing.txt
+        contentType: "a/b"
+        selected: false
+      - filePath: body/hello.txt
+        contentType: "image/png"
+        selected: true

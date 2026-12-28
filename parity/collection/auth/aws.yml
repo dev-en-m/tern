@@ -1,0 +1,14 @@
+info:
+  name: aws
+  type: http
+  seq: 33
+
+http:
+  method: GET
+  url: "{{baseUrl}}/auth/aws%20x//y?b=2&a=1%2F2"
+  auth:
+    type: awsv4
+    accessKeyId: "AK{{userId}}"
+    secretAccessKey: parity-secret
+    service: execute-api
+    region: eu-west-1

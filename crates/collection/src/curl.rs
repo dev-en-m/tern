@@ -4,7 +4,7 @@ use std::str::Chars;
 use serde_json::Value;
 
 use crate::{
-    Auth, AuthField, Body, BodyField, HttpDetails, KeyValue, MultipartEntry, MultipartKind,
+    Auth, AuthField, AwsV4, Body, BodyField, HttpDetails, KeyValue, MultipartEntry, MultipartKind,
     MultipartValue, Param, ParamKind,
 };
 
@@ -323,6 +323,9 @@ struct Command {
     cookies: Vec<String>,
     get: bool,
     head: bool,
+    digest: bool,
+    ntlm: bool,
+    aws: Option<String>,
     ignored: Vec<String>,
 }
 
@@ -390,6 +393,9 @@ impl Command {
                     password,
                 }));
             }
+            "--digest" => self.digest = true,
+            "--ntlm" => self.ntlm = true,
+            "--aws-sigv4" => self.aws = Some(value()?),
             "--oauth2-bearer" => {
                 let token = Some(value()?);
                 self.http.auth = Some(AuthField::Known(Auth::Bearer { token }));
@@ -443,6 +449,35 @@ impl Command {
         let has_data = !self.data.is_empty();
         let data = self.data.join("&");
         let mut http = self.http;
+        http.auth = match http.auth {
+            Some(AuthField::Known(Auth::Basic { username, password })) if self.aws.is_some() => {
+                let scope = self.aws.unwrap_or_default();
+                let mut parts = scope.split(':').skip(2).map(String::from);
+                Some(AuthField::Known(Auth::Awsv4(Box::new(AwsV4 {
+                    access_key_id: username,
+                    secret_access_key: password,
+                    region: parts.next(),
+                    service: parts.next(),
+                    ..AwsV4::default()
+                }))))
+            }
+            Some(AuthField::Known(Auth::Basic { username, password })) if self.ntlm => {
+                let name = username.unwrap_or_default();
+                let (domain, name) = match name.split_once('\\') {
+                    Some((domain, name)) => (Some(domain.to_string()), name.to_string()),
+                    None => (None, name),
+                };
+                Some(AuthField::Known(Auth::Ntlm {
+                    username: Some(name),
+                    password,
+                    domain,
+                }))
+            }
+            Some(AuthField::Known(Auth::Basic { username, password })) if self.digest => {
+                Some(AuthField::Known(Auth::Digest { username, password }))
+            }
+            auth => auth,
+        };
         if !self.parts.is_empty() {
             http.body = Some(BodyField::Known(Body::MultipartForm { data: self.parts }));
         } else if has_data && self.get {

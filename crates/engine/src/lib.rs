@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use collection::{
-    Auth, AuthField, Body, BodyField, HttpDetails, MultipartEntry, MultipartKind, MultipartValue,
-    ParamKind, Placement, Settings,
+    Auth, AuthField, Body, BodyField, FileEntry, GraphqlBody, HttpDetails, KeyValue,
+    MultipartEntry, MultipartKind, MultipartValue, ParamKind, Placement, Settings,
 };
 use reqwest::Url;
 use reqwest::blocking::RequestBuilder;
@@ -18,19 +18,29 @@ mod certificate;
 mod client;
 mod cookies;
 mod curl;
+mod digest;
 mod dynamic;
+mod hash;
+mod live;
+mod ntlm;
+mod oauth1;
 mod oauth2;
+mod signed;
 
 pub use authorization::{Authorization, code_challenge, start_authorization};
 pub use client::Tls;
 pub use cookies::Cookies;
 pub use curl::to_curl;
 pub use dynamic::iso_timestamp;
+pub use live::Live;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
+pub use signed::aws_files;
 
 pub type Variables = BTreeMap<String, String>;
 
 const NESTING: usize = 5;
+const SPARQL_TYPE: &str = "application/sparql-query";
+const FILE_TYPE: &str = "application/octet-stream";
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -42,6 +52,8 @@ pub struct Options {
     pub config: serde_json::Value,
     pub tls: Tls,
     pub cookies: Option<Cookies>,
+    pub aws_files: Vec<PathBuf>,
+    pub live: Option<Live>,
 }
 
 impl Default for Options {
@@ -55,6 +67,8 @@ impl Default for Options {
             config: serde_json::Value::Null,
             tls: Tls::default(),
             cookies: None,
+            aws_files: Vec::new(),
+            live: None,
         }
     }
 }
@@ -142,8 +156,14 @@ pub fn interpolate_text(text: &str, variables: &Variables) -> String {
 
 pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
     let mut http = http.clone();
-    if let Some(BodyField::Known(Body::Json { data })) = &mut http.body {
-        *data = fill(data, variables, NESTING, true);
+    let json = |text: &mut String| *text = fill(text, variables, NESTING, true);
+    match &mut http.body {
+        Some(BodyField::Known(Body::Json { data })) => json(data),
+        Some(BodyField::Known(Body::Graphql(body))) => [&mut body.query, &mut body.variables]
+            .into_iter()
+            .flatten()
+            .for_each(json),
+        _ => {}
     }
     let mut value = serde_json::to_value(http).expect("request is valid JSON");
     each_string(&mut value, &mut |text| {
@@ -272,19 +292,23 @@ pub enum EngineError {
     Request(String),
     #[error("The JSON body is not valid: {0}")]
     InvalidJson(String),
+    #[error("The GraphQL variables are not valid JSON: {0}")]
+    InvalidVariables(String),
     #[error("The file was not found: {0}")]
     FileNotFound(PathBuf),
     #[error("{0}")]
     Script(String),
     #[error("{0}")]
     Network(String),
+    #[error("{0}")]
+    Auth(String),
     #[error("OAuth 2: {0}")]
     OAuth2(String),
 }
 
 enum Payload {
     Empty,
-    Raw(String, &'static str),
+    Raw(reqwest::blocking::Body, &'static str),
     Form(Vec<(String, String)>),
     Multipart(Form),
 }
@@ -327,6 +351,39 @@ fn string_end(text: &str) -> usize {
         .map_or(text.len(), |end| end + 2)
 }
 
+fn graphql_variables(body: &GraphqlBody) -> String {
+    let text = strip_json_comments(body.variables.as_deref().unwrap_or_default());
+    if text.trim().is_empty() {
+        "{}".into()
+    } else {
+        text
+    }
+}
+
+fn graphql_text(body: &GraphqlBody) -> String {
+    let query = serde_json::Value::from(body.query.as_deref().unwrap_or_default());
+    format!(
+        "{{\"query\":{query},\"variables\":{}}}",
+        graphql_variables(body)
+    )
+}
+
+fn selected_file(files: &[FileEntry]) -> Option<&FileEntry> {
+    files.iter().find(|file| file.selected)
+}
+
+fn place_file_type(http: &mut HttpDetails) {
+    let Some(BodyField::Known(Body::File { data })) = &http.body else {
+        return;
+    };
+    let kind = selected_file(data).map(|file| file.content_type.clone());
+    if let Some(value) = kind.filter(|kind| !kind.is_empty()) {
+        http.headers
+            .retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
+        http.headers.push(header("Content-Type", value));
+    }
+}
+
 fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> {
     let Some(BodyField::Known(body)) = &http.body else {
         return Ok(Payload::Empty);
@@ -339,10 +396,26 @@ fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> 
             }
             serde_json::from_str::<serde_json::Value>(&data)
                 .map_err(|e| EngineError::InvalidJson(e.to_string()))?;
-            Payload::Raw(data, "application/json")
+            Payload::Raw(data.into(), "application/json")
         }
-        Body::Text { data } => Payload::Raw(data.clone(), "text/plain"),
-        Body::Xml { data } => Payload::Raw(data.clone(), "application/xml"),
+        Body::Text { data } => Payload::Raw(data.clone().into(), "text/plain"),
+        Body::Xml { data } => Payload::Raw(data.clone().into(), "application/xml"),
+        Body::Sparql { data } => Payload::Raw(data.clone().into(), SPARQL_TYPE),
+        Body::Graphql(body) => {
+            serde_json::from_str::<serde_json::Value>(&graphql_variables(body))
+                .map_err(|e| EngineError::InvalidVariables(e.to_string()))?;
+            Payload::Raw(graphql_text(body).into(), "application/json")
+        }
+        Body::File { data } => {
+            let content = match selected_file(data) {
+                Some(file) => {
+                    let path = base_dir.join(&file.file_path);
+                    std::fs::read(&path).map_err(|_| EngineError::FileNotFound(path))?
+                }
+                None => Vec::new(),
+            };
+            Payload::Raw(content.into(), FILE_TYPE)
+        }
         Body::FormUrlencoded { data } => Payload::Form(
             data.iter()
                 .filter(|e| enabled(e.disabled))
@@ -404,6 +477,19 @@ fn component(text: &str) -> String {
             }
         })
         .collect()
+}
+
+fn asks_for_login(method: &str, url: &Url, response: &reqwest::blocking::Response) -> bool {
+    let asked = response.url();
+    let same = asked == url || (method == "GET" && asked.origin() == url.origin());
+    response.status() == reqwest::StatusCode::UNAUTHORIZED && same
+}
+
+fn target(url: &Url) -> String {
+    match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_string(),
+    }
 }
 
 fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
@@ -478,6 +564,7 @@ pub fn send(
     let mut http = interpolate(http, &options.variables);
     oauth2::authorize(&mut http, base_dir, options)?;
     drop_replaced_header(&mut http);
+    place_file_type(&mut http);
     let url = build_url(&http, options.encode_url)?;
     if let Some(cookies) = &options.cookies {
         for header in &mut http.headers {
@@ -486,70 +573,126 @@ pub fn send(
             }
         }
     }
-    let http = &http;
+    place_wsse(&mut http)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
         .map_err(|_| EngineError::BadMethod(method_text.clone()))?;
-    let payload = payload(http, base_dir)?;
-    let has_content_type = http
-        .headers
-        .iter()
-        .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
-
     let mut builder = client::client(url.as_str(), base_dir, options)?;
     if let Some(cookies) = &options.cookies {
         builder = builder.cookie_provider(Arc::new(cookies.clone()));
     }
-    let result = builder
-        .redirect(options.redirect_policy())
-        .build()
-        .and_then(|client| {
-            let request = with_headers_and_auth(client.request(method, url), http);
-            let request = match payload {
-                Payload::Empty => request,
-                Payload::Raw(data, _) if has_content_type => request.body(data),
-                Payload::Raw(data, content_type) => {
-                    request.header(CONTENT_TYPE, content_type).body(data)
-                }
-                Payload::Form(pairs) => request.form(&pairs),
-                Payload::Multipart(form) => request.multipart(form),
-            };
-            let start = Instant::now();
-            let response = request.send()?;
-            let status = response.status();
-            let headers: Vec<(String, String)> = response
-                .headers()
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.to_string(),
-                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                    )
-                })
-                .collect();
-            let body = response.bytes()?.to_vec();
-            Ok((status, headers, body, start.elapsed()))
-        });
-    let (status, headers, body, duration) = result.map_err(request_error)?;
-
-    Ok(Response {
+    let ntlm = matches!(http.auth, Some(AuthField::Known(Auth::Ntlm { .. })));
+    if ntlm {
+        builder = builder.http1_only();
+    }
+    let redirect = if signed::is_signed(&http) {
+        reqwest::redirect::Policy::none()
+    } else {
+        options.redirect_policy()
+    };
+    let client = builder.redirect(redirect).build().map_err(request_error)?;
+    let start = Instant::now();
+    let first = client.request(method.clone(), url.clone());
+    let mut response = exchange(first, &http, base_dir, &options.aws_files)?;
+    if let Some(answer) = digest::answer(&http, &method_text, &url, &response)? {
+        http.headers.push(header("Authorization", answer));
+        let request = client.request(method, response.url().clone());
+        response = exchange(request, &http, base_dir, &options.aws_files)?;
+    } else if ntlm {
+        http.headers
+            .retain(|h| !h.name.eq_ignore_ascii_case("authorization"));
+        response = ntlm::answer(&http, &method_text, &url, response, |target, message| {
+            let mut signed = http.clone();
+            signed.headers.push(header("Authorization", message));
+            let request = client.request(method.clone(), target.clone());
+            exchange(request, &signed, base_dir, &options.aws_files)
+        })?;
+    }
+    let status = response.status();
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let mut result = Response {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or_default().to_string(),
-        duration,
-        size_bytes: body.len(),
+        duration: start.elapsed(),
+        size_bytes: 0,
         content_type: headers
             .iter()
             .find(|(k, _)| k == "content-type")
             .map(|(_, v)| v.clone()),
         cookies: cookies(&headers),
         headers,
-        body,
-    })
+        body: Vec::new(),
+    };
+    if live::is_stream(result.content_type.as_deref()) {
+        let live = options.live.as_ref();
+        return Ok(live::read(response, result, start, live, options.timeout));
+    }
+    result.body = response.bytes().map_err(request_error)?.to_vec();
+    result.duration = start.elapsed();
+    result.size_bytes = result.body.len();
+    Ok(result)
+}
+
+fn exchange(
+    request: RequestBuilder,
+    http: &HttpDetails,
+    base_dir: &Path,
+    aws_files: &[PathBuf],
+) -> Result<reqwest::blocking::Response, EngineError> {
+    let has_content_type = http
+        .headers
+        .iter()
+        .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
+    let request = with_headers_and_auth(request, http);
+    let request = match payload(http, base_dir)? {
+        Payload::Empty => request,
+        Payload::Raw(data, _) if has_content_type => request.body(data),
+        Payload::Raw(data, content_type) => request.header(CONTENT_TYPE, content_type).body(data),
+        Payload::Form(pairs) => request.form(&pairs),
+        Payload::Multipart(form) => request.multipart(form),
+    };
+    let (client, request) = request.build_split();
+    let mut request = request.map_err(request_error)?;
+    signed::sign(http, &mut request, base_dir, aws_files)?;
+    client.execute(request).map_err(request_error)
+}
+
+fn header(name: &str, value: String) -> KeyValue {
+    KeyValue {
+        name: name.into(),
+        value,
+        disabled: None,
+        other: Default::default(),
+    }
+}
+
+fn place_wsse(http: &mut HttpDetails) -> Result<(), EngineError> {
+    if let Some(AuthField::Known(Auth::Wsse { username, password })) = &http.auth {
+        let value = digest::wsse(
+            username.as_deref().unwrap_or_default(),
+            password.as_deref().unwrap_or_default(),
+        )?;
+        http.headers.push(header("X-WSSE", value));
+    }
+    Ok(())
 }
 
 fn drop_replaced_header(http: &mut HttpDetails) {
     let name = match &http.auth {
         Some(AuthField::Known(Auth::Basic { .. } | Auth::Bearer { .. })) => "authorization",
+        Some(AuthField::Known(Auth::Wsse { .. })) => "x-wsse",
+        Some(AuthField::Known(Auth::EdgeGrid(_) | Auth::Awsv4(_))) if signed::is_signed(http) => {
+            "authorization"
+        }
         Some(AuthField::Known(Auth::Apikey {
             key: Some(key),
             placement: None | Some(Placement::Header),
@@ -585,7 +728,7 @@ fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> Req
                 value,
                 placement: None | Some(Placement::Header),
             } => request.header(key, value.as_deref().unwrap_or_default()),
-            Auth::Apikey { .. } | Auth::Oauth2(_) => request,
+            _ => request,
         };
     }
     request

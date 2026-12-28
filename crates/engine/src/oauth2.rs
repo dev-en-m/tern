@@ -20,9 +20,9 @@ pub enum TokenState {
 }
 
 pub(crate) struct Token {
-    access: String,
-    refresh: Option<String>,
-    expires: Option<Instant>,
+    pub access: String,
+    pub refresh: Option<String>,
+    pub expires: Option<Instant>,
 }
 
 static TOKENS: LazyLock<Mutex<BTreeMap<String, Token>>> = LazyLock::new(Default::default);
@@ -31,9 +31,17 @@ fn key(config: &OAuth2) -> String {
     let credentials = config.credentials.clone().unwrap_or_default();
     let owner = config.resource_owner.clone().unwrap_or_default();
     format!(
-        "{:?}|{:?}|{:?}|{:?}",
-        config.flow, config.access_token_url, credentials.client_id, owner.username
+        "{:?}|{:?}|{:?}|{:?}|{:?}",
+        config.flow,
+        config.authorization_url,
+        config.access_token_url,
+        credentials.client_id,
+        owner.username
     )
+}
+
+pub(crate) fn expires_at(seconds: u64) -> Option<Instant> {
+    Instant::now().checked_add(Duration::from_secs(seconds))
 }
 
 fn expired(token: &Token) -> bool {
@@ -68,7 +76,7 @@ pub(crate) fn store(config: &OAuth2, token: Token) -> String {
 
 fn fetch_new(config: &OAuth2, base_dir: &Path, options: &Options) -> Result<String, EngineError> {
     let form = match config.flow {
-        OAuth2Flow::AuthorizationCode => {
+        OAuth2Flow::AuthorizationCode | OAuth2Flow::Implicit => {
             return Err(error(
                 "There is no token, and this flow needs a browser. Select Get token in the Auth tab.",
             ));
@@ -183,9 +191,7 @@ pub(crate) fn request(
     Ok(Token {
         access: access.into(),
         refresh: json["refresh_token"].as_str().map(Into::into),
-        expires: json["expires_in"]
-            .as_u64()
-            .map(|seconds| Instant::now() + Duration::from_secs(seconds)),
+        expires: json["expires_in"].as_u64().and_then(expires_at),
     })
 }
 

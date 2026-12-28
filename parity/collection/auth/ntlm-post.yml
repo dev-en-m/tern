@@ -1,0 +1,16 @@
+info:
+  name: ntlm-post
+  type: http
+  seq: 44
+
+http:
+  method: POST
+  url: "{{baseUrl}}/auth/ntlm-post"
+  body:
+    type: json
+    data: '{"a": 1}'
+  auth:
+    type: ntlm
+    username: "u{{userId}}"
+    password: parity-secret
+    domain: Office

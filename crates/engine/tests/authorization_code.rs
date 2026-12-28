@@ -50,6 +50,13 @@ fn visit(port: u16, target: &str) -> String {
     text
 }
 
+fn implicit(client: &str, port: u16, base: &str) -> HttpDetails {
+    serde_saphyr::from_str(&format!(
+        "url: {base}/me\nauth:\n  type: oauth2\n  flow: implicit\n  authorizationUrl: https://auth.test/authorize\n  callbackUrl: http://localhost:{port}/callback\n  scope: read\n  state: fixed\n  credentials:\n    clientId: {client}\n"
+    ))
+    .unwrap()
+}
+
 fn finish(
     authorization: Authorization,
     config: &OAuth2,
@@ -281,4 +288,89 @@ fn send_does_not_open_a_browser() {
     assert_eq!(error.to_string(), message);
     let error = get_token(&config(&request), Path::new("."), &options).unwrap_err();
     assert_eq!(error.to_string(), message);
+}
+
+#[test]
+fn implicit_flow() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.path("/me").header("authorization", "Bearer a+b");
+        then.status(200);
+    });
+    let port = free_port();
+    let request = implicit("implicit", port, &server.base_url());
+    let config = config(&request);
+    let authorization = start_authorization(&config).unwrap();
+    assert_eq!(
+        authorization.url,
+        format!(
+            "https://auth.test/authorize?response_type=token&client_id=implicit&redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback&scope=read&state=fixed"
+        )
+    );
+    finish(authorization, &config, WAIT, move || {
+        let page = visit(port, "/callback");
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert!(page.contains("?fragment&"), "{page}");
+        let page = visit(
+            port,
+            "/callback?fragment&access_token=a%2Bb&token_type=Bearer&expires_in=3600&state=fixed",
+        );
+        assert!(page.contains("Go back to Tern"), "{page}");
+        assert!(!page.contains("a%2Bb") && !page.contains("a+b"), "{page}");
+    })
+    .unwrap();
+    assert_eq!(token_state(&config), TokenState::Valid);
+    let response = send(&request, Path::new("."), &Options::default()).unwrap();
+    assert_eq!(response.status, 200);
+    let mut other = config.clone();
+    other.authorization_url = Some("https://other.test/authorize".into());
+    assert_eq!(token_state(&other), TokenState::Missing);
+    clear_token(&config);
+}
+
+#[test]
+fn implicit_flow_expires_and_fails() {
+    for (query, message) in [
+        (
+            "fragment&access_token=t&state=other",
+            "OAuth 2: The callback has the wrong state. Tern did not use it.",
+        ),
+        (
+            "fragment&",
+            "OAuth 2: The callback has the wrong state. Tern did not use it.",
+        ),
+        (
+            "error=access_denied&state=fixed",
+            "OAuth 2: The provider refused the request: access_denied",
+        ),
+        (
+            "fragment&state=fixed",
+            "OAuth 2: The callback has no access_token.",
+        ),
+    ] {
+        let port = free_port();
+        let config = config(&implicit("implicit-bad", port, "http://127.0.0.1:1"));
+        let authorization = start_authorization(&config).unwrap();
+        let result = finish(authorization, &config, WAIT, move || {
+            visit(port, &format!("/callback?{query}"));
+        });
+        assert_eq!(result.unwrap_err().to_string(), message);
+        assert_eq!(token_state(&config), TokenState::Missing);
+    }
+
+    let port = free_port();
+    let request = implicit("implicit-old", port, "http://127.0.0.1:1");
+    let config = config(&request);
+    let authorization = start_authorization(&config).unwrap();
+    finish(authorization, &config, WAIT, move || {
+        visit(
+            port,
+            "/callback?fragment&access_token=t&expires_in=0&state=fixed",
+        );
+    })
+    .unwrap();
+    assert_eq!(token_state(&config), TokenState::Expired);
+    let error = send(&request, Path::new("."), &Options::default()).unwrap_err();
+    assert!(error.to_string().contains("needs a browser"), "{error}");
+    clear_token(&config);
 }

@@ -2,8 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use collection::{
-    Auth, AuthField, Body, BodyField, CredentialPlacement, LoadError, MultipartKind,
-    MultipartValue, OAuth2Flow, ParamKind, Placement, RequestFile, TokenPlacement, load_request,
+    Auth, AuthField, Body, BodyField, CredentialPlacement, GraphqlBody, HttpDetails, LoadError,
+    MultipartKind, MultipartValue, OAuth2Flow, ParamKind, Placement, RequestFile, TokenPlacement,
+    load_request, save_request,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -131,10 +132,23 @@ fn loads_each_auth_type() {
 
 #[test]
 fn unknown_auth_does_not_fail() {
-    match auth("oauth2-implicit.yml") {
-        AuthField::Unsupported(value) => assert_eq!(value["flow"], "implicit"),
+    let auth: AuthField = serde_saphyr::from_str("type: oauth2\nflow: device\n").unwrap();
+    match auth {
+        AuthField::Unsupported(value) => assert_eq!(value["flow"], "device"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn oauth2_implicit() {
+    let AuthField::Known(Auth::Oauth2(config)) = auth("oauth2-implicit.yml") else {
+        panic!("not oauth2");
+    };
+    assert_eq!(config.flow, OAuth2Flow::Implicit);
+    assert_eq!(
+        config.authorization_url.as_deref(),
+        Some("https://auth.example.com/authorize")
+    );
 }
 
 #[test]
@@ -183,13 +197,11 @@ fn oauth2_password_loads() {
 
 #[test]
 fn unknown_body_does_not_fail() {
-    match body("sparql-body.yml") {
-        BodyField::Unsupported(value) => assert_eq!(value["type"], "sparql"),
-        other => panic!("{other:?}"),
-    }
-    match body("body-variants.yml") {
-        BodyField::Unsupported(value) => assert_eq!(value[0]["title"], "Small"),
-        other => panic!("{other:?}"),
+    let list = "[{title: A, body: {type: new}}, {title: B, body: {type: text, data: x}}]";
+    for text in ["{type: new, data: x}", list] {
+        let field: BodyField = serde_saphyr::from_str(text).unwrap();
+        assert!(matches!(field, BodyField::Unsupported(_)), "{field:?}");
+        assert_eq!(field.clone().selected(), Some(field));
     }
 }
 
@@ -256,4 +268,128 @@ fn oauth2_authorization_code_keeps_every_key() {
     );
     let before: serde_json::Value = serde_saphyr::from_str(yaml).unwrap();
     assert_eq!(serde_json::to_value(&auth).unwrap(), before);
+}
+
+#[test]
+fn file_and_sparql_bodies_load_and_save() {
+    let sparql = body("sparql-body.yml");
+    assert!(matches!(&sparql, BodyField::Known(Body::Sparql { data }) if data.contains("SELECT")));
+    let text = "{type: file, data: [{filePath: a.png, contentType: image/png, selected: true, description: d}, {filePath: b, new: 1}]}";
+    let field: BodyField = serde_saphyr::from_str(text).unwrap();
+    let BodyField::Known(Body::File { data }) = &field else {
+        panic!("{field:?}");
+    };
+    assert_eq!(data[0].file_path, "a.png");
+    assert_eq!(data[0].content_type, "image/png");
+    assert!(data[0].selected && !data[1].selected);
+    assert_eq!(
+        serde_json::to_value(&field).unwrap(),
+        serde_json::json!({"type": "file", "data": [
+            {"filePath": "a.png", "contentType": "image/png", "selected": true, "description": "d"},
+            {"filePath": "b", "contentType": "", "selected": false, "new": 1},
+        ]})
+    );
+}
+
+#[test]
+fn an_empty_form_has_no_data() {
+    for kind in ["form-urlencoded", "multipart-form", "file"] {
+        let value = serde_json::json!({ "type": kind });
+        let field: BodyField = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(field, BodyField::Known(_)), "{field:?}");
+        assert_eq!(serde_json::to_value(&field).unwrap(), value);
+    }
+}
+
+#[test]
+fn variants_give_the_selected_body() {
+    let text = |data: &str| Some(BodyField::Known(Body::Text { data: data.into() }));
+    for (list, expected) in [
+        (
+            "[{title: A, body: {type: text, data: a}}, {title: B, selected: true, body: {type: text, data: b}}]",
+            text("b"),
+        ),
+        (
+            "[{title: A, body: {type: text, data: a}}, {title: B, selected: false, body: {type: text, data: b}}]",
+            text("a"),
+        ),
+        ("[]", None),
+    ] {
+        let field: BodyField = serde_saphyr::from_str(list).unwrap();
+        assert!(matches!(field, BodyField::Variants(_)), "{field:?}");
+        assert_eq!(field.selected(), expected);
+    }
+    assert!(
+        matches!(body("body-variants.yml").selected(), Some(BodyField::Known(Body::Json { data })) if data.contains("\"A\""))
+    );
+}
+
+#[test]
+fn graphql_requests_load_and_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("q.yml");
+    let empty = Some(BodyField::Known(Body::Graphql(GraphqlBody::default())));
+    for (graphql, query) in [
+        (
+            "{url: u, new: 1, body: {query: a, variables: '{}', more: 2}, auth: inherit}",
+            Some("a"),
+        ),
+        ("{url: u, method: GET, body: {variables: '{}'}}", None),
+        (
+            "{body: [{title: A, body: {query: a}}, {title: B, selected: true, body: {query: b}}]}",
+            Some("b"),
+        ),
+        ("{url: u}", None),
+    ] {
+        let text = format!("info: {{name: q, type: graphql}}\ngraphql: {graphql}\nruntime: {{}}\n");
+        std::fs::write(&path, &text).unwrap();
+        let file = load_request(&path).unwrap();
+        assert!(file.is_graphql() && file.http.is_none());
+        let request = file.request();
+        let method = if graphql.contains("GET") {
+            "GET"
+        } else {
+            "POST"
+        };
+        assert_eq!(request.method.as_deref(), Some(method));
+        let Some(BodyField::Known(Body::Graphql(body))) =
+            request.body.clone().and_then(BodyField::selected)
+        else {
+            panic!("{request:?}");
+        };
+        assert_eq!(body.query.as_deref(), query);
+        save_request(&path, &file).unwrap();
+        let read = |text: &str| serde_saphyr::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(read(&std::fs::read_to_string(&path).unwrap()), read(&text));
+    }
+    let mut file: RequestFile =
+        serde_saphyr::from_str("info: {name: q, type: graphql}\ngraphql: {body: 5}\n").unwrap();
+    assert!(matches!(
+        file.request().body,
+        Some(BodyField::Unsupported(_))
+    ));
+    file.set_request(HttpDetails {
+        body: empty,
+        ..Default::default()
+    });
+    save_request(&path, &file).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("body"));
+    let error = serde_saphyr::from_str::<RequestFile>("graphql: {url: [1]}\n").unwrap_err();
+    assert!(!error.to_string().is_empty());
+}
+
+#[test]
+fn a_new_graphql_request_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = collection::create_graphql_request(dir.path(), "All Users").unwrap();
+    assert!(path.ends_with("all-users.yml"));
+    let mut file = load_request(&path).unwrap();
+    assert!(file.is_graphql());
+    assert_eq!(file.graphql.as_ref().unwrap().url.as_deref(), Some(""));
+    let request = HttpDetails::default();
+    file.set_request(request.clone());
+    assert_eq!(file.graphql, Some(request.clone()));
+    let mut http = RequestFile::default();
+    http.set_request(request.clone());
+    assert_eq!(http.http, Some(request));
 }
