@@ -1493,7 +1493,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 
 | No | Branch | Target | Status |
 |---|---|---|---|
-| 1 | `feature/request-tabs` | Request tabs for variables, scripts, assertions, tests and docs. Tags in the Settings tab. | |
+| 1 | `feature/request-tabs` | Request tabs for variables, scripts, assertions, tests and docs. Tags in the Settings tab. | Done |
 | 2 | `feature/item-settings` | A settings window for the collection and for a folder: headers, auth, variables, scripts, tests, docs, tags and request settings. | |
 | 3 | `feature/network-settings` | The proxy and the client certificates of the collection. A control for the parent of an environment. | |
 | 4 | `feature/tree-edit` | Duplicate a request or a folder. Move it up, down, or into a different folder. | |

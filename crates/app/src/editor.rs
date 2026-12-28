@@ -681,10 +681,8 @@ fn number_field(ui: &mut Ui, value: &mut Option<Value>, label: &str) {
         Some(Value::String(text)) => text.clone(),
         Some(other) => other.to_string(),
     };
-    let edit = TextEdit::singleline(&mut text)
-        .hint_text("default")
-        .desired_width(80.0);
-    if ui.add(edit).accessible_name(label).changed() {
+    let edit = TextEdit::singleline(&mut text).hint_text("default");
+    if add_field(ui, 80.0, edit).accessible_name(label).changed() {
         let text = text.trim();
         if text.is_empty() {
             *value = None;
