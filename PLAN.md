@@ -1488,3 +1488,41 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | 1.5 | All four are complete. The comparison test sends 56 requests with each program and finds no new difference. |
 
 - [x] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.
+
+### 15.7 Version 1.6: edit all in the window
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/request-tabs` | Request tabs for variables, scripts, assertions, tests and docs. Tags in the Settings tab. | Done |
+| 2 | `feature/item-settings` | A settings window for the collection and for a folder: headers, auth, variables, scripts, tests, docs, tags and request settings. | |
+| 3 | `feature/network-settings` | The proxy and the client certificates of the collection. A control for the parent of an environment. | |
+| 4 | `feature/tree-edit` | Duplicate a request or a folder. Move it up, down, or into a different folder. | |
+| 5 | `feature/search` | A filter for the tree, and a search in the response body. | |
+
+Target 1 comes first, because target 2 uses the same editors.
+
+The rules for all targets:
+
+- Tern writes a file only after the user changes something and saves. To look at a tab does not mark a request as changed.
+- Tern writes the same format as Bruno 4.4.0. The reference is `@usebruno/filestore`, in the folder `src/formats/yml`.
+- Fields that Tern does not show stay in the file, for example `description`.
+
+Design of target 1, request tabs:
+
+- `app`: the module `details.rs` has one function for each part. Each function gets the data only, not the request, so target 2 can use it for a folder.
+- Variables tab: the variables before the request (`runtime.variables`) and the variables after the response (`set-variable` actions). An action that Tern cannot run shows as text and stays in the file.
+- `Variable::set_text` keeps the type of a typed value (`type` and `data`) and the other variants of a value list. The environment editor uses it too. Before, an edit there removed them.
+- Scripts tab: one field for the script before the request, and one for the script after the response. Tests tab: one field. A file with more than one script of the same type shows one field for each. An empty field removes the script.
+- Assertions tab: expression, operator and value. The value field shows only for an operator that uses a value.
+- Docs tab: the Markdown text. Tern does not show it formatted. A `docs` object with `content` stays an object.
+- Tags are in the Settings tab. A tag has no space at its start or end, and is in the list one time.
+
+| Test | What it checks |
+|---|---|
+| `set_text_keeps_the_type_and_the_variants` | Typed values, value lists and simple values. |
+| `variables_can_be_edited`, `actions_can_be_edited` | Add, change, disable, remove. An action that is not supported stays. |
+| `scripts_can_be_edited`, `tests_can_be_edited` | A new script, a change, two scripts of one type, and an empty text. |
+| `assertions_can_be_edited` | The value field for an operator with a value and without a value. |
+| `docs_can_be_edited`, `tags_can_be_edited` | A text, an object, an empty text, and a tag that is in the list already. |
+| `a_look_at_each_tab_changes_nothing` | No change in the request after a visit to each tab. |
+| `edits_in_the_new_tabs_are_saved` | The window saves the file, and the file loads again with the change. |

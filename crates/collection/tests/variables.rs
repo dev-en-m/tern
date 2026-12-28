@@ -164,3 +164,31 @@ fn request_outside_any_folder_uses_collection_and_environment() {
     assert_eq!(vars["a"], "root");
     assert!(collection.folders(&path).is_empty());
 }
+
+#[test]
+fn set_text_keeps_the_type_and_the_variants() {
+    for (old, new) in [
+        (json!(null), json!("x")),
+        (json!(5), json!("x")),
+        (json!([]), json!("x")),
+        (json!({"other": 1}), json!("x")),
+        (
+            json!({"type": "number", "data": "5"}),
+            json!({"type": "number", "data": "x"}),
+        ),
+        (
+            json!([{"title": "a", "value": "1"}, {"title": "b", "value": {"type": "number", "data": "2"}, "selected": true}]),
+            json!([{"title": "a", "value": "1"}, {"title": "b", "value": {"type": "number", "data": "x"}, "selected": true}]),
+        ),
+        (
+            json!([{"value": "1"}, {"value": "2"}]),
+            json!([{"value": "x"}, {"value": "2"}]),
+        ),
+    ] {
+        let mut variable: Variable = serde_json::from_value(json!({ "name": "v" })).unwrap();
+        variable.value = Some(old);
+        variable.set_text("x".into());
+        assert_eq!(variable.value, Some(new));
+        assert_eq!(variable.text().as_deref(), Some("x"));
+    }
+}

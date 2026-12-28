@@ -1,10 +1,12 @@
 use collection::{
     Auth, AuthField, AuthSource, Body, BodyField, HttpDetails, InheritedSettings, KeyValue,
     MultipartEntry, MultipartKind, MultipartValue, OAuth2, OAuth2Flow, Param, ParamKind, Placement,
-    Settings,
+    RequestFile, Settings,
 };
 use eframe::egui::{self, TextEdit, Ui};
 use serde_json::Value;
+
+use crate::details;
 
 pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -15,8 +17,26 @@ pub enum Tab {
     Headers,
     Body,
     Auth,
+    Variables,
+    Scripts,
+    Assertions,
+    Tests,
+    Docs,
     Settings,
 }
+
+pub const TABS: [(Tab, &str); 10] = [
+    (Tab::Params, "Params"),
+    (Tab::Headers, "Headers"),
+    (Tab::Body, "Body"),
+    (Tab::Auth, "Auth"),
+    (Tab::Variables, "Variables"),
+    (Tab::Scripts, "Scripts"),
+    (Tab::Assertions, "Assertions"),
+    (Tab::Tests, "Tests"),
+    (Tab::Docs, "Docs"),
+    (Tab::Settings, "Settings"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyKind {
@@ -168,7 +188,7 @@ pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
     Some(AuthField::Known(auth))
 }
 
-fn enabled_checkbox(ui: &mut Ui, disabled: &mut Option<bool>) {
+pub fn enabled_checkbox(ui: &mut Ui, disabled: &mut Option<bool>) {
     let mut enabled = *disabled != Some(true);
     if ui
         .checkbox(&mut enabled, "")
@@ -192,7 +212,7 @@ const NAME_SHARE: f32 = 0.3;
 ///
 /// `reserved` is the width of the other widgets in the row. The two fields share
 /// the remaining width of `ui`, and neither field is narrower than `MIN_FIELD_WIDTH`.
-fn field_widths(ui: &Ui, reserved: f32) -> (f32, f32) {
+pub fn field_widths(ui: &Ui, reserved: f32) -> (f32, f32) {
     let free = (ui.available_width() - reserved - ROW_RESERVE).max(2.0 * MIN_FIELD_WIDTH);
     let name = (free * NAME_SHARE).max(MIN_FIELD_WIDTH);
     (name, free - name)
@@ -223,7 +243,7 @@ fn text_option(ui: &mut Ui, value: &mut Option<String>, hint: &str, password: bo
     }
 }
 
-fn rows<T>(
+pub fn rows<T>(
     ui: &mut Ui,
     id: &str,
     rows: &mut Vec<T>,
@@ -661,10 +681,8 @@ fn number_field(ui: &mut Ui, value: &mut Option<Value>, label: &str) {
         Some(Value::String(text)) => text.clone(),
         Some(other) => other.to_string(),
     };
-    let edit = TextEdit::singleline(&mut text)
-        .hint_text("default")
-        .desired_width(80.0);
-    if ui.add(edit).accessible_name(label).changed() {
+    let edit = TextEdit::singleline(&mut text).hint_text("default");
+    if add_field(ui, 80.0, edit).accessible_name(label).changed() {
         let text = text.trim();
         if text.is_empty() {
             *value = None;
@@ -745,18 +763,16 @@ pub fn request_line(ui: &mut Ui, http: &mut HttpDetails) {
 pub fn show(
     ui: &mut Ui,
     http: &mut HttpDetails,
-    request_settings: &mut Option<Settings>,
+    file: &mut RequestFile,
     tab: &mut Tab,
     inherited: &str,
     inherited_settings: &InheritedSettings,
     inherited_headers: &[(KeyValue, AuthSource)],
 ) {
-    ui.horizontal(|ui| {
-        ui.selectable_value(tab, Tab::Params, "Params");
-        ui.selectable_value(tab, Tab::Headers, "Headers");
-        ui.selectable_value(tab, Tab::Body, "Body");
-        ui.selectable_value(tab, Tab::Auth, "Auth");
-        ui.selectable_value(tab, Tab::Settings, "Settings");
+    ui.horizontal_wrapped(|ui| {
+        for (option, label) in TABS {
+            ui.selectable_value(tab, option, label);
+        }
     });
     ui.add_space(4.0);
     match tab {
@@ -767,7 +783,24 @@ pub fn show(
         }
         Tab::Body => body(ui, &mut http.body),
         Tab::Auth => auth(ui, &mut http.auth, inherited),
-        Tab::Settings => settings(ui, request_settings, inherited_settings),
+        Tab::Variables => details::edit_runtime(&mut file.runtime, |runtime| {
+            details::all_variables(ui, &mut runtime.variables, &mut runtime.other);
+        }),
+        Tab::Scripts => details::edit_runtime(&mut file.runtime, |runtime| {
+            details::scripts(ui, &mut runtime.scripts);
+        }),
+        Tab::Assertions => details::edit_runtime(&mut file.runtime, |runtime| {
+            details::assertions(ui, &mut runtime.assertions);
+        }),
+        Tab::Tests => details::edit_runtime(&mut file.runtime, |runtime| {
+            details::script(ui, &mut runtime.scripts, "tests", "Tests text");
+        }),
+        Tab::Docs => details::docs(ui, &mut file.other),
+        Tab::Settings => {
+            settings(ui, &mut file.settings, inherited_settings);
+            ui.add_space(8.0);
+            details::tags(ui, &mut file.info, "http");
+        }
     }
 }
 
@@ -778,7 +811,7 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    type State = (HttpDetails, Tab, Option<Settings>);
+    type State = (HttpDetails, Tab, RequestFile);
 
     fn harness(yaml: &str, tab: Tab) -> Harness<'static, State> {
         let http: HttpDetails = serde_saphyr::from_str(yaml).unwrap();
@@ -791,19 +824,26 @@ mod tests {
         settings: Option<Settings>,
     ) -> Harness<'static, State> {
         Harness::new_ui_state(
-            |ui, (http, tab, settings): &mut State| {
+            |ui, (http, tab, file): &mut State| {
                 ui.horizontal(|ui| request_line(ui, http));
                 show(
                     ui,
                     http,
-                    settings,
+                    file,
                     tab,
                     "Inherited from the collection: no auth.",
                     &InheritedSettings::default(),
                     &[],
                 );
             },
-            (http, tab, settings),
+            (
+                http,
+                tab,
+                RequestFile {
+                    settings,
+                    ..Default::default()
+                },
+            ),
         )
     }
 
@@ -907,24 +947,22 @@ mod tests {
         );
     }
 
-    type WidthState = (HttpDetails, Tab, Option<Settings>, f32, f32);
+    type WidthState = (HttpDetails, Tab, RequestFile, f32, f32);
 
     fn used_width(tab: Tab, steps: &[&str]) -> f32 {
         let mut harness = Harness::new_ui_state(
-            |ui, (http, tab, settings, used, free): &mut WidthState| {
+            |ui, (http, tab, file, used, free): &mut WidthState| {
                 *free = ui.available_width();
-                show(
-                    ui,
-                    http,
-                    settings,
-                    tab,
-                    "",
-                    &InheritedSettings::default(),
-                    &[],
-                );
+                show(ui, http, file, tab, "", &InheritedSettings::default(), &[]);
                 *used = ui.min_rect().width();
             },
-            (HttpDetails::default(), tab, None, 0.0, 0.0),
+            (
+                HttpDetails::default(),
+                tab,
+                RequestFile::default(),
+                0.0,
+                0.0,
+            ),
         );
         for step in steps {
             harness.get_by_label(step).click();
@@ -1214,14 +1252,14 @@ mod tests {
     }
 
     fn settings_of(harness: &Harness<'static, State>) -> Settings {
-        harness.state().2.clone().unwrap()
+        harness.state().2.settings.clone().unwrap()
     }
 
     #[test]
     fn settings_tab_edits_each_value() {
         let mut harness = with_settings(HttpDetails::default(), Tab::Settings, None);
         assert_eq!(field(&harness, "Timeout", 0).value().as_deref(), Some(""));
-        assert!(harness.state().2.is_none());
+        assert!(harness.state().2.settings.is_none());
         type_into(&mut harness, "Timeout", 0, "250");
         assert_eq!(settings_of(&harness).timeout_ms(), Some(250));
         type_into(&mut harness, "Max redirects", 0, "2");
