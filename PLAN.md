@@ -1603,7 +1603,7 @@ Design of target 5, filter and search:
 | 3 | `feature/digest-wsse` | Digest and WSSE auth. | Done |
 | 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Done |
 | 5 | `feature/oauth1` | OAuth 1. | Done |
-| 6 | `feature/ntlm` | NTLM. | Open |
+| 6 | `feature/ntlm` | NTLM. | Done |
 | 7 | `feature/streams` | Server-sent events, and the OAuth 2 implicit flow. | Open |
 
 The bodies come first, because Tern sends these requests without their body. GraphQL is next, because Tern skips such requests. The design of each target is written before its code starts.
@@ -1705,3 +1705,22 @@ Design of target 5, OAuth 1:
 | `rsa_signatures_agree_with_openssl`, `oauth1_signs_with_a_private_key` | Each RSA type, a key as text and as a file, and errors. |
 | `oauth1_makes_its_own_nonce_and_time`, `oauth1_adds_parameters_to_the_body` | The request on the server, an own header, and a body that is not a form. |
 | `oauth1_can_be_edited`, `oauth1_is_not_in_a_curl_command` | The Auth tab and the message after a copy. |
+
+Design of target 6, NTLM:
+
+- Tern sends the request without NTLM. When the server answers 401 and offers `NTLM`, Tern sends the request two more times: with the first message, and with the answer to the challenge. Bruno does the same.
+- The server knows the user by the connection. Tern reads each response to its end, so all requests use one connection, and it uses HTTP/1.1.
+- `engine`: the module `ntlm.rs` makes the messages. It supports only NTLMv2. Bruno also has the old type, but its result is wrong. AWS-LC has the hash functions MD4 and MD5.
+- Tern does not send the name of the computer. Bruno sends it.
+- Tern uses the time of the server when the challenge has one.
+- After a redirect, the rules of Digest apply: a GET request, and only the same server. Tern then signs in again for the new address.
+- Tern does not sign in when the user name is empty. A wrong password gives the 401 response after one try.
+- "Copy as cURL" writes `--ntlm`, and the import reads it. The domain is a part of the user name there.
+
+| Test | What it checks |
+|---|---|
+| `the_ntlm_example_of_microsoft` | The NTLMv2 example of the Microsoft document MS-NLMP. |
+| `the_time_of_the_server_is_used`, `broken_challenges` | The parts of the challenge, and data that is not valid. |
+| `ntlm_answers_on_one_connection` | The order, the body, an own header, and 100 more requests on a server that checks the connection. |
+| `ntlm_stops_after_a_wrong_login`, `ntlm_signs_in_again_after_a_redirect` | A wrong password, a broken challenge, an empty user name, and a redirect. |
+| `ntlm_can_be_edited`, `ntlm_in_a_curl_command` | The Auth tab, copy and import, and curl on the same test server. |

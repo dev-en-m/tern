@@ -8,6 +8,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,9 +24,16 @@ CLIENT_HEADERS = {
     "request-start-time",
     "transfer-encoding",
     "user-agent",
+    "x-retry",
 }
 PASSWORD = "parity-secret"
 CHALLENGE = 'Digest realm="parity", nonce="abc123", opaque="xyz"'
+NT_HASH = bytes.fromhex("da831d53d80d2512443a71444155bf34")
+SERVER_NONCE = b"8 bytes."
+NTLM_INFO = struct.pack("<HH", 2, 12) + "Office".encode("utf-16-le") + bytes(4)
+NTLM_CHALLENGE = b"NTLMSSP\0" + struct.pack(
+    "<IHHII8s8xHHI", 2, 0, 0, 48, 0x00888205, SERVER_NONCE, len(NTLM_INFO), len(NTLM_INFO), 48
+) + NTLM_INFO
 DEFAULT_ACCEPT = {"*/*", "application/json, text/plain, */*"}
 KNOWN = {
     "/url/query-encoded": "Tern encodes & in the value of a parameter. Bruno splits the parameter.",
@@ -104,7 +112,21 @@ def right_edgegrid(method, target, headers, body, value):
     return encode(hmac256(key, text)) == signature
 
 
+def checked_ntlm(value):
+    data = base64.b64decode(value.partition(" ")[2])
+    if data[8:9] == b"\1":
+        return "NTLM hello"
+    parts = [data[start:start + size] for size, _, start in struct.iter_unpack("<HHI", data[12:44])]
+    _, proof, domain, name = parts
+    user = name.decode("utf-16-le").upper().encode("utf-16-le")
+    key = hmac.new(NT_HASH, user + domain, "md5").digest()
+    right = hmac.new(key, SERVER_NONCE + proof[16:], "md5").digest() == proof[:16]
+    return f"NTLM {'RIGHT' if right else 'WRONG'} {domain.decode('utf-16-le')} {name.decode('utf-16-le')}"
+
+
 def checked_signature(method, target, headers, body, value):
+    if value.startswith("NTLM "):
+        return checked_ntlm(value)
     fields = {name.lower(): text for name, text in headers}
     if value.startswith("AWS4-") and right_aws(method, target, fields, body, value):
         credential = re.search(r"Credential=([^/]+)/\d+/(\S+),", value)
@@ -188,7 +210,12 @@ class Server:
                     data = {"access_token": "parity-token", "token_type": "Bearer", "expires_in": 3600}
                 payload = json.dumps(data).encode()
                 asks = "/digest" in path and "Authorization" not in self.headers
-                self.send_response(401 if asks else 302 if path.endswith("/start") else 200)
+                hello = log[-1]["headers"][:1] == [("authorization", "NTLM hello")]
+                login = "/ntlm" in path and (hello or "Authorization" not in self.headers)
+                self.send_response(401 if asks or login else 302 if path.endswith("/start") else 200)
+                if login:
+                    code = f" {base64.b64encode(NTLM_CHALLENGE).decode()}" if hello else ""
+                    self.send_header("WWW-Authenticate", f"NTLM{code}")
                 if asks:
                     qop = "" if path.endswith("-no-qop") else ', qop="auth"'
                     self.send_header("WWW-Authenticate", CHALLENGE + qop)

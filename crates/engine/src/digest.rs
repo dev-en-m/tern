@@ -3,13 +3,13 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use collection::{Auth, AuthField, HttpDetails};
+use reqwest::Url;
 use reqwest::blocking::Response;
 use reqwest::header::WWW_AUTHENTICATE;
-use reqwest::{StatusCode, Url};
 
 use crate::authorization::random;
 use crate::hash::{Hash, hex};
-use crate::{EngineError, dynamic, enabled, string_end, target};
+use crate::{EngineError, asks_for_login, dynamic, enabled, string_end, target};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Challenge {
@@ -129,12 +129,7 @@ pub fn answer(
         .headers
         .iter()
         .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("authorization"));
-    let redirected = asked != url && (method != "GET" || asked.origin() != url.origin());
-    if response.status() != StatusCode::UNAUTHORIZED
-        || own_header
-        || redirected
-        || username.is_empty()
-    {
+    if !asks_for_login(method, url, response) || own_header || username.is_empty() {
         return Ok(None);
     }
     let challenge = response

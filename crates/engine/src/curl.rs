@@ -113,6 +113,25 @@ pub fn to_curl(
     }
     if let Some(AuthField::Known(auth)) = &http.auth {
         match auth {
+            Auth::Ntlm {
+                username,
+                password,
+                domain,
+            } => {
+                let domain = match signed::filled(domain) {
+                    Some(domain) => format!("{domain}\\"),
+                    None => String::new(),
+                };
+                args.push(("--ntlm", String::new()));
+                args.push((
+                    "--user",
+                    format!(
+                        "{domain}{}:{}",
+                        username.as_deref().unwrap_or_default(),
+                        password.as_deref().unwrap_or_default()
+                    ),
+                ));
+            }
             Auth::Basic { username, password } | Auth::Digest { username, password } => {
                 args.push((
                     "--user",
@@ -220,7 +239,10 @@ pub fn to_curl(
     };
     let mut lines = vec![format!("curl {}", restore(url.as_str()))];
     for (flag, value) in &args {
-        let takes_value = !matches!(*flag, "--globoff" | "--location" | "--head" | "--digest");
+        let takes_value = !matches!(
+            *flag,
+            "--globoff" | "--location" | "--head" | "--digest" | "--ntlm"
+        );
         lines.push(if takes_value {
             format!("{flag} {}", restore(value))
         } else {

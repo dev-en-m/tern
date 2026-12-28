@@ -21,6 +21,7 @@ mod curl;
 mod digest;
 mod dynamic;
 mod hash;
+mod ntlm;
 mod oauth1;
 mod oauth2;
 mod signed;
@@ -474,6 +475,12 @@ fn component(text: &str) -> String {
         .collect()
 }
 
+fn asks_for_login(method: &str, url: &Url, response: &reqwest::blocking::Response) -> bool {
+    let asked = response.url();
+    let same = asked == url || (method == "GET" && asked.origin() == url.origin());
+    response.status() == reqwest::StatusCode::UNAUTHORIZED && same
+}
+
 fn target(url: &Url) -> String {
     match url.query() {
         Some(query) => format!("{}?{query}", url.path()),
@@ -570,6 +577,10 @@ pub fn send(
     if let Some(cookies) = &options.cookies {
         builder = builder.cookie_provider(Arc::new(cookies.clone()));
     }
+    let ntlm = matches!(http.auth, Some(AuthField::Known(Auth::Ntlm { .. })));
+    if ntlm {
+        builder = builder.http1_only();
+    }
     let redirect = if signed::is_signed(&http) {
         reqwest::redirect::Policy::none()
     } else {
@@ -583,6 +594,15 @@ pub fn send(
         http.headers.push(header("Authorization", answer));
         let request = client.request(method, response.url().clone());
         response = exchange(request, &http, base_dir, &options.aws_files)?;
+    } else if ntlm {
+        http.headers
+            .retain(|h| !h.name.eq_ignore_ascii_case("authorization"));
+        response = ntlm::answer(&http, &method_text, &url, response, |target, message| {
+            let mut signed = http.clone();
+            signed.headers.push(header("Authorization", message));
+            let request = client.request(method.clone(), target.clone());
+            exchange(request, &signed, base_dir, &options.aws_files)
+        })?;
     }
     let status = response.status();
     let headers: Vec<(String, String)> = response
