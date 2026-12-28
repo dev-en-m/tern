@@ -423,6 +423,7 @@ pub fn send(
 ) -> Result<Response, EngineError> {
     let mut http = interpolate(http, &options.variables);
     oauth2::authorize(&mut http, base_dir, options)?;
+    drop_replaced_header(&mut http);
     let http = &http;
     let url = build_url(http, options.encode_url)?;
     let method_text = http.method.as_deref().unwrap_or("GET").to_uppercase();
@@ -479,6 +480,19 @@ pub fn send(
         headers,
         body,
     })
+}
+
+fn drop_replaced_header(http: &mut HttpDetails) {
+    let name = match &http.auth {
+        Some(AuthField::Known(Auth::Basic { .. } | Auth::Bearer { .. })) => "authorization",
+        Some(AuthField::Known(Auth::Apikey {
+            key: Some(key),
+            placement: None | Some(Placement::Header),
+            ..
+        })) => key,
+        _ => return,
+    };
+    http.headers.retain(|h| !h.name.eq_ignore_ascii_case(name));
 }
 
 fn request_error(e: reqwest::Error) -> EngineError {

@@ -216,10 +216,14 @@ fn run(args: Args) -> Result<bool, String> {
             thread::sleep(args.delay);
         }
         let label = job.label.clone();
+        let warning = runner::unused_message(job.unused());
         let result = runner::run_job(job, &root, &mut state);
         mask.add_changes(&state.env_changes);
         let entry = Entry::new(label, result, &mask);
         show(&entry);
+        if let Some(warning) = warning {
+            say(&format!("  warning: {warning}"));
+        }
         let stop = args.bail && entry.failed();
         entries.push(entry);
         if stop {

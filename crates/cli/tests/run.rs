@@ -208,6 +208,26 @@ fn skipped_requests_do_not_fail_a_run() {
 }
 
 #[test]
+fn unused_parts_give_a_warning() {
+    let server = server();
+    let dir = collection(&[(
+        "a.yml",
+        &format!(
+            "info:\n  name: A\nhttp:\n  url: {}\nruntime:\n  actions:\n    - type: set-variable\n",
+            server.url("/ok")
+        ),
+    )]);
+    let run = tern(&["run", text(dir.path())]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.out
+            .contains("  warning: Tern does not use these parts of the request: actions.\n"),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
 fn an_unknown_operator_fails_the_run() {
     let server = server();
     let dir = collection(&[(

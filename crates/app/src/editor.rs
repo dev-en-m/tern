@@ -281,6 +281,37 @@ fn key_values(ui: &mut Ui, id: &str, entries: &mut Vec<KeyValue>, add_label: &st
     );
 }
 
+fn show_inherited_headers(ui: &mut Ui, own: &[KeyValue], inherited: &[(KeyValue, AuthSource)]) {
+    if inherited.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.strong("Inherited headers");
+    let width = ui.available_width() / 4.0;
+    egui::Grid::new("inherited-headers")
+        .max_col_width(2.0 * width)
+        .show(ui, |ui| {
+            for (header, source) in inherited {
+                let replaced = own
+                    .iter()
+                    .any(|h| h.disabled != Some(true) && h.name.eq_ignore_ascii_case(&header.name));
+                let note = if replaced {
+                    " The request replaces it."
+                } else {
+                    ""
+                };
+                for text in [&header.name, &header.value] {
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        ui.add(egui::Label::new(text).truncate());
+                    });
+                }
+                ui.weak(format!("From {}.{note}", source_name(source)));
+                ui.end_row();
+            }
+        });
+}
+
 /// Shows the query and path parameters of a request.
 fn params(ui: &mut Ui, params: &mut Vec<Param>) {
     let (name_width, value_width) = field_widths(ui, combo_reserve(ui));
@@ -718,6 +749,7 @@ pub fn show(
     tab: &mut Tab,
     inherited: &str,
     inherited_settings: &InheritedSettings,
+    inherited_headers: &[(KeyValue, AuthSource)],
 ) {
     ui.horizontal(|ui| {
         ui.selectable_value(tab, Tab::Params, "Params");
@@ -729,7 +761,10 @@ pub fn show(
     ui.add_space(4.0);
     match tab {
         Tab::Params => params(ui, &mut http.params),
-        Tab::Headers => key_values(ui, "headers", &mut http.headers, "Add header"),
+        Tab::Headers => {
+            key_values(ui, "headers", &mut http.headers, "Add header");
+            show_inherited_headers(ui, &http.headers, inherited_headers);
+        }
         Tab::Body => body(ui, &mut http.body),
         Tab::Auth => auth(ui, &mut http.auth, inherited),
         Tab::Settings => settings(ui, request_settings, inherited_settings),
@@ -765,6 +800,7 @@ mod tests {
                     tab,
                     "Inherited from the collection: no auth.",
                     &InheritedSettings::default(),
+                    &[],
                 );
             },
             (http, tab, settings),
@@ -877,7 +913,15 @@ mod tests {
         let mut harness = Harness::new_ui_state(
             |ui, (http, tab, settings, used, free): &mut WidthState| {
                 *free = ui.available_width();
-                show(ui, http, settings, tab, "", &InheritedSettings::default());
+                show(
+                    ui,
+                    http,
+                    settings,
+                    tab,
+                    "",
+                    &InheritedSettings::default(),
+                    &[],
+                );
                 *used = ui.min_rect().width();
             },
             (HttpDetails::default(), tab, None, 0.0, 0.0),

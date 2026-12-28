@@ -20,6 +20,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
 - OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
 - `auth: inherit`: the request uses the auth of the nearest folder that has one, else the auth of the collection. The Auth tab shows the source.
+- Inherited headers: a request gets the headers of the collection and of its folders. The nearest level wins. The Headers tab shows each inherited header with its source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
 - Environment manager: **Environments** in the toolbar. Create, rename, copy, and delete environments. Add, change, disable, and remove variables, and mark a variable as secret.
 - Secret variables: Tern keeps their values in the macOS keychain, not in the `.yml` file.
@@ -60,7 +61,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
 - `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
-- Actions (`runtime.actions`). Tern keeps them in the file and does not run them.
+- Actions (`actions`), prompt variables (`{{?Name}}`), and the client certificates of an environment. The window and `tern run` show a warning when a request has one of them.
 - GraphQL, gRPC, and WebSocket requests.
 - Body variants (a list of bodies), and the `file` and `sparql` body types.
 - `.bru` collections.
@@ -166,6 +167,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 - In the URL, the query string is replaced by the query parameters when the request has any.
 - When "Encode URL" is off or not set, Tern sends the query parameters as they are written. Only characters that are not valid in a URL, for example spaces, are encoded.
 - Tern removes comments from a JSON body before it sends the body, and keeps them in the file. After that, the JSON must be valid: Tern does not send a body with a comma after the last item.
+- When a request has two enabled headers with the same name, Tern sends only the last one, as Bruno does. The authentication replaces a header with the same name.
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.
 - OAuth 2 tokens are shared by all open requests with the same token URL, client ID, flow, and user name.

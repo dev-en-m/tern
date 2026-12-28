@@ -99,6 +99,8 @@ pub struct RequestDefaults {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Script>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Box<DefaultSettings>>,
@@ -446,6 +448,7 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyValue {
     pub name: String,
+    #[serde(default)]
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
@@ -693,6 +696,23 @@ pub struct Collection {
     pub errors: Vec<LoadError>,
 }
 
+fn merge_headers(
+    merged: &mut Vec<(KeyValue, AuthSource)>,
+    headers: &[KeyValue],
+    source: AuthSource,
+) {
+    for header in headers.iter().filter(|h| h.disabled != Some(true)) {
+        let new = (header.clone(), source.clone());
+        match merged
+            .iter_mut()
+            .find(|(h, _)| h.name.eq_ignore_ascii_case(&header.name))
+        {
+            Some(old) => *old = new,
+            None => merged.push(new),
+        }
+    }
+}
+
 impl Collection {
     pub fn snapshot(&self) -> Collection {
         Collection {
@@ -784,6 +804,27 @@ impl Collection {
             items = children;
         }
         folders
+    }
+
+    pub fn inherited_headers(&self, path: &Path) -> Vec<(KeyValue, AuthSource)> {
+        let mut merged = Vec::new();
+        if let Some(defaults) = &self.root_file.request {
+            merge_headers(&mut merged, &defaults.headers, AuthSource::Collection);
+        }
+        for (name, defaults) in self.folders(path) {
+            merge_headers(
+                &mut merged,
+                &defaults.headers,
+                AuthSource::Folder(name.to_string()),
+            );
+        }
+        merged
+    }
+
+    pub fn headers(&self, path: &Path, request: &[KeyValue]) -> Vec<KeyValue> {
+        let mut merged = self.inherited_headers(path);
+        merge_headers(&mut merged, request, AuthSource::Request);
+        merged.into_iter().map(|(header, _)| header).collect()
     }
 
     pub fn settings(&self, path: &Path, request: Option<&Settings>) -> InheritedSettings {
