@@ -1324,6 +1324,7 @@ fn copy_curl(
                 Some(AuthField::Known(Auth::EdgeGrid(_))) => {
                     "Copied without the EdgeGrid signature."
                 }
+                Some(AuthField::Known(Auth::Oauth1(_))) => "Copied without the OAuth 1 signature.",
                 Some(AuthField::Known(Auth::Awsv4(config)))
                     if config.profile_name.as_ref().is_some_and(|n| !n.is_empty()) =>
                 {
@@ -2404,6 +2405,7 @@ mod tests {
     fn copy_as_curl_names_a_missing_signature() {
         for (auth, notice) in [
             ("akamai-edgegrid", "Copied without the EdgeGrid signature."),
+            ("oauth1", "Copied without the OAuth 1 signature."),
             (
                 "awsv4, profileName: dev",
                 "Copied without the AWS signature, because the keys are in a profile.",

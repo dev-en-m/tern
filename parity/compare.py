@@ -230,7 +230,9 @@ def main(words):
     args = parser.parse_args(words)
     logs = []
     with Server() as server, tempfile.TemporaryDirectory() as folder:
-        base = ["--env", "local", "--env-var", f"baseUrl=http://127.0.0.1:{server.port}"]
+        key = pathlib.Path(folder, "key.pem")
+        subprocess.run(["openssl", "genrsa", "-out", key, "2048"], check=True, capture_output=True)
+        base = ["--env", "local", "--env-var", f"baseUrl=http://127.0.0.1:{server.port}", "--env-var", f"keyFile={key}"]
         for name, command in (
             ("tern", [*shlex.split(args.tern), "run", ".", *base]),
             ("bruno", [*shlex.split(args.bru), "run", "-r", *base]),

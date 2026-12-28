@@ -148,7 +148,11 @@ pub fn to_curl(
                     }
                 }
             }
-            Auth::Apikey { .. } | Auth::Oauth2(_) | Auth::Wsse { .. } | Auth::EdgeGrid(_) => {}
+            Auth::Apikey { .. }
+            | Auth::Oauth2(_)
+            | Auth::Wsse { .. }
+            | Auth::EdgeGrid(_)
+            | Auth::Oauth1(_) => {}
         }
     }
     let has_content_type = http

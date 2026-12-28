@@ -2,8 +2,8 @@ use std::cell::Cell;
 
 use collection::{
     Auth, AuthField, AuthSource, Body, BodyField, FileEntry, GraphqlBody, HttpDetails,
-    InheritedSettings, KeyValue, MultipartEntry, MultipartKind, MultipartValue, OAuth2, OAuth2Flow,
-    Param, ParamKind, Placement, RequestFile, Settings,
+    InheritedSettings, KeyValue, MultipartEntry, MultipartKind, MultipartValue, OAuth1, OAuth2,
+    OAuth2Flow, Param, ParamKind, Placement, PrivateKey, PrivateKeyKind, RequestFile, Settings,
 };
 use eframe::egui::{self, TextEdit, Ui};
 use serde_json::Value;
@@ -74,13 +74,14 @@ pub enum AuthKind {
     Wsse,
     Bearer,
     Apikey,
+    OAuth1,
     OAuth2,
     AwsV4,
     EdgeGrid,
     Unsupported,
 }
 
-const AUTH_KINDS: [(AuthKind, &str); 10] = [
+const AUTH_KINDS: [(AuthKind, &str); 11] = [
     (AuthKind::None, "No auth"),
     (AuthKind::Inherit, "Inherit"),
     (AuthKind::Basic, "Basic"),
@@ -88,6 +89,7 @@ const AUTH_KINDS: [(AuthKind, &str); 10] = [
     (AuthKind::Wsse, "WSSE"),
     (AuthKind::Bearer, "Bearer"),
     (AuthKind::Apikey, "API key"),
+    (AuthKind::OAuth1, "OAuth 1"),
     (AuthKind::OAuth2, "OAuth 2"),
     (AuthKind::AwsV4, "AWS Signature 4"),
     (AuthKind::EdgeGrid, "Akamai EdgeGrid"),
@@ -150,6 +152,7 @@ pub fn auth_kind(auth: &Option<AuthField>) -> AuthKind {
         Some(AuthField::Known(Auth::Wsse { .. })) => AuthKind::Wsse,
         Some(AuthField::Known(Auth::Bearer { .. })) => AuthKind::Bearer,
         Some(AuthField::Known(Auth::Apikey { .. })) => AuthKind::Apikey,
+        Some(AuthField::Known(Auth::Oauth1(_))) => AuthKind::OAuth1,
         Some(AuthField::Known(Auth::Oauth2(_))) => AuthKind::OAuth2,
         Some(AuthField::Known(Auth::Awsv4(_))) => AuthKind::AwsV4,
         Some(AuthField::Known(Auth::EdgeGrid(_))) => AuthKind::EdgeGrid,
@@ -201,6 +204,7 @@ pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
             value: None,
             placement: None,
         },
+        AuthKind::OAuth1 => Auth::Oauth1(Box::default()),
         AuthKind::AwsV4 => Auth::Awsv4(Box::default()),
         AuthKind::EdgeGrid => Auth::EdgeGrid(Box::default()),
         AuthKind::OAuth2 => Auth::Oauth2(Box::new(OAuth2 {
@@ -279,7 +283,7 @@ fn text_option(ui: &mut Ui, value: &mut Option<String>, hint: &str, password: bo
 
 fn auth_row(ui: &mut Ui, label: &str, value: &mut Option<String>, width: f32) {
     ui.label(label);
-    let password = ["Secret access key", "Client secret"].contains(&label);
+    let password = label.to_lowercase().contains("secret");
     text_option(ui, value, label, password, width);
     ui.end_row();
 }
@@ -727,6 +731,7 @@ pub fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: Option<&str>, 
                         .accessible_name("Add API key to");
                     ui.end_row();
                 }
+                Auth::Oauth1(config) => oauth1_fields(ui, config, width),
                 Auth::Oauth2(config) => oauth2_fields(ui, config, width),
                 Auth::Awsv4(config) => {
                     for (label, value) in [
@@ -758,6 +763,100 @@ pub fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: Option<&str>, 
                 }
             });
         }
+    }
+}
+
+fn choice(ui: &mut Ui, label: &str, options: &[(&str, &str)], value: &mut Option<String>) {
+    ui.label(label);
+    let current = value.clone().filter(|text| !text.is_empty());
+    let current = current.as_deref().unwrap_or(options[0].0);
+    let selected = options.iter().find(|(option, _)| *option == current);
+    egui::ComboBox::from_id_salt(label)
+        .selected_text(selected.map_or(current, |(_, name)| name))
+        .show_ui(ui, |ui| {
+            for (option, name) in options {
+                if ui.selectable_label(*option == current, *name).clicked() {
+                    *value = Some(option.to_string());
+                }
+            }
+        })
+        .response
+        .accessible_name(label);
+    ui.end_row();
+}
+
+fn oauth1_fields(ui: &mut Ui, config: &mut OAuth1, width: f32) {
+    let methods = [
+        "HMAC-SHA1",
+        "HMAC-SHA256",
+        "HMAC-SHA512",
+        "RSA-SHA1",
+        "RSA-SHA256",
+        "RSA-SHA512",
+        "PLAINTEXT",
+    ];
+    let methods = methods.map(|name| (name, name));
+    choice(
+        ui,
+        "Signature method",
+        &methods,
+        &mut config.signature_method,
+    );
+    auth_row(ui, "Consumer key", &mut config.consumer_key, width);
+    let method = config.signature_method.as_deref().unwrap_or_default();
+    if method.starts_with("RSA-") {
+        private_key_fields(ui, &mut config.private_key, width);
+    } else {
+        auth_row(ui, "Consumer secret", &mut config.consumer_secret, width);
+    }
+    let places = [
+        ("header", "Header"),
+        ("query", "Query params"),
+        ("body", "Form body"),
+    ];
+    for (label, value) in [
+        ("Access token", &mut config.access_token),
+        ("Token secret", &mut config.access_token_secret),
+        ("Callback URL", &mut config.callback_url),
+        ("Verifier", &mut config.verifier),
+        ("Timestamp", &mut config.timestamp),
+        ("Nonce", &mut config.nonce),
+        ("Version", &mut config.version),
+        ("Realm", &mut config.realm),
+    ] {
+        auth_row(ui, label, value, width);
+    }
+    choice(ui, "Add parameters to", &places, &mut config.placement);
+    ui.label("Body hash");
+    let mut include = config.include_body_hash == Some(true);
+    if ui.checkbox(&mut include, "Include body hash").changed() {
+        config.include_body_hash = Some(include);
+    }
+    ui.end_row();
+}
+
+fn private_key_fields(ui: &mut Ui, field: &mut Option<PrivateKey>, width: f32) {
+    let mut key = field.clone().unwrap_or_default();
+    let mut kind = (key.kind == PrivateKeyKind::File).then(|| "file".to_string());
+    let kinds = [("text", "Text"), ("file", "File")];
+    choice(ui, "Private key type", &kinds, &mut kind);
+    key.kind = match kind.as_deref() {
+        Some("file") => PrivateKeyKind::File,
+        _ => PrivateKeyKind::Text,
+    };
+    ui.label("Private key");
+    let edit = match key.kind {
+        PrivateKeyKind::Text => TextEdit::multiline(&mut key.value)
+            .desired_rows(4)
+            .hint_text("-----BEGIN PRIVATE KEY-----"),
+        PrivateKeyKind::File => {
+            TextEdit::singleline(&mut key.value).hint_text("A path from the collection folder")
+        }
+    };
+    add_field(ui, width, edit).accessible_name("Private key");
+    ui.end_row();
+    if key != field.clone().unwrap_or_default() {
+        *field = Some(key);
     }
 }
 
@@ -1261,6 +1360,11 @@ mod tests {
     }
 
     #[test]
+    fn oauth1_fields_stay_in_the_window() {
+        assert!(used_width(Tab::Auth, &["Auth type", "OAuth 1"]) > 600.0);
+    }
+
+    #[test]
     fn oauth2_fields_stay_in_the_window() {
         let steps = [
             "Auth type",
@@ -1383,6 +1487,39 @@ mod tests {
             Some(AuthField::Known(Auth::Bearer {
                 token: Some("t0k".into())
             }))
+        );
+    }
+
+    #[test]
+    fn oauth1_can_be_edited() {
+        let mut harness = harness("{}\n", Tab::Auth);
+        let choose = |harness: &mut Harness<'static, State>, combo: &str, option: &str| {
+            field(harness, combo, 0).click();
+            harness.run();
+            click(harness, option);
+        };
+        let check = |harness: &Harness<'static, State>, expected: &str| {
+            let expected = serde_saphyr::from_str(&format!("{{type: oauth1, {expected}}}"));
+            assert_eq!(http(harness).auth, Some(expected.unwrap()));
+        };
+        pick(&mut harness, "Auth type", "OAuth 1");
+        type_into(&mut harness, "Consumer secret", 0, "s");
+        check(&harness, "consumerSecret: s");
+        choose(&mut harness, "Signature method", "RSA-SHA256");
+        type_into(&mut harness, "Private key", 0, "k");
+        let start = "consumerSecret: s, signatureMethod: RSA-SHA256";
+        check(
+            &harness,
+            &format!("{start}, privateKey: {{type: text, value: k}}"),
+        );
+        choose(&mut harness, "Private key type", "File");
+        choose(&mut harness, "Add parameters to", "Form body");
+        click(&mut harness, "Include body hash");
+        check(
+            &harness,
+            &format!(
+                "{start}, privateKey: {{type: file, value: k}}, placement: body, includeBodyHash: true"
+            ),
         );
     }
 
@@ -1533,6 +1670,7 @@ mod tests {
         for (kind, name) in [
             ("digest", "Digest"),
             ("wsse", "WSSE"),
+            ("oauth1", "OAuth 1"),
             ("awsv4", "AWS Signature 4"),
             ("akamai-edgegrid", "Akamai EdgeGrid"),
         ] {

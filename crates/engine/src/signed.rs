@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aws_lc_rs::{digest, hmac};
 use base64::Engine as _;
@@ -9,7 +9,7 @@ use reqwest::Url;
 use reqwest::blocking::Request;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 
-use crate::{EngineError, component, dynamic, request_error, target};
+use crate::{EngineError, component, dynamic, oauth1, request_error, target};
 
 const AWS: &str = "AWS4-HMAC-SHA256";
 const DATE: HeaderName = HeaderName::from_static("x-amz-date");
@@ -32,7 +32,7 @@ struct Keys {
     token: Option<String>,
 }
 
-fn filled(value: &Option<String>) -> Option<&str> {
+pub fn filled(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|text| !text.is_empty())
 }
 
@@ -97,7 +97,7 @@ pub fn is_signed(http: &HttpDetails) -> bool {
         Some(AuthField::Known(Auth::Awsv4(config))) => {
             filled(&config.profile_name).is_some() || command_keys(config).is_some()
         }
-        Some(AuthField::Known(Auth::EdgeGrid(_))) => true,
+        Some(AuthField::Known(Auth::EdgeGrid(_) | Auth::Oauth1(_))) => true,
         _ => false,
     }
 }
@@ -105,9 +105,13 @@ pub fn is_signed(http: &HttpDetails) -> bool {
 pub fn sign(
     http: &HttpDetails,
     request: &mut Request,
+    base_dir: &Path,
     aws_files: &[PathBuf],
 ) -> Result<(), EngineError> {
     let answer = match &http.auth {
+        Some(AuthField::Known(Auth::Oauth1(config))) => {
+            return oauth1::place(config, request, base_dir);
+        }
         Some(AuthField::Known(Auth::EdgeGrid(config))) => edgegrid(config, request)?,
         Some(AuthField::Known(Auth::Awsv4(config))) => {
             let keys = match filled(&config.profile_name) {
@@ -126,14 +130,14 @@ pub fn sign(
     insert(request.headers_mut(), AUTHORIZATION, &answer)
 }
 
-fn body_of(request: &mut Request) -> Result<Vec<u8>, EngineError> {
+pub fn body_of(request: &mut Request) -> Result<Vec<u8>, EngineError> {
     match request.body_mut() {
         Some(body) => Ok(body.buffer().map_err(request_error)?.to_vec()),
         None => Ok(Vec::new()),
     }
 }
 
-fn insert(headers: &mut HeaderMap, name: HeaderName, value: &str) -> Result<(), EngineError> {
+pub fn insert(headers: &mut HeaderMap, name: HeaderName, value: &str) -> Result<(), EngineError> {
     let value = HeaderValue::from_str(value)
         .map_err(|_| EngineError::Auth(format!("The value of the header {name} is not valid.")))?;
     headers.insert(name, value);
@@ -152,7 +156,7 @@ fn hmac256(key: &[u8], text: &str) -> hmac::Tag {
     hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), text.as_bytes())
 }
 
-fn host_of(url: &Url) -> String {
+pub fn host_of(url: &Url) -> String {
     let host = url.host_str().unwrap_or_default();
     match url.port() {
         Some(port) => format!("{host}:{port}"),
@@ -392,7 +396,7 @@ mod tests {
             request = request.header(*name, *value);
         }
         let mut request = request.build().unwrap();
-        sign(&http, &mut request, &[]).unwrap();
+        sign(&http, &mut request, Path::new("."), &[]).unwrap();
         request.headers()[AUTHORIZATION].to_str().unwrap().into()
     }
 

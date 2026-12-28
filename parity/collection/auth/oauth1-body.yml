@@ -1,0 +1,24 @@
+info:
+  name: oauth1-body
+  type: http
+  seq: 41
+
+http:
+  method: POST
+  url: "{{baseUrl}}/auth/oauth1-body"
+  body:
+    type: form-urlencoded
+    data:
+      - name: a
+        value: x y
+  auth:
+    type: oauth1
+    consumerKey: "ck{{userId}}"
+    consumerSecret: "c s"
+    accessToken: at
+    accessTokenSecret: ts
+    timestamp: "1318622958"
+    nonce: N0
+    signatureMethod: PLAINTEXT
+    placement: body
+    callbackUrl: oob
