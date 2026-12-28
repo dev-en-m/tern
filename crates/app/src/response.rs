@@ -1,12 +1,11 @@
 use std::time::Duration;
 
-use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32};
 use egui_extras::syntax_highlighting::{CodeTheme, highlight};
 use engine::{EngineError, Response};
 use script::{Check, ConsoleLine, Level, Outcome};
 
-use crate::search::Search;
+use crate::search::{Search, plain_job};
 
 pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -106,11 +105,6 @@ fn outcome_label(ui: &mut egui::Ui, outcome: Outcome) {
         Outcome::Unsupported => ("Not supported", ui.visuals().weak_text_color()),
     };
     ui.colored_label(color, text);
-}
-
-fn plain_job(ui: &egui::Ui, text: &str) -> LayoutJob {
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
-    LayoutJob::simple(text.into(), font, ui.visuals().text_color(), f32::INFINITY)
 }
 
 fn console_view(ui: &mut egui::Ui, console: &[ConsoleLine]) {
@@ -247,17 +241,13 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
             Tab::Body if response.body.is_empty() => {
                 ui.weak("No body");
             }
-            Tab::Body => match pretty {
+            Tab::Body => search.text(ui, 0, |ui| match pretty {
                 Some(json) => {
                     let theme = CodeTheme::from_memory(ui.ctx(), ui.style());
-                    let job = highlight(ui.ctx(), ui.style(), &theme, json, "json");
-                    search.text(ui, 0, job);
+                    highlight(ui.ctx(), ui.style(), &theme, json, "json")
                 }
-                None => {
-                    let job = plain_job(ui, text);
-                    search.text(ui, 0, job);
-                }
-            },
+                None => plain_job(ui, text),
+            }),
             Tab::Headers => {
                 egui::Grid::new("response-headers")
                     .striped(true)
@@ -300,8 +290,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
                 if large {
                     ui.weak("Showing the first 2 MB.");
                 }
-                let job = plain_job(ui, raw);
-                search.text(ui, 1, job);
+                search.text(ui, 1, |ui| plain_job(ui, raw));
             }
         });
     save_clicked
