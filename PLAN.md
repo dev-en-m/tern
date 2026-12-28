@@ -1582,10 +1582,12 @@ Design of target 5, filter and search:
 - The Body and the Raw tab of a response have a search field, the number of matches, "Previous" and "Next". Command+F selects the field. Enter goes to the next match, and Shift+Enter to the previous one.
 - Tern marks each match and scrolls to the current one. It stops at 1000 matches, because a mark on each letter of a large body is slow.
 - The search in a response ignores the case of the letters A to Z only.
+- Tern keeps the finished text layout of a response between redraws. It makes the layout again only after a change of the tab, the search, the colors or the fonts. Before, each redraw of a JSON body of 1.5 MB copied and compared all colored parts: 27 ms in a release build, now 0.6 ms.
 
 | Test | What it checks |
 |---|---|
 | `find_ignores_the_case_and_has_a_limit`, `matches_split_the_colored_parts` | The positions of the matches and the marks over JSON colors. |
 | `a_response_can_be_searched` | The number of matches, next and previous, Enter, no match, and the change to the Raw tab. |
 | `the_search_scrolls_to_the_match` | A match at the end of a long body. |
+| `a_layout_is_made_again_only_after_a_change` | No new layout without a change, and a new one after each type of change. |
 | `the_tree_can_be_filtered` | Name, method, URL, folder name, no match, and the state of a closed folder. |

@@ -1,6 +1,7 @@
 use std::ops::Range;
+use std::sync::Arc;
 
-use eframe::egui::text::{CCursor, LayoutJob, LayoutSection};
+use eframe::egui::text::{CCursor, Galley, LayoutJob, LayoutSection};
 use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{self, Align, Color32, Key, KeyboardShortcut, Modifiers, Role, Stroke, Ui};
 
@@ -22,6 +23,11 @@ fn find(text: &str, query: &str) -> Vec<Range<usize>> {
         .take(LIMIT)
         .map(|(start, found)| start..start + found.len())
         .collect()
+}
+
+pub fn plain_job(ui: &Ui, text: &str) -> LayoutJob {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    LayoutJob::simple(text.into(), font, ui.visuals().text_color(), f32::INFINITY)
 }
 
 fn mark(job: &mut LayoutJob, found: &[Range<usize>], current: usize) {
@@ -67,6 +73,9 @@ pub struct Search {
     found: Vec<Range<usize>>,
     current: usize,
     scroll: bool,
+    source: Option<(Arc<Galley>, usize)>,
+    job: LayoutJob,
+    galley: Option<Arc<Galley>>,
 }
 
 impl Search {
@@ -78,6 +87,7 @@ impl Search {
         let count = self.found.len().max(1);
         self.current = (self.current + if back { count - 1 } else { 1 }) % count;
         self.scroll = true;
+        self.galley = None;
     }
 
     fn status(&self) -> String {
@@ -117,19 +127,46 @@ impl Search {
         });
     }
 
-    pub fn text(&mut self, ui: &mut Ui, view: usize, mut job: LayoutJob) {
+    fn layout(&mut self, ui: &Ui, view: usize, make: impl FnOnce(&Ui) -> LayoutJob) -> Arc<Galley> {
+        let probe = plain_job(ui, " ");
+        let probe = ui.fonts_mut(|fonts| fonts.layout_job(probe));
+        let known =
+            |(old, shown): &(Arc<Galley>, usize)| *shown == view && Arc::ptr_eq(old, &probe);
+        if !self.source.as_ref().is_some_and(known) {
+            self.job = make(ui);
+            self.source = Some((probe, view));
+            self.galley = None;
+        }
         let search = (view, self.query.clone());
         if self.searched.as_ref() != Some(&search) {
-            self.found = find(&job.text, &self.query);
+            self.found = find(&self.job.text, &self.query);
             self.current = 0;
             self.scroll = !self.found.is_empty();
             self.searched = Some(search);
+            self.galley = None;
             ui.ctx().request_repaint();
         }
-        if !self.found.is_empty() {
-            mark(&mut job, &self.found, self.current);
-        }
-        let label = egui::Label::new(job).selectable(true);
+        let Self {
+            galley,
+            job,
+            found,
+            current,
+            ..
+        } = self;
+        galley
+            .get_or_insert_with(|| {
+                let mut job = job.clone();
+                if !found.is_empty() {
+                    mark(&mut job, found, *current);
+                }
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            })
+            .clone()
+    }
+
+    pub fn text(&mut self, ui: &mut Ui, view: usize, make: impl FnOnce(&Ui) -> LayoutJob) {
+        let galley = self.layout(ui, view, make);
+        let label = egui::Label::new(galley).selectable(true);
         let (position, galley, response) = label.layout_in_ui(ui);
         response
             .widget_info(|| egui::WidgetInfo::labeled(Role::Label, ui.is_enabled(), galley.text()));
@@ -155,6 +192,8 @@ impl Search {
 
 #[cfg(test)]
 mod tests {
+    use egui_kittest::Harness;
+
     use super::*;
 
     fn pieces(found: &[Range<usize>], current: usize) -> Vec<(Range<usize>, Color32)> {
@@ -201,5 +240,56 @@ mod tests {
         );
         assert_eq!(pieces(&[], 0).len(), 3);
         assert_eq!(pieces(&[3..6, 8..9], 0)[1], (3..6, CURRENT));
+    }
+
+    #[test]
+    fn a_layout_is_made_again_only_after_a_change() {
+        let mut harness = Harness::new_ui_state(
+            |ui, (search, view, made): &mut (Search, usize, usize)| {
+                search.text(ui, *view, |ui| {
+                    *made += 1;
+                    plain_job(ui, "one two one")
+                });
+            },
+            (Search::default(), 0, 0),
+        );
+        harness.ctx.set_theme(egui::Theme::Dark);
+        harness.run();
+        let galley = |harness: &Harness<'_, (Search, usize, usize)>| {
+            harness.state().0.galley.clone().unwrap()
+        };
+        let made = |harness: &Harness<'_, (Search, usize, usize)>| harness.state().2;
+        let first = galley(&harness);
+        let count = made(&harness);
+        harness.run_steps(3);
+        assert!(Arc::ptr_eq(&first, &galley(&harness)));
+
+        harness.state_mut().0.query = "one".into();
+        harness.run();
+        let marked = galley(&harness);
+        assert_eq!(marked.job.sections[0].format.background, CURRENT);
+        harness.state_mut().0.step(false);
+        harness.run();
+        let next = galley(&harness);
+        assert_eq!(next.job.sections[0].format.background, MATCH);
+        assert_eq!(made(&harness), count);
+
+        harness.state_mut().1 = 1;
+        harness.run();
+        assert_eq!(made(&harness), count + 1);
+
+        let color = |galley: Arc<Galley>| galley.job.sections[0].format.color;
+        let before = color(galley(&harness));
+        harness.ctx.set_theme(egui::Theme::Light);
+        harness.run();
+        assert_ne!(color(galley(&harness)), before);
+
+        let count = made(&harness);
+        harness.ctx.all_styles_mut(|style| {
+            let options = &mut style.visuals.text_options;
+            options.subpixel_binning = !options.subpixel_binning;
+        });
+        harness.run();
+        assert_eq!(made(&harness), count + 1);
     }
 }
