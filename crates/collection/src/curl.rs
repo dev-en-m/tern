@@ -323,6 +323,7 @@ struct Command {
     cookies: Vec<String>,
     get: bool,
     head: bool,
+    digest: bool,
     ignored: Vec<String>,
 }
 
@@ -390,6 +391,7 @@ impl Command {
                     password,
                 }));
             }
+            "--digest" => self.digest = true,
             "--oauth2-bearer" => {
                 let token = Some(value()?);
                 self.http.auth = Some(AuthField::Known(Auth::Bearer { token }));
@@ -443,6 +445,12 @@ impl Command {
         let has_data = !self.data.is_empty();
         let data = self.data.join("&");
         let mut http = self.http;
+        http.auth = match http.auth {
+            Some(AuthField::Known(Auth::Basic { username, password })) if self.digest => {
+                Some(AuthField::Known(Auth::Digest { username, password }))
+            }
+            auth => auth,
+        };
         if !self.parts.is_empty() {
             http.body = Some(BodyField::Known(Body::MultipartForm { data: self.parts }));
         } else if has_data && self.get {

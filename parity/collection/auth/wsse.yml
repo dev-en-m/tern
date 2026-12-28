@@ -1,0 +1,12 @@
+info:
+  name: wsse
+  type: http
+  seq: 32
+
+http:
+  method: GET
+  url: "{{baseUrl}}/auth/wsse"
+  auth:
+    type: wsse
+    username: "u{{userId}}"
+    password: parity-secret

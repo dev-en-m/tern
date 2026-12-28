@@ -70,16 +70,20 @@ pub enum AuthKind {
     None,
     Inherit,
     Basic,
+    Digest,
+    Wsse,
     Bearer,
     Apikey,
     OAuth2,
     Unsupported,
 }
 
-const AUTH_KINDS: [(AuthKind, &str); 6] = [
+const AUTH_KINDS: [(AuthKind, &str); 8] = [
     (AuthKind::None, "No auth"),
     (AuthKind::Inherit, "Inherit"),
     (AuthKind::Basic, "Basic"),
+    (AuthKind::Digest, "Digest"),
+    (AuthKind::Wsse, "WSSE"),
     (AuthKind::Bearer, "Bearer"),
     (AuthKind::Apikey, "API key"),
     (AuthKind::OAuth2, "OAuth 2"),
@@ -138,6 +142,8 @@ pub fn auth_kind(auth: &Option<AuthField>) -> AuthKind {
         None => AuthKind::None,
         Some(AuthField::Keyword(word)) if word == "inherit" => AuthKind::Inherit,
         Some(AuthField::Known(Auth::Basic { .. })) => AuthKind::Basic,
+        Some(AuthField::Known(Auth::Digest { .. })) => AuthKind::Digest,
+        Some(AuthField::Known(Auth::Wsse { .. })) => AuthKind::Wsse,
         Some(AuthField::Known(Auth::Bearer { .. })) => AuthKind::Bearer,
         Some(AuthField::Known(Auth::Apikey { .. })) => AuthKind::Apikey,
         Some(AuthField::Known(Auth::Oauth2(_))) => AuthKind::OAuth2,
@@ -172,6 +178,14 @@ pub fn convert_auth(to: AuthKind) -> Option<AuthField> {
         AuthKind::None | AuthKind::Unsupported => return None,
         AuthKind::Inherit => return Some(AuthField::Keyword("inherit".into())),
         AuthKind::Basic => Auth::Basic {
+            username: None,
+            password: None,
+        },
+        AuthKind::Digest => Auth::Digest {
+            username: None,
+            password: None,
+        },
+        AuthKind::Wsse => Auth::Wsse {
             username: None,
             password: None,
         },
@@ -650,7 +664,9 @@ pub fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: Option<&str>, 
         Some(AuthField::Known(known)) => {
             let width = (ui.available_width() - AUTH_LABEL_WIDTH).max(2.0 * MIN_FIELD_WIDTH);
             egui::Grid::new("auth-fields").show(ui, |ui| match known {
-                Auth::Basic { username, password } => {
+                Auth::Basic { username, password }
+                | Auth::Digest { username, password }
+                | Auth::Wsse { username, password } => {
                     ui.label("Username");
                     text_option(ui, username, "Username", false, width);
                     ui.end_row();
@@ -1327,6 +1343,21 @@ mod tests {
     }
 
     #[test]
+    fn digest_and_wsse_can_be_edited() {
+        for (label, kind) in [("Digest", "digest"), ("WSSE", "wsse")] {
+            let mut harness = harness("{}\n", Tab::Auth);
+            pick(&mut harness, "Auth type", label);
+            type_into(&mut harness, "Username", 0, "admin");
+            type_into(&mut harness, "Password", 0, "secret");
+            let text = format!("{{type: {kind}, username: admin, password: secret}}");
+            assert_eq!(
+                http(&harness).auth,
+                Some(serde_saphyr::from_str(&text).unwrap())
+            );
+        }
+    }
+
+    #[test]
     fn auth_apikey_placement() {
         let mut harness = harness("{}\n", Tab::Auth);
         pick(&mut harness, "Auth type", "API key");
@@ -1431,6 +1462,12 @@ mod tests {
             label("type: basic", &folder),
             "Inherited from folder Admin: Basic."
         );
+        for (kind, name) in [("digest", "Digest"), ("wsse", "WSSE")] {
+            assert_eq!(
+                label(&format!("type: {kind}"), &folder),
+                format!("Inherited from folder Admin: {name}.")
+            );
+        }
         assert_eq!(
             label("type: bearer", &AuthSource::Collection),
             "Inherited from the collection: Bearer."

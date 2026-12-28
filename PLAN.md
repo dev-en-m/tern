@@ -1468,7 +1468,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 
 - `engine`: a client certificate of the type `pkcs12` reads `pkcs12FilePath` with `passphrase`. A `pem` entry with an encrypted key uses `passphrase` too. Both can contain variables.
 - AWS-LC reads the files. Tern has it already for TLS, so there is no new package. The crates `p12-keystore` and `pkcs8` add 36 packages, some of them release candidates.
-- The module `certificate.rs` is the only one with `unsafe` code. It frees each object of AWS-LC with one guard type.
+- The module `certificate.rs` has `unsafe` code. It frees each object of AWS-LC with one guard type. Version 1.7 adds a second module with `unsafe` code, `hash.rs`.
 - A wrong passphrase gives an error with the file name. The error never contains the passphrase.
 
 | Test | What it checks |
@@ -1600,7 +1600,7 @@ Design of target 5, filter and search:
 |---|---|---|---|
 | 1 | `feature/body-types` | `file` and `sparql` bodies, body variants, and form bodies with no entries. | Done |
 | 2 | `feature/graphql` | GraphQL requests: query, variables, send, run and copy as cURL. | Done |
-| 3 | `feature/digest-wsse` | Digest and WSSE auth. | Open |
+| 3 | `feature/digest-wsse` | Digest and WSSE auth. | Done |
 | 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Open |
 | 5 | `feature/oauth1` | OAuth 1. | Open |
 | 6 | `feature/ntlm` | NTLM. | Open |
@@ -1648,3 +1648,23 @@ Design of target 2, GraphQL:
 | `curl_round_trip` | The command sends the same request. |
 | `graphql_can_be_edited`, `a_new_graphql_request` | Both fields, a look that changes nothing, save, send, and the tree. |
 | `runs_every_request_in_order`, `tern run` | A GraphQL request in a run. gRPC is still skipped. |
+
+Design of target 3, Digest and WSSE:
+
+- Digest: Tern sends the request without auth. When the server answers 401 with a Digest challenge, Tern sends the request a second time with the answer. The response time is the time of both.
+- Tern supports MD5, SHA-256 and their `-sess` types, with `qop=auth` and without `qop`. Bruno supports only MD5. With another challenge, Tern shows the 401 response.
+- Tern does not answer when the request has its own `Authorization` header, as in Bruno, or when the user name is empty.
+- After a redirect, Tern answers only a GET request, and only on the same server. The answer never goes to a different server.
+- WSSE: the header `X-WSSE` with user name, digest, nonce and time. The digest is the Base64 text of the hexadecimal SHA-1 value, as in Bruno. The WSSE specification uses the bytes of the SHA-1 value.
+- Tern replaces variables in the WSSE password first. The Bruno CLI calculates the digest from the text `{{name}}`, so its header is wrong with a variable.
+- "Copy as cURL" writes `--digest`, and the import reads it. A WSSE header is valid for a short time only, so it is not in the command, and Tern shows that.
+- `engine`: AWS-LC calculates the hash values, because it is there already. The module `hash.rs` has one `unsafe` call. NTLM needs the same function.
+
+| Test | What it checks |
+|---|---|
+| `the_examples_of_the_standards` | The examples of RFC 2617 and RFC 7616, and a `-sess` type. |
+| `challenges_that_tern_cannot_answer` | Another scheme, another algorithm, `auth-int` only, missing fields, broken text. |
+| `digest_sends_the_request_again` | The body comes two times, own header, empty user name, wrong password. |
+| `digest_after_a_redirect` | The same server, a different server, and a POST request. |
+| `wsse_header` | The parts of the header, a variable in the password, and an own header. |
+| `digest_and_wsse_can_be_edited`, `digest_in_a_curl_command` | The Auth tab, inherited auth, copy and import. |

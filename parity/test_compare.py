@@ -1,4 +1,7 @@
+import base64
+import hashlib
 import unittest
+import urllib.error
 import urllib.request
 from unittest import mock
 
@@ -17,6 +20,29 @@ class Compare(unittest.TestCase):
 
     def test_normalize_ignores_the_order_of_cookies(self):
         self.assertEqual(record(headers=[("Cookie", "b=1; a=2")])["headers"], [("cookie", "a=2; b=1")])
+
+    def test_normalize_checks_a_digest_answer(self):
+        md5 = lambda text: hashlib.md5(text.encode()).hexdigest()
+
+        def answer(cnonce, password, qop=True):
+            extra = f"1:{cnonce}:auth:" if qop else ""
+            code = md5(f"{md5(f'u:r:{password}')}:n:{extra}{md5('GET:/a')}")
+            more = f', qop=auth, nc="1", cnonce="{cnonce}"' if qop else ""
+            text = f'Digest username="u", realm="r", nonce="n", uri="/a", response="{code}"{more}'
+            return record(headers=[("Authorization", text)])
+
+        self.assertEqual(answer("x", compare.PASSWORD), answer("y", compare.PASSWORD))
+        self.assertNotEqual(answer("x", compare.PASSWORD), answer("x", "wrong"))
+        self.assertIn("('response', 'RIGHT')", answer("", compare.PASSWORD, False)["headers"][0][1])
+
+    def test_normalize_checks_a_wsse_header(self):
+        def header(nonce, password):
+            code = base64.b64encode(hashlib.sha1(f"{nonce}now{password}".encode()).hexdigest().encode()).decode()
+            text = f'UsernameToken Username="u", PasswordDigest="{code}", Nonce="{nonce}", Created="now"'
+            return record(headers=[("X-WSSE", text)])
+
+        self.assertEqual(header("a", compare.PASSWORD), header("b", compare.PASSWORD))
+        self.assertNotEqual(header("a", compare.PASSWORD), header("a", "wrong"))
 
     def test_normalize_keeps_an_explicit_accept_header(self):
         self.assertEqual(record(headers=[("Accept", "text/csv")])["headers"], [("accept", "text/csv")])
@@ -65,7 +91,13 @@ class Compare(unittest.TestCase):
                 self.assertTrue(reply.url.endswith("/redirect/end"))
             with urllib.request.urlopen(f"{base}/cookies/set") as reply:
                 self.assertEqual(reply.headers.get_all("Set-Cookie")[0], "parity=yes; Path=/")
-            log = server.take()
+            for path, qop in (("/digest", True), ("/digest-no-qop", False)):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(base + path)
+                with caught.exception as error:
+                    self.assertEqual(error.code, 401)
+                    self.assertEqual("qop=" in error.headers["WWW-Authenticate"], qop)
+            log = server.take()[:4]
             self.assertEqual([r["path"] for r in log], ["/oauth/token", "/redirect/start", "/redirect/end", "/cookies/set"])
             self.assertEqual(log[0]["body"], "a=1")
             self.assertEqual(server.take(), [])

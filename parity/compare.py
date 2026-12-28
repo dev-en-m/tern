@@ -1,4 +1,6 @@
 import argparse
+import base64
+import hashlib
 import http.server
 import json
 import pathlib
@@ -20,6 +22,8 @@ CLIENT_HEADERS = {
     "transfer-encoding",
     "user-agent",
 }
+PASSWORD = "parity-secret"
+CHALLENGE = 'Digest realm="parity", nonce="abc123", opaque="xyz"'
 DEFAULT_ACCEPT = {"*/*", "application/json, text/plain, */*"}
 KNOWN = {
     "/url/query-encoded": "Tern encodes & in the value of a parameter. Bruno splits the parameter.",
@@ -36,6 +40,26 @@ KNOWN = {
 }
 
 
+def checked_auth(method, name, value):
+    digest = name == "authorization" and value.startswith("Digest ")
+    if not digest and name != "x-wsse":
+        return value
+    parts = {key.lower(): quoted or plain for key, quoted, plain in re.findall(r'(\w+)=(?:"([^"]*)"|([^\s,]+))', value)}
+    part = lambda key: parts.get(key, "")
+    if digest:
+        md5 = lambda *words: hashlib.md5(":".join(words).encode()).hexdigest()
+        extra = [part("nc"), part("cnonce"), part("qop")] if "qop" in parts else []
+        secret = md5(part("username"), part("realm"), PASSWORD)
+        right = md5(secret, part("nonce"), *extra, md5(method, part("uri")))
+        random = {"cnonce": parts.get("cnonce"), "response": right}
+    else:
+        text = hashlib.sha1((part("nonce") + part("created") + PASSWORD).encode()).hexdigest()
+        right = base64.b64encode(text.encode()).decode()
+        random = {"nonce": parts.get("nonce"), "created": parts.get("created"), "passworddigest": right}
+    kept = {key: "RIGHT" if value and value == random.get(key) else value for key, value in parts.items()}
+    return f"{value.split()[0]} {sorted(kept.items())}"
+
+
 def normalize(method, target, headers, body):
     text = body.decode("utf-8", "replace")
     kept = []
@@ -47,6 +71,7 @@ def normalize(method, target, headers, body):
             value = value.replace(boundary[1], "BOUNDARY")
         if value == "application/x-www-form-urlencoded":
             text = text.replace("+", "%20")
+        value = checked_auth(method, name, value)
         if name == "cookie":
             value = "; ".join(sorted(value.split("; ")))
         if name not in CLIENT_HEADERS and not (name == "accept" and value in DEFAULT_ACCEPT):
@@ -104,7 +129,11 @@ class Server:
                 if path.endswith("/token"):
                     data = {"access_token": "parity-token", "token_type": "Bearer", "expires_in": 3600}
                 payload = json.dumps(data).encode()
-                self.send_response(302 if path.endswith("/start") else 200)
+                asks = "/digest" in path and "Authorization" not in self.headers
+                self.send_response(401 if asks else 302 if path.endswith("/start") else 200)
+                if asks:
+                    qop = "" if path.endswith("-no-qop") else ', qop="auth"'
+                    self.send_header("WWW-Authenticate", CHALLENGE + qop)
                 if path.endswith("/start"):
                     self.send_header("Location", path.replace("/start", "/end"))
                 if path.startswith("/cookies/set"):

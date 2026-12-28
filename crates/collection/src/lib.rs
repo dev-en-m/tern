@@ -722,6 +722,18 @@ pub enum Auth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    Digest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
+    Wsse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
     Apikey {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,

@@ -1,0 +1,12 @@
+info:
+  name: digest
+  type: http
+  seq: 30
+
+http:
+  method: GET
+  url: "{{baseUrl}}/auth/digest?a=1&b=x%20y"
+  auth:
+    type: digest
+    username: "u{{userId}}"
+    password: parity-secret

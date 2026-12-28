@@ -65,6 +65,8 @@ pub fn auth_name(auth: &AuthField) -> &str {
     match auth {
         AuthField::Known(Auth::Basic { .. }) => "Basic",
         AuthField::Known(Auth::Bearer { .. }) => "Bearer",
+        AuthField::Known(Auth::Digest { .. }) => "Digest",
+        AuthField::Known(Auth::Wsse { .. }) => "WSSE",
         AuthField::Known(Auth::Apikey { .. }) => "API key",
         AuthField::Known(Auth::Oauth2(_)) => "OAuth 2",
         AuthField::Keyword(word) => word,
@@ -381,7 +383,8 @@ mod tests {
             ("body: {type: new, data: x}", vec!["the body"]),
             ("body: [{title: A, body: {type: text, data: x}}]", vec![]),
             ("body: {type: file}", vec![]),
-            ("auth: {type: digest, username: a}", vec!["the auth"]),
+            ("auth: {type: ntlm, username: a}", vec!["the auth"]),
+            ("auth: {type: digest, username: a}", vec![]),
             ("auth: inherit", vec![]),
             ("body: {type: text, data: x}", vec![]),
         ] {
