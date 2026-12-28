@@ -10,6 +10,7 @@ pub enum Action {
     Delete(PathBuf),
     Run(PathBuf, String),
     ImportCurl(PathBuf),
+    Settings(PathBuf, String),
 }
 
 pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<&Path>) -> Option<Action> {
@@ -46,6 +47,9 @@ pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<&Path>) -> Optio
             }
             if is_folder && ui.button("Import cURL").clicked() {
                 action = Some(Action::ImportCurl(item.path.clone()));
+            }
+            if is_folder && ui.button("Settings").clicked() {
+                action = Some(Action::Settings(item.path.clone(), item.name.clone()));
             }
             if ui.button("Rename").clicked() {
                 action = Some(Action::Rename(item.path.clone(), item.name.clone()));

@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use collection::{
-    AuthField, AuthSource, Collection, Environment, HttpDetails, MemoryStore, RequestFile,
-    SecretStore, Variable, copy_environment, create_environment, delete_environment,
+    AuthField, AuthSource, Collection, Environment, HttpDetails, LoadError, MemoryStore,
+    RequestFile, SecretStore, Variable, copy_environment, create_environment, delete_environment,
     load_collection, rename_environment, save_environment,
 };
 use collection::{OAuth2, OAuth2Flow};
@@ -19,6 +19,7 @@ use runner::{Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
 use crate::env_manager::{self, EnvManager};
+use crate::item_settings::{Closed, ItemSettings};
 use crate::preferences::{self, Preferences};
 use crate::response::{self, ResponseView};
 use crate::run_window::{self, Runner};
@@ -177,6 +178,7 @@ pub struct App {
     cookies: Cookies,
     cookies_open: bool,
     asking: Option<Asking>,
+    item_settings: Option<ItemSettings>,
 }
 
 struct Asking {
@@ -591,6 +593,26 @@ impl App {
         }
     }
 
+    fn open_settings(&mut self, settings: Result<ItemSettings, LoadError>) {
+        match settings {
+            Ok(settings) => self.item_settings = Some(settings),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context, save_key: bool) {
+        let Some(settings) = &mut self.item_settings else {
+            return;
+        };
+        let Some(closed) = settings.show(ctx, save_key) else {
+            return;
+        };
+        self.item_settings = None;
+        if closed == Closed::Saved {
+            self.reload();
+        }
+    }
+
     fn start_run(&mut self, scope: PathBuf, title: String, ctx: &egui::Context) {
         let Some(collection) = &self.collection else {
             return;
@@ -788,6 +810,9 @@ impl App {
                 egui::Key::Enter,
             ))
         });
+        let settings_key = save_key && self.item_settings.is_some();
+        let save_key = save_key && !settings_key;
+        let send_key = send_key && self.item_settings.is_none();
         let preferences_key = ui.input_mut(|i| {
             i.consume_shortcut(&egui::KeyboardShortcut::new(
                 egui::Modifiers::COMMAND,
@@ -866,6 +891,7 @@ impl App {
         }
         let variables = self.variables();
         let mut action = None;
+        let mut collection_settings = false;
         let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| {
             egui::Panel::bottom("preferences").show(ui, |ui| {
@@ -892,7 +918,16 @@ impl App {
                     ui.weak("No collection open");
                 }
                 Some(collection) => {
-                    ui.heading(collection.name());
+                    ui.horizontal(|ui| {
+                        ui.heading(collection.name());
+                        if ui
+                            .small_button("Settings")
+                            .accessible_name("Collection settings")
+                            .clicked()
+                        {
+                            collection_settings = true;
+                        }
+                    });
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         action = tree::show(ui, &collection.items, self.selected());
                         ui.separator();
@@ -912,6 +947,11 @@ impl App {
             }
         });
         self.runtime = runtime;
+        if let (true, Some(collection)) = (collection_settings, &self.collection) {
+            let name = collection.name();
+            let settings = ItemSettings::collection(collection.root.clone(), &name);
+            self.open_settings(settings);
+        }
         match action {
             Some(Action::Open(path)) => self.select(path),
             Some(Action::Rename(path, name)) => {
@@ -930,6 +970,9 @@ impl App {
                 })
             }
             Some(Action::Delete(path)) => self.deleting = Some(path),
+            Some(Action::Settings(path, name)) => {
+                self.open_settings(ItemSettings::folder(path, &name));
+            }
             Some(Action::Run(path, name)) => {
                 self.start_run(path, format!("Run folder {name}"), ui.ctx())
             }
@@ -1160,6 +1203,7 @@ impl App {
         self.runner_window(ui.ctx());
         self.env_manager_window(ui.ctx());
         self.preferences_window(ui.ctx());
+        self.settings_window(ui.ctx(), settings_key);
         cookies_window(ui.ctx(), &self.cookies, &mut self.cookies_open);
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
@@ -1418,6 +1462,7 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use collection::secret_key;
+    use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use httpmock::prelude::*;
@@ -2389,14 +2434,14 @@ mod tests {
         harness.run();
         let value = harness
             .get_all_by_label("Variable value")
-            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+            .filter(|n| n.accesskit_node().role() != Role::Label)
             .nth(1)
             .unwrap();
         value.focus();
         harness.run();
         harness
             .get_all_by_label("Variable value")
-            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+            .filter(|n| n.accesskit_node().role() != Role::Label)
             .nth(1)
             .unwrap()
             .type_text("s3cret");
@@ -2904,6 +2949,85 @@ mod tests {
         harness.get_by_label("From the collection. The request replaces it.");
         harness.get_by_label("x-b");
         harness.get_by_label("From the collection.");
+    }
+
+    fn in_folder() -> (tempfile::TempDir, Harness<'static, (App, Clicked)>) {
+        let (dir, _) = with_file("info:\n  name: r\nhttp:\n  url: http://x\n");
+        fs::create_dir(dir.path().join("users")).unwrap();
+        let path = dir.path().join("users/list.yml");
+        fs::write(&path, "info:\n  name: list\nhttp:\n  url: http://x\n").unwrap();
+        let mut app = opened(dir.path());
+        app.select(path);
+        (dir, harness(app))
+    }
+
+    fn add_header(harness: &mut Harness<'static, (App, Clicked)>, name: &str) {
+        harness.get_by_label("Add header").click();
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::TextInput, "Name")
+            .focus();
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::TextInput, "Name")
+            .type_text(name);
+        harness.run();
+    }
+
+    #[test]
+    fn folder_settings_apply_to_requests() {
+        let (dir, mut harness) = in_folder();
+        harness.get_by_label("users").click_secondary();
+        harness.run();
+        let buttons = harness.get_all_by_role_and_label(Role::Button, "Settings");
+        let menu = buttons.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        menu.unwrap().click();
+        harness.run();
+        harness.get_by_label("Settings of the folder users");
+        add_header(&mut harness, "X-Team");
+        harness.get_by_label("Save settings").click();
+        harness.run();
+        assert!(harness.state().0.item_settings.is_none());
+        assert!(dir.path().join("users/folder.yml").exists());
+        harness.get_by_label("Headers").click();
+        harness.run();
+        harness.get_by_label("X-Team");
+        harness.get_by_label("From folder users.");
+    }
+
+    #[test]
+    fn command_s_saves_the_settings() {
+        let (dir, mut harness) = in_folder();
+        harness.state_mut().0.tabs[0].edit.http = None;
+        harness.get_by_label("Collection settings").click();
+        harness.run();
+        add_header(&mut harness, "X-All");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        harness.run();
+        let app = &harness.state().0;
+        assert!(app.item_settings.is_none());
+        assert!(app.dirty(0));
+        assert!(app.tabs[0].response.is_none() && app.tabs[0].in_flight.is_none());
+        let text = fs::read_to_string(dir.path().join("opencollection.yml")).unwrap();
+        assert!(text.contains("X-All"), "{text}");
+        for label in ["Collection settings", "Close"] {
+            harness.get_by_label(label).click();
+            harness.run();
+        }
+        assert!(harness.state().0.item_settings.is_none());
+    }
+
+    #[test]
+    fn settings_of_a_broken_file_show_an_error() {
+        let (dir, mut harness) = in_folder();
+        fs::write(dir.path().join("opencollection.yml"), "info: [").unwrap();
+        harness.get_by_label("Collection settings").click();
+        harness.run();
+        let app = &harness.state().0;
+        assert!(app.item_settings.is_none());
+        assert!(app.error.as_ref().unwrap().contains("opencollection.yml"));
     }
 
     #[test]

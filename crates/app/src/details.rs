@@ -1,4 +1,4 @@
-use collection::{Assertion, Other, RequestInfo, Runtime, Script, Variable, is_supported_action};
+use collection::{Assertion, Other, RequestInfo, Script, Variable, is_supported_action};
 use eframe::egui::{self, TextEdit, Ui};
 use serde_json::{Value, json};
 
@@ -54,12 +54,12 @@ fn code_field(ui: &mut Ui, id: (&str, usize), text: &mut String, label: &str) ->
     ui.add(edit).accessible_name(label).changed()
 }
 
-pub fn edit_runtime(runtime: &mut Option<Runtime>, edit: impl FnOnce(&mut Runtime)) {
-    let before = runtime.clone().unwrap_or_default();
+pub fn edit_part<T: Clone + Default + PartialEq>(part: &mut Option<T>, edit: impl FnOnce(&mut T)) {
+    let before = part.clone().unwrap_or_default();
     let mut after = before.clone();
     edit(&mut after);
     if after != before {
-        *runtime = (after != Runtime::default()).then_some(after);
+        *part = (after != T::default()).then_some(after);
     }
 }
 
@@ -264,7 +264,7 @@ pub fn assertions(ui: &mut Ui, assertions: &mut Vec<Assertion>) {
     );
 }
 
-pub fn docs(ui: &mut Ui, other: &mut Other) {
+pub fn docs(ui: &mut Ui, other: &mut Other, new: impl FnOnce(String) -> Value) {
     let docs = other.get("docs");
     let content = docs.and_then(|docs| docs.get("content"));
     let mut text = content
@@ -284,7 +284,7 @@ pub fn docs(ui: &mut Ui, other: &mut Other) {
             docs.insert("content".into(), text.into());
         }
         _ => {
-            other.insert("docs".into(), text.into());
+            other.insert("docs".into(), new(text));
         }
     }
 }
@@ -387,13 +387,13 @@ mod tests {
     }
 
     fn show_variables(ui: &mut Ui, file: &mut RequestFile) {
-        edit_runtime(&mut file.runtime, |r| {
+        edit_part(&mut file.runtime, |r| {
             all_variables(ui, &mut r.variables, &mut r.other)
         });
     }
 
     fn show_scripts(ui: &mut Ui, file: &mut RequestFile) {
-        edit_runtime(&mut file.runtime, |r| scripts(ui, &mut r.scripts));
+        edit_part(&mut file.runtime, |r| scripts(ui, &mut r.scripts));
     }
 
     #[test]
@@ -477,7 +477,7 @@ mod tests {
     fn tests_can_be_edited() {
         let yaml = "runtime:\n  scripts:\n    - {type: tests, code: a}\n    - {type: before-request, code: b}\n    - {type: tests, code: c, note: keep}\n";
         let mut harness = harness(yaml, |ui, file| {
-            edit_runtime(&mut file.runtime, |r| {
+            edit_part(&mut file.runtime, |r| {
                 script(ui, &mut r.scripts, "tests", "Tests text")
             });
         });
@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn assertions_can_be_edited() {
         let mut harness = harness("{}", |ui, file| {
-            edit_runtime(&mut file.runtime, |r| assertions(ui, &mut r.assertions));
+            edit_part(&mut file.runtime, |r| assertions(ui, &mut r.assertions));
         });
         click(&mut harness, "Add assertion");
         type_into(&mut harness, "Expression", 0, "res.status");
@@ -521,7 +521,7 @@ mod tests {
     fn assertion_values_can_be_numbers_or_missing() {
         let yaml = "runtime:\n  assertions:\n    - {expression: res.status, operator: eq, value: 200}\n    - {expression: res.body}\n";
         let harness = harness(yaml, |ui, file| {
-            edit_runtime(&mut file.runtime, |r| assertions(ui, &mut r.assertions));
+            edit_part(&mut file.runtime, |r| assertions(ui, &mut r.assertions));
         });
         let values: Vec<_> = harness
             .get_all_by_label("Value")
@@ -540,7 +540,7 @@ mod tests {
                 json!({ "content": "x", "type": "text/markdown" }),
             ),
         ] {
-            let mut harness = harness(yaml, |ui, file| docs(ui, &mut file.other));
+            let mut harness = harness(yaml, |ui, file| docs(ui, &mut file.other, Value::from));
             type_into(&mut harness, "Docs text", 0, "x");
             assert_eq!(json(&harness)["docs"], expected);
             clear(&mut harness, "Docs text");

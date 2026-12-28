@@ -270,7 +270,7 @@ pub fn rows<T>(
 }
 
 /// Shows an editable list of name and value pairs, such as headers.
-fn key_values(ui: &mut Ui, id: &str, entries: &mut Vec<KeyValue>, add_label: &str) {
+pub fn key_values(ui: &mut Ui, id: &str, entries: &mut Vec<KeyValue>, add_label: &str) {
     let (name_width, value_width) = field_widths(ui, 0.0);
     rows(
         ui,
@@ -506,7 +506,7 @@ fn body(ui: &mut Ui, body: &mut Option<BodyField>) {
 const AUTH_LABEL_WIDTH: f32 = 120.0;
 
 /// Shows the auth type picker and the fields of the chosen type.
-fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
+pub fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: Option<&str>, none: &str) {
     let kind = auth_kind(auth);
     let selected = AUTH_KINDS
         .iter()
@@ -516,6 +516,9 @@ fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
         .selected_text(selected)
         .show_ui(ui, |ui| {
             for (option, label) in AUTH_KINDS {
+                if option == AuthKind::Inherit && inherited.is_none() {
+                    continue;
+                }
                 if ui.selectable_label(option == kind, label).clicked() && option != kind {
                     *auth = convert_auth(option);
                 }
@@ -526,10 +529,10 @@ fn auth(ui: &mut Ui, auth: &mut Option<AuthField>, inherited: &str) {
     ui.add_space(4.0);
     match auth {
         None => {
-            ui.weak("This request sends no auth.");
+            ui.weak(none);
         }
         Some(AuthField::Keyword(word)) if word == "inherit" => {
-            ui.label(inherited);
+            ui.label(inherited.unwrap_or_default());
         }
         Some(AuthField::Keyword(_) | AuthField::Unsupported(_)) => {
             ui.weak(
@@ -692,7 +695,7 @@ fn number_field(ui: &mut Ui, value: &mut Option<Value>, label: &str) {
     }
 }
 
-fn settings(ui: &mut Ui, settings: &mut Option<Settings>, inherited: &InheritedSettings) {
+pub fn settings(ui: &mut Ui, settings: &mut Option<Settings>, inherited: &InheritedSettings) {
     let before = settings.clone().unwrap_or_default();
     let mut current = before.clone();
     egui::Grid::new("settings").show(ui, |ui| {
@@ -782,20 +785,25 @@ pub fn show(
             show_inherited_headers(ui, &http.headers, inherited_headers);
         }
         Tab::Body => body(ui, &mut http.body),
-        Tab::Auth => auth(ui, &mut http.auth, inherited),
-        Tab::Variables => details::edit_runtime(&mut file.runtime, |runtime| {
+        Tab::Auth => auth(
+            ui,
+            &mut http.auth,
+            Some(inherited),
+            "This request sends no auth.",
+        ),
+        Tab::Variables => details::edit_part(&mut file.runtime, |runtime| {
             details::all_variables(ui, &mut runtime.variables, &mut runtime.other);
         }),
-        Tab::Scripts => details::edit_runtime(&mut file.runtime, |runtime| {
+        Tab::Scripts => details::edit_part(&mut file.runtime, |runtime| {
             details::scripts(ui, &mut runtime.scripts);
         }),
-        Tab::Assertions => details::edit_runtime(&mut file.runtime, |runtime| {
+        Tab::Assertions => details::edit_part(&mut file.runtime, |runtime| {
             details::assertions(ui, &mut runtime.assertions);
         }),
-        Tab::Tests => details::edit_runtime(&mut file.runtime, |runtime| {
+        Tab::Tests => details::edit_part(&mut file.runtime, |runtime| {
             details::script(ui, &mut runtime.scripts, "tests", "Tests text");
         }),
-        Tab::Docs => details::docs(ui, &mut file.other),
+        Tab::Docs => details::docs(ui, &mut file.other, Value::from),
         Tab::Settings => {
             settings(ui, &mut file.settings, inherited_settings);
             ui.add_space(8.0);
