@@ -1,9 +1,9 @@
 use std::cell::Cell;
 
 use collection::{
-    Auth, AuthField, AuthSource, Body, BodyField, FileEntry, HttpDetails, InheritedSettings,
-    KeyValue, MultipartEntry, MultipartKind, MultipartValue, OAuth2, OAuth2Flow, Param, ParamKind,
-    Placement, RequestFile, Settings,
+    Auth, AuthField, AuthSource, Body, BodyField, FileEntry, GraphqlBody, HttpDetails,
+    InheritedSettings, KeyValue, MultipartEntry, MultipartKind, MultipartValue, OAuth2, OAuth2Flow,
+    Param, ParamKind, Placement, RequestFile, Settings,
 };
 use eframe::egui::{self, TextEdit, Ui};
 use serde_json::Value;
@@ -50,6 +50,7 @@ pub enum BodyKind {
     Form,
     Multipart,
     File,
+    Graphql,
     Unsupported,
 }
 
@@ -105,6 +106,7 @@ pub fn body_kind(body: &Option<BodyField>) -> BodyKind {
         Some(BodyField::Known(Body::Xml { .. })) => BodyKind::Xml,
         Some(BodyField::Known(Body::Sparql { .. })) => BodyKind::Sparql,
         Some(BodyField::Known(Body::File { .. })) => BodyKind::File,
+        Some(BodyField::Known(Body::Graphql(_))) => BodyKind::Graphql,
         Some(BodyField::Known(Body::FormUrlencoded { .. })) => BodyKind::Form,
         Some(BodyField::Known(Body::MultipartForm { .. })) => BodyKind::Multipart,
         Some(BodyField::Variants(_) | BodyField::Unsupported(_)) => BodyKind::Unsupported,
@@ -119,7 +121,7 @@ pub fn convert_body(body: Option<BodyField>, to: BodyKind) -> Option<BodyField> 
         _ => String::new(),
     };
     let body = match to {
-        BodyKind::None | BodyKind::Unsupported => return None,
+        BodyKind::None | BodyKind::Graphql | BodyKind::Unsupported => return None,
         BodyKind::Json => Body::Json { data },
         BodyKind::Text => Body::Text { data },
         BodyKind::Xml => Body::Xml { data },
@@ -535,7 +537,25 @@ fn edit_variant(ui: &mut Ui, body: &Body) -> Option<BodyField> {
     edit
 }
 
-fn plain_body(ui: &mut Ui, body: &mut Option<BodyField>, kinds: &[(BodyKind, &str)]) {
+fn graphql(ui: &mut Ui, body: &mut GraphqlBody) {
+    for (title, label, value, lines) in [
+        ("Query", "Query", &mut body.query, 10),
+        ("Variables", "Variables text", &mut body.variables, 4),
+    ] {
+        ui.label(title);
+        let mut text = value.clone().unwrap_or_default();
+        let edit = TextEdit::multiline(&mut text)
+            .id_salt(label)
+            .code_editor()
+            .desired_rows(lines)
+            .desired_width(f32::INFINITY);
+        if ui.add(edit).accessible_name(label).changed() {
+            *value = Some(text).filter(|text| !text.is_empty());
+        }
+    }
+}
+
+fn body_picker(ui: &mut Ui, body: &mut Option<BodyField>, kinds: &[(BodyKind, &str)]) {
     let kind = body_kind(body);
     let selected = BODY_KINDS
         .iter()
@@ -553,6 +573,12 @@ fn plain_body(ui: &mut Ui, body: &mut Option<BodyField>, kinds: &[(BodyKind, &st
         .response
         .accessible_name("Body type");
     ui.add_space(4.0);
+}
+
+fn plain_body(ui: &mut Ui, body: &mut Option<BodyField>, kinds: &[(BodyKind, &str)]) {
+    if body_kind(body) != BodyKind::Graphql {
+        body_picker(ui, body, kinds);
+    }
     match body {
         None => {
             ui.weak("This request has no body.");
@@ -580,6 +606,7 @@ fn plain_body(ui: &mut Ui, body: &mut Option<BodyField>, kinds: &[(BodyKind, &st
             multipart(ui, data);
         }
         Some(BodyField::Known(Body::File { data })) => files(ui, data),
+        Some(BodyField::Known(Body::Graphql(body))) => graphql(ui, body),
     }
 }
 
@@ -1116,6 +1143,27 @@ mod tests {
         harness.get_all_by_label("Remove").next().unwrap().click();
         harness.run();
         assert_eq!(files(&harness).len(), 1);
+    }
+
+    #[test]
+    fn graphql_can_be_edited() {
+        let text = "body: {type: graphql, query: a, more: 1}\n";
+        let mut harness = harness(text, Tab::Body);
+        let before = serde_saphyr::from_str::<HttpDetails>(text).unwrap();
+        assert_eq!(http(&harness), &before);
+        assert!(harness.query_by_label("Body type").is_none());
+        for (label, text) in [("Variables text", "{}"), ("Query", "b")] {
+            let field = harness.get_by_role_and_label(Role::MultilineTextInput, label);
+            field.focus();
+            field.type_text(text);
+            harness.run();
+        }
+        let value = serde_json::to_value(&http(&harness).body).unwrap();
+        assert_eq!(value["variables"], "{}");
+        assert!(value["query"] == "ab" || value["query"] == "ba");
+        assert_eq!(value["more"], 1);
+        assert_eq!(body_kind(&http(&harness).body), BodyKind::Graphql);
+        assert_eq!(convert_body(None, BodyKind::Graphql), None);
     }
 
     #[test]

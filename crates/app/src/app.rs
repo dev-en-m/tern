@@ -200,6 +200,7 @@ pub enum NewKind {
     Collection,
     Folder,
     Request,
+    Graphql,
     Curl {
         folder: Option<PathBuf>,
         text: String,
@@ -513,6 +514,7 @@ impl App {
                 let folder = folder.as_ref().unwrap_or(&selected);
                 collection::create_request_with(folder, name, &http)
             }
+            NewKind::Graphql => collection::create_graphql_request(&selected, name),
             _ => collection::create_request(&selected, name),
         };
         match result {
@@ -538,7 +540,7 @@ impl App {
         let (title, button) = match &naming.kind {
             NewKind::Collection => ("Name of the new collection", "Create"),
             NewKind::Folder => ("Name of the new folder", "Create"),
-            NewKind::Request => ("Name of the new request", "Create"),
+            NewKind::Request | NewKind::Graphql => ("Name of the new request", "Create"),
             NewKind::Curl { .. } => ("Import a cURL command as a new request", "Create"),
             NewKind::Rename(_) => ("New name", "Rename"),
         };
@@ -547,6 +549,16 @@ impl App {
                 ui.label(title);
                 ui.add(egui::TextEdit::singleline(&mut naming.name).hint_text("Name"))
                     .accessible_name("Name");
+                let mut graphql = naming.kind == NewKind::Graphql;
+                if matches!(naming.kind, NewKind::Request | NewKind::Graphql)
+                    && ui.checkbox(&mut graphql, "GraphQL request").changed()
+                {
+                    naming.kind = if graphql {
+                        NewKind::Graphql
+                    } else {
+                        NewKind::Request
+                    };
+                }
                 if naming.kind == NewKind::Request && ui.button("Import cURL").clicked() {
                     naming.kind = NewKind::Curl {
                         folder: None,
@@ -1097,7 +1109,7 @@ impl App {
                 ));
                 return;
             }
-            let original = tab.edit.http.clone().unwrap_or_default();
+            let original = tab.edit.request();
             let mut http = original.clone();
             let (auth, source) = resolve(&http);
             let blocked = source != AuthSource::Request
@@ -1233,7 +1245,7 @@ impl App {
             let send_now = send_clicked || (send_key && !busy);
             if send_now || copy_clicked {
                 let mut file = tab.edit.clone();
-                file.http = Some(http.clone());
+                file.set_request(http.clone());
                 let prepared = prepare(&file);
                 tab.notice = None;
                 if let (true, Ok(prepared)) = (copy_clicked, &prepared) {
@@ -1264,7 +1276,7 @@ impl App {
                 }
             }
             if http != original {
-                tab.edit.http = Some(http);
+                tab.edit.set_request(http);
             }
             if save_clicked || (save_key && dirty) {
                 self.save(self.active);
@@ -3543,9 +3555,67 @@ mod tests {
     }
 
     #[test]
+    fn a_new_graphql_request() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .body(r#"{"query":"{ a }","variables":{"n":1}}"#);
+            then.status(200);
+        });
+        let (dir, app) = with_file("info:\n  name: r\nhttp:\n  url: x\n");
+        let mut harness = harness(app);
+        harness.get_by_label("New request").click();
+        harness.run();
+        for _ in 0..3 {
+            harness.get_by_label("GraphQL request").click();
+            harness.run();
+        }
+        assert!(harness.query_by_label("Import cURL").is_none());
+        harness.state_mut().0.naming.as_mut().unwrap().name = "All users".into();
+        harness.run();
+        harness.get_by_label("Create").click();
+        harness.run();
+        harness.get_by_label("GQL");
+        assert!(!harness.state().0.dirty(harness.state().0.active));
+        for (label, text) in [
+            ("URL", server.base_url()),
+            ("Query", "{ a }".into()),
+            ("Variables text", "{\"n\":1}".into()),
+        ] {
+            if label == "Query" {
+                harness.get_by_label("Body").click();
+                harness.run();
+            }
+            let field = harness
+                .get_all_by_label(label)
+                .find(|node| node.accesskit_node().is_text_input())
+                .unwrap();
+            field.focus();
+            field.type_text(&text);
+            harness.run();
+        }
+        harness.get_by_label("Save").click();
+        harness.run();
+        let path = dir.path().join("all-users.yml");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("graphql:") && !text.contains("http:\n"),
+            "{text}"
+        );
+        let saved = collection::load_request(&path).unwrap();
+        assert_eq!(saved, harness.state().0.tabs.last().unwrap().edit);
+        harness.get_by_label("Send").click();
+        harness.run_steps(3);
+        wait_for_response(&mut harness);
+        mock.assert();
+        harness.state_mut().0.filter = "gql".into();
+        harness.run();
+        assert!(harness.query_by_label("r").is_none());
+    }
+
+    #[test]
     fn other_request_types_are_not_supported() {
         for (kind, label) in [
-            ("graphql", "GraphQL"),
             ("grpc", "gRPC"),
             ("websocket", "WebSocket"),
             ("soap", "soap"),

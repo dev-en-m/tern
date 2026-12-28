@@ -1,0 +1,16 @@
+info:
+  name: script
+  type: graphql
+  seq: 7
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql/script"
+  body:
+    query: "{ a }"
+    variables: '{"n":1}'
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const b = req.getBody(); b.query = "{ b }"; req.setBody(b);

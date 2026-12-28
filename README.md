@@ -16,6 +16,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Create collections, folders, and requests. File names are slugs of the name (`Create User` → `create-user.yml`).
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
 - Bodies: JSON (checked before it is sent), text, XML, SPARQL, form URL-encoded, multipart (text and files), and a file. When a request has a list of body variants, the Body tab selects the one to send.
+- GraphQL requests: a query and its variables. Select "GraphQL request" in the **New request** dialog.
 - Authentication: Basic, Bearer, API key (in a header or in the query string), and OAuth 2.
 - OAuth 2 with the authorization code flow (with PKCE), the client credentials flow, and the password flow. Tern gets a token before a send when it has none, and refreshes an expired token. The Auth tab shows the token state, with **Get token** and **Clear token**. Tokens stay in memory until Tern closes.
 - OAuth 2 authorization code: **Get token** opens the system browser and waits up to 3 minutes for the sign-in. The callback URL must be a local address with a port, for example `http://localhost:9876/callback`. Register the same URL with the provider. A send and a run use the token or refresh it, but they never open a browser.
@@ -67,7 +68,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - OAuth 1, Digest, NTLM, AWS Signature 4, and WSSE.
 - `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
 - The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
-- GraphQL, gRPC, and WebSocket requests.
+- gRPC and WebSocket requests, and the schema of a GraphQL server.
 - `.bru` collections.
 - Windows and Linux.
 
@@ -124,7 +125,7 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | 2 | The arguments or the collection are not valid. |
 
 - An HTTP status such as 404 is not a failure. Add an assertion to check the status.
-- Tern skips the requests that it does not support, for example GraphQL. They do not fail the run.
+- Tern skips the requests that it does not support, for example gRPC. They do not fail the run.
 - The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow fails.
 - The command never writes into the collection. `bru.setEnvVar` changes the value for the run only.
 - The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.

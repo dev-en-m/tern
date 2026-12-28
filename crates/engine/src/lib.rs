@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use collection::{
-    Auth, AuthField, Body, BodyField, FileEntry, HttpDetails, KeyValue, MultipartEntry,
-    MultipartKind, MultipartValue, ParamKind, Placement, Settings,
+    Auth, AuthField, Body, BodyField, FileEntry, GraphqlBody, HttpDetails, KeyValue,
+    MultipartEntry, MultipartKind, MultipartValue, ParamKind, Placement, Settings,
 };
 use reqwest::Url;
 use reqwest::blocking::RequestBuilder;
@@ -144,8 +144,14 @@ pub fn interpolate_text(text: &str, variables: &Variables) -> String {
 
 pub fn interpolate(http: &HttpDetails, variables: &Variables) -> HttpDetails {
     let mut http = http.clone();
-    if let Some(BodyField::Known(Body::Json { data })) = &mut http.body {
-        *data = fill(data, variables, NESTING, true);
+    let json = |text: &mut String| *text = fill(text, variables, NESTING, true);
+    match &mut http.body {
+        Some(BodyField::Known(Body::Json { data })) => json(data),
+        Some(BodyField::Known(Body::Graphql(body))) => [&mut body.query, &mut body.variables]
+            .into_iter()
+            .flatten()
+            .for_each(json),
+        _ => {}
     }
     let mut value = serde_json::to_value(http).expect("request is valid JSON");
     each_string(&mut value, &mut |text| {
@@ -274,6 +280,8 @@ pub enum EngineError {
     Request(String),
     #[error("The JSON body is not valid: {0}")]
     InvalidJson(String),
+    #[error("The GraphQL variables are not valid JSON: {0}")]
+    InvalidVariables(String),
     #[error("The file was not found: {0}")]
     FileNotFound(PathBuf),
     #[error("{0}")]
@@ -329,6 +337,23 @@ fn string_end(text: &str) -> usize {
         .map_or(text.len(), |end| end + 2)
 }
 
+fn graphql_variables(body: &GraphqlBody) -> String {
+    let text = strip_json_comments(body.variables.as_deref().unwrap_or_default());
+    if text.trim().is_empty() {
+        "{}".into()
+    } else {
+        text
+    }
+}
+
+fn graphql_text(body: &GraphqlBody) -> String {
+    let query = serde_json::Value::from(body.query.as_deref().unwrap_or_default());
+    format!(
+        "{{\"query\":{query},\"variables\":{}}}",
+        graphql_variables(body)
+    )
+}
+
 fn selected_file(files: &[FileEntry]) -> Option<&FileEntry> {
     files.iter().find(|file| file.selected)
 }
@@ -367,6 +392,11 @@ fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> 
         Body::Text { data } => Payload::Raw(data.clone().into(), "text/plain"),
         Body::Xml { data } => Payload::Raw(data.clone().into(), "application/xml"),
         Body::Sparql { data } => Payload::Raw(data.clone().into(), SPARQL_TYPE),
+        Body::Graphql(body) => {
+            serde_json::from_str::<serde_json::Value>(&graphql_variables(body))
+                .map_err(|e| EngineError::InvalidVariables(e.to_string()))?;
+            Payload::Raw(graphql_text(body).into(), "application/json")
+        }
         Body::File { data } => {
             let content = match selected_file(data) {
                 Some(file) => {

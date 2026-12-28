@@ -1,0 +1,15 @@
+info:
+  name: script-text
+  type: graphql
+  seq: 6
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql/script-text"
+  body:
+    query: "{ a }"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        req.setBody({ query: "{ c }" });

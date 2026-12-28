@@ -1,0 +1,9 @@
+info:
+  name: no-method
+  type: graphql
+  seq: 2
+
+graphql:
+  url: "{{baseUrl}}/graphql/no-method"
+  body:
+    query: "{ a }"

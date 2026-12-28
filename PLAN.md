@@ -1599,7 +1599,7 @@ Design of target 5, filter and search:
 | No | Branch | Target | Status |
 |---|---|---|---|
 | 1 | `feature/body-types` | `file` and `sparql` bodies, body variants, and form bodies with no entries. | Done |
-| 2 | `feature/graphql` | GraphQL requests: query, variables, send, run and copy as cURL. | Open |
+| 2 | `feature/graphql` | GraphQL requests: query, variables, send, run and copy as cURL. | Done |
 | 3 | `feature/digest-wsse` | Digest and WSSE auth. | Open |
 | 4 | `feature/signed-auth` | AWS Signature 4 and Akamai EdgeGrid. | Open |
 | 5 | `feature/oauth1` | OAuth 1. | Open |
@@ -1631,3 +1631,20 @@ Design of target 1, body types:
 | `file_body`, `sparql_body` | The bytes, each rule for the content type, no selected file, and a missing file. |
 | `curl_round_trip` | The command for both types sends the same request. |
 | `a_file_body_can_be_edited`, `variants_can_be_edited` | Add, select and remove a file. Select and change a variant. A look at the tab changes nothing. |
+
+Design of target 2, GraphQL:
+
+- `collection`: a file with `info.type: graphql` has its request in `graphql`, not in `http`. The fields are the same, but the body has `query` and `variables` and no `type`. `RequestFile::request` gives the request for both types. The method is POST when the file has none.
+- `engine`: the body is JSON with `query` and `variables`. The type is `application/json`, but a `Content-Type` header of the request wins. Comments in the variables are removed. Empty variables are `{}`. Variables that are not valid JSON give an error, and Tern sends nothing.
+- A script gets the body as `{query, variables}`, with the variables as text, as in Bruno. When a script changes the body and keeps both as text, Tern sends the variables as JSON. Bruno sends them as text then, and a server does not accept that.
+- `app`: the Body tab has two fields, "Query" and "Variables". The tree shows "GQL" in place of the method, as Bruno does. The dialog "New request" can make a GraphQL request.
+- Not in this target: the schema of a server, and completion of names in the query.
+
+| Test | What it checks |
+|---|---|
+| `graphql_requests_load_and_save` | The YAML format, unknown fields, variants, no body, no method, and an empty body. |
+| `graphql_body` | The JSON, comments, empty variables, a `Content-Type` header, and variables that are not valid. |
+| `a_script_can_change_a_graphql_body` | A changed query, and a body with other fields. |
+| `curl_round_trip` | The command sends the same request. |
+| `graphql_can_be_edited`, `a_new_graphql_request` | Both fields, a look that changes nothing, save, send, and the tree. |
+| `runs_every_request_in_order`, `tern run` | A GraphQL request in a run. gRPC is still skipped. |

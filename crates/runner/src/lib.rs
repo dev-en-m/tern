@@ -54,8 +54,7 @@ pub struct RunState {
 pub fn unsupported_kind(file: &RequestFile) -> Option<&str> {
     let kind = file.info.as_ref()?.other.get("type")?.as_str()?;
     match kind {
-        "http" => None,
-        "graphql" => Some("GraphQL"),
+        "http" | "graphql" => None,
         "grpc" => Some("gRPC"),
         "websocket" => Some("WebSocket"),
         other => Some(other),
@@ -134,7 +133,7 @@ pub fn prepare(
     if let Some(kind) = unsupported_kind(file) {
         return Err(format!("{kind} requests are not supported."));
     }
-    let mut http = file.http.clone().unwrap_or_default();
+    let mut http = file.request();
     let (auth, source) = collection.auth(path, http.auth.as_ref());
     if let (
         AuthSource::Folder(_) | AuthSource::Collection,
