@@ -1303,3 +1303,83 @@ Global environments, environment `extends`, colors, and import or export of envi
 - [x] The window fits in 800 points.
 - [x] The README describes the manager.
 - [x] `release/1.4.0` is merged into `main` (by the owner) and `develop`. Tag `v1.4.0` is on `main`.
+
+## 15. Road to the features of Bruno
+
+Status: planned. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+
+### 15.1 Goal and order
+
+A collection that works in Bruno works in Tern with the same requests, the same results and the same files. The order of the versions is:
+
+1. Correct: Tern sends the same request as Bruno, or shows a warning.
+2. Complete editing: no need to open Bruno or a text editor to change a collection.
+3. Complete HTTP: all auth types, body types and script functions.
+4. Daily work: workspaces, history, import and export.
+5. Other protocols.
+
+### 15.2 Versions
+
+| Version | Goal | Content |
+|---|---|---|
+| 1.4.1 | No wrong request | Headers of the collection and of folders. A warning for each part of a request that Tern does not use. |
+| 1.5 | The same request as Bruno | Cookie store, actions, prompt variables, environment `extends`, client certificates of an environment, faker variables, PKCS 12, and a comparison test with the Bruno CLI. |
+| 1.6 | Edit all in the window | Request tabs for variables, scripts, assertions, tests, docs and tags. Settings of a collection and a folder: headers, auth, variables, scripts, proxy, certificates. Duplicate and move items in the tree. Search in the tree and in the response. |
+| 1.7 | All HTTP requests | GraphQL, server-sent events, `file` and `sparql` bodies, body variants. Digest, AWS Signature 4, NTLM, WSSE, OAuth 1, Akamai EdgeGrid, OAuth 2 implicit. |
+| 1.8 | All scripts and runs | The full `bru`, `req` and `res` functions, `require` with the built-in libraries and local files, `jsonSchema` and `jsonBody`. CLI: tags, data files, iterations, parallel, dotenv file, HTML report. |
+| 1.9 | Daily work | Workspaces with more than one collection, global environments, history, timeline, response examples, code generator, preview of HTML and images. Import: Postman, Insomnia, OpenAPI, WSDL. Export: OpenCollection, Postman. |
+| 2.0 | Other protocols and systems | WebSocket, gRPC, `.bru` collections, Windows and Linux. |
+
+Each version gets its own section with a design before its code starts.
+
+### 15.3 Not in the plan
+
+| Bruno feature | Reason |
+|---|---|
+| License portal, SSO, SCIM, billing | They manage paid Bruno licenses. |
+| Secret managers (Vault, AWS, Azure, Google, 1Password) | Part of the paid edition. Each one needs an account to test. |
+| Git window | Tern files work with each Git tool. |
+| AI, MCP server, Apps, response visualization | Not needed to run a collection. |
+| Mock servers, OpenAPI sync, generated HTML documentation | Separate tools, not part of the client. |
+| VS Code extension, Backstage | Separate products. |
+
+Look at this list again after version 1.9.
+
+### 15.4 Version 1.4.1: inherited headers
+
+Fault: Tern does not send `request.headers` of `opencollection.yml` and `folder.yml`, and shows no warning. Bruno sends them. A test with both programs on 2026-12-28 showed this.
+
+Design:
+
+- `collection`: `RequestDefaults` gets `headers`. `Collection::headers(path, request)` gives the enabled headers of the collection, the folders and the request. The nearest level replaces a header with the same name. Check the details with the Bruno CLI: uppercase and lowercase names, disabled headers, and two headers with the same name.
+- `runner`: `prepare` uses the merged headers, so that the window, the runner, `tern run` and "Copy as cURL" get them. Scripts see them in `req.getHeader`.
+- `app`: the Headers tab shows the inherited headers, their source, and which ones the request replaces. They are read-only until version 1.6.
+- Warning: the request editor and `tern run` name the parts that Tern does not use: actions, prompt variables, and environment `extends`.
+
+| Test | What it checks |
+|---|---|
+| `inherited_headers` | Collection, two folder levels and request. The nearest level wins. |
+| `inherited_headers_use_variables` | A header value with `{{name}}`. |
+| `scripts_see_inherited_headers` | `req.getHeader` and `req.setHeader`. |
+| `unused_parts_give_a_warning` | One warning for each part, in the window and in `tern run`. |
+
+### 15.5 Version 1.5: the same request as Bruno
+
+| No | Branch | Target |
+|---|---|---|
+| 1 | `feature/parity-test` | A collection with one request for each supported feature. A script runs it with Tern and with the Bruno CLI against a local server and compares what the server receives. It runs on this Mac, not in CI. |
+| 2 | `feature/cookies` | A cookie store for the window and for a run, `--disable-cookies`, and a window to see and delete cookies. |
+| 3 | `feature/actions` | `runtime.actions` of the type `set-variable`. |
+| 4 | `feature/prompt-variables` | `{{?Name}}` asks before a send. A run skips the request, as Bruno does. |
+| 5 | `feature/environment-extends` | `extends`, and `clientCertificates` of an environment. |
+| 6 | `feature/faker` | The faker variables of Bruno. |
+| 7 | `feature/pkcs12` | PKCS 12 files and encrypted keys. |
+
+Target 1 comes first, because it finds faults like the one in section 15.4 for all later targets.
+
+### 15.6 Definition of done for each version
+
+- [ ] The comparison test shows no difference that this plan does not record.
+- [ ] kumo and the demo save back with no change.
+- [ ] New code has 100% coverage, with the exceptions of section 13.9.
+- [ ] The README lists the new features, and "Not supported" is correct.
