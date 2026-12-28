@@ -4,6 +4,7 @@ mod editor;
 mod env_editor;
 mod env_manager;
 mod item_settings;
+mod network;
 mod preferences;
 mod response;
 mod run_window;

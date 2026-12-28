@@ -91,8 +91,8 @@ pub fn variables(ui: &mut Ui, variables: &mut Vec<Variable>) {
     );
 }
 
-fn action_text(action: &Value, object: &str, key: &str) -> String {
-    match &action[object][key] {
+pub fn plain(value: &Value) -> String {
+    match value {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
         other => other.to_string(),
@@ -122,11 +122,11 @@ fn action_row(ui: &mut Ui, (name_width, value_width): (f32, f32), action: &mut V
     if disabled != before {
         action["disabled"] = (disabled == Some(true)).into();
     }
-    let mut name = action_text(action, "variable", "name");
+    let mut name = plain(&action["variable"]["name"]);
     if text_field(ui, name_width, &mut name, "Name") {
         set_action_text(action, "variable", "name", name);
     }
-    let mut expression = action_text(action, "selector", "expression");
+    let mut expression = plain(&action["selector"]["expression"]);
     if text_field(ui, value_width, &mut expression, "Expression") {
         set_action_text(action, "selector", "expression", expression);
     }
@@ -252,11 +252,7 @@ pub fn assertions(ui: &mut Ui, assertions: &mut Vec<Assertion>) {
                 ui.label("");
                 return;
             }
-            let mut value = match &assertion.value {
-                None => String::new(),
-                Some(Value::String(text)) => text.clone(),
-                Some(other) => other.to_string(),
-            };
+            let mut value = assertion.value.as_ref().map(plain).unwrap_or_default();
             if text_field(ui, width, &mut value, "Value") {
                 assertion.value = Some(value.into());
             }

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use collection::Environment;
+use collection::{Environment, possible_parents};
 use eframe::egui::{self, TextEdit, Ui};
 
 use crate::env_editor::{self, EnvEditor};
@@ -90,7 +90,7 @@ impl EnvManager {
             ui.separator();
             ui.vertical(|ui| {
                 action = match self.step {
-                    Step::Edit => self.edit(ui),
+                    Step::Edit => self.edit(ui, environments),
                     Step::Delete => self.confirm(ui),
                     _ => self.ask_name(ui),
                 };
@@ -134,13 +134,14 @@ impl EnvManager {
         });
     }
 
-    fn edit(&mut self, ui: &mut Ui) -> Option<Action> {
+    fn edit(&mut self, ui: &mut Ui, environments: &[Environment]) -> Option<Action> {
         let dirty = self.dirty();
         let Some((saved, editor)) = &mut self.current else {
             ui.weak("This collection has no environment.");
             return ui.button("Close").clicked().then_some(Action::Close);
         };
-        let action = env_editor::show(ui, editor).map(|action| match action {
+        let parents = possible_parents(environments, &saved.path);
+        let action = env_editor::show(ui, editor, &parents).map(|action| match action {
             env_editor::Action::Save => Action::Save(editor.environment.clone()),
             env_editor::Action::Close => Action::Close,
         });
