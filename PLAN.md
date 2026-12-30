@@ -1758,7 +1758,7 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 | 2 | `feature/script-variables` | Variables keep their type. Check, list and delete variables of each level. Collection variables. | Done |
 | 3 | `feature/script-flow` | `bru.runner`: skip, stop and next request. `req.onFail`, `getTestResults` and `getAssertionResults`. | Done |
 | 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Done |
-| 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Open |
+| 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Done |
 | 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and a dotenv file. | Open |
 | 7 | `feature/run-reports` | `tern run`: HTML report, parallel iterations, and options that remove headers and bodies from the reports. | Open |
 
@@ -1857,3 +1857,24 @@ Design of target 4, requests from scripts:
 | `scripts_use_cookies`, `scripts_change_cookies`, `a_cookie_of_a_script_is_sent` | Each cookie function, the rules for domain and path, and the sent request. |
 | `a_request_does_not_count_for_the_time_limit` | The time limit of the script. |
 | `requests/*` | Comparison with the Bruno CLI. |
+
+Design of target 5, modules in scripts:
+
+- `require(name)` gives the libraries of the safe sandbox of Bruno, in the same versions: `ajv`, `ajv-formats`, `atob`, `axios`, `btoa`, `buffer`, `chai`, `crypto-js`, `jsonwebtoken`, `moment`, `nanoid`, `path`, `tv4` and `uuid`. The global names are also the same, for example `Buffer`, `moment`, `jwt` and `crypto`.
+- The libraries are one file in the program, `crates/script/vendor/libraries.js`. `crates/script/libraries` has the build script (`bun install && bun run build`). A script loads the file only when it uses a library.
+- `require("./file")` loads a JavaScript or JSON file of the collection. In a script the path starts at the collection folder, and in a file it starts at the folder of that file. A file outside the collection is an error, also through a link.
+- Each file runs one time in a script. Two files can load each other. In Bruno this does not end.
+- `jsonwebtoken` signs with HMAC, RSA, RSA-PSS and ECDSA. `engine` makes the signatures. An encrypted key, and a certificate or a private key as the key for `verify`, are not supported.
+- `axios` sends in the same way as `bru.sendRequest`, with the proxy and the certificates of the collection.
+- `expect` has `json`, `jsonBody` and `jsonSchema` (Draft-07), as in Bruno.
+- `res.getDataBuffer()` gives the bytes of the response. In Bruno it works only in the sandbox that is not safe.
+- `ajv` needs a stack of 1 MB. The threads that run scripts have a stack of 16 MB, because a script can run a request in a request.
+- The line number of an error is now the line in the script when a function of Tern gives the error.
+
+| Test | What it checks |
+|---|---|
+| `scripts_load_libraries` | Each library and each global name. |
+| `scripts_load_files_of_the_collection` | Paths, JSON, files that load each other, links, and errors. |
+| `scripts_make_tokens`, `keys_sign_and_verify`, `a_secret_signs_and_verifies` | Tokens, and the signature of each algorithm. |
+| `axios_sends_with_the_host`, `scripts_read_the_bytes_of_the_response`, `json_checks` | `axios`, `getDataBuffer`, and the JSON checks. |
+| `modules/*` | Comparison with the Bruno CLI. |

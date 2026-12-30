@@ -1,3 +1,5 @@
+mod native;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::thread;
@@ -28,6 +30,7 @@ pub struct Response {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    pub bytes: Rc<[u8]>,
     pub time_ms: u64,
     pub size: usize,
 }
@@ -134,6 +137,8 @@ const SLEEP_LIMIT: Duration = Duration::from_secs(60);
 const SHOWN: usize = 200;
 
 const CHAI: &str = include_str!("../vendor/chai.js");
+
+const LIBRARIES: &str = include_str!("../vendor/libraries.js");
 
 const STATE: &str = "JSON.stringify(__s, (_, v) => (typeof v === 'string' ? v.toWellFormed() : v))";
 
@@ -253,6 +258,7 @@ const __chai = () => {
   (0, eval)(__chaiSource);
   globalThis.expect = chai.expect;
   globalThis.assert = chai.assert;
+  chai.use(__checks);
 };
 for (const name of ["expect", "assert"]) {
   Object.defineProperty(globalThis, name, { configurable: true, get: () => { __chai(); return globalThis[name]; } });
@@ -409,7 +415,8 @@ fn apply(state: &Value, context: &mut Context) {
 }
 
 fn line_of(stack: &str) -> Option<u32> {
-    let rest = &stack[stack.find("script:")? + 7..];
+    let place = stack.split_once("(script:");
+    let (_, rest) = place.or_else(|| stack.split_once(" script:"))?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
@@ -499,6 +506,14 @@ impl FailHandler {
     }
 }
 
+fn reply(answer: Result<Value, String>) -> String {
+    match answer {
+        Ok(value) => json!({ "value": value }),
+        Err(error) => json!({ "error": error }),
+    }
+    .to_string()
+}
+
 struct Machine {
     js: JsContext,
     runtime: Runtime,
@@ -510,6 +525,7 @@ impl Machine {
     fn new(context: &Context, assertions: &str, limit: Duration) -> Self {
         let runtime = Runtime::new().expect("QuickJS starts");
         runtime.set_memory_limit(64 * 1024 * 1024);
+        runtime.set_max_stack_size(1024 * 1024);
         let deadline = Rc::new(Cell::new(Instant::now() + limit));
         let clock = deadline.clone();
         let host_clock = deadline.clone();
@@ -522,11 +538,13 @@ impl Machine {
                 None => Err("This function is not available here.".into()),
             };
             host_clock.set(host_clock.get() + start.elapsed());
-            match answer {
-                Ok(value) => json!({ "value": value }),
-                Err(error) => json!({ "error": error }),
-            }
-            .to_string()
+            reply(answer)
+        };
+        let root = context.info.folder.clone();
+        let response = context.response.clone();
+        let native = move |call: String, input: String| {
+            let input = serde_json::from_str(&input).unwrap_or_default();
+            reply(native::call(&call, &input, &root, response.as_ref()))
         };
         let left = Cell::new(SLEEP_LIMIT);
         let sleep = move |ms: f64| {
@@ -560,6 +578,12 @@ impl Machine {
             globals
                 .set("__ask", Function::new(ctx.clone(), ask))
                 .expect("the host is set");
+            globals
+                .set("__native", Function::new(ctx.clone(), native))
+                .expect("the functions are set");
+            globals
+                .set("__libraries", LIBRARIES)
+                .expect("the libraries are set");
             globals
                 .set("__fill", Function::new(ctx.clone(), fill))
                 .expect("fill is set");

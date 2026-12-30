@@ -1,0 +1,36 @@
+info:
+  name: libraries
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/modules/libraries"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const CryptoJS = require("crypto-js");
+        const moment = require("moment");
+        const Ajv = require("ajv");
+        const addFormats = require("ajv-formats");
+        const tv4 = require("tv4");
+        const uuid = require("uuid");
+        const { nanoid } = require("nanoid");
+        const path = require("path");
+        const ajv = new Ajv();
+        addFormats(ajv);
+        const check = ajv.compile({ type: "object", properties: { mail: { type: "string", format: "email" } }, required: ["mail"] });
+        const all = [
+          CryptoJS.SHA256("a").toString(), CryptoJS.HmacSHA1("a", "k").toString(CryptoJS.enc.Base64), CryptoJS.MD5("é").toString(),
+          CryptoJS.AES.decrypt(CryptoJS.AES.encrypt("text", "pass"), "pass").toString(CryptoJS.enc.Utf8),
+          moment.utc("2026-01-31T10:00:00Z").add(1, "month").format("YYYY-MM-DD dddd HH:mm"), moment.duration(90, "minutes").humanize(),
+          check({ mail: "a@b.co" }), check({ mail: "x" }), check.errors[0].message,
+          tv4.validate({ a: 1 }, { required: ["b"] }), tv4.error.message,
+          uuid.v5("a", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"), uuid.v3("a", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"), uuid.validate(uuid.v4()), uuid.version(uuid.v7()), nanoid().length,
+          path.resolve("/a/b", "../c"), btoa("a\u00ff"), atob("Yf8="),
+          Buffer.from("é").toString("hex"), Buffer.from("aGk=", "base64").toString(), Buffer.concat([Buffer.from("a"), Buffer.alloc(1)]).length,
+          require("buffer").Buffer === Buffer, typeof require("chai").expect, crypto.randomBytes(5).length, crypto.getRandomValues(new Uint16Array(3)).length,
+        ];
+        try { require("fs"); } catch (e) { all.push(e.message); }
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

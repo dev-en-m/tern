@@ -65,7 +65,7 @@ impl Runner {
         let stop = Arc::new(AtomicBool::new(false));
         let total = jobs.len();
         let stopped = stop.clone();
-        thread::spawn(move || {
+        let work = move || {
             let mut state = RunState::default();
             let mut next = (!jobs.is_empty()).then_some(0);
             while let Some(index) = next.filter(|_| !stopped.load(Ordering::Relaxed)) {
@@ -78,7 +78,9 @@ impl Runner {
                 let _ = sender.send(row);
                 ctx.request_repaint();
             }
-        });
+        };
+        let builder = thread::Builder::new().stack_size(runner::STACK_SIZE);
+        builder.spawn(work).expect("the thread starts");
         Self {
             title,
             total,

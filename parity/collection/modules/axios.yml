@@ -1,0 +1,25 @@
+info:
+  name: axios
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{baseUrl}}/modules/axios"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const axios = require("axios");
+        const base = bru.getEnvVar("baseUrl");
+        const all = [];
+        const keep = (r) => all.push([r.status, r.data, Object.keys(r).sort()]);
+        keep(await axios.get(`${base}/modules/get`, { params: { a: 1 }, headers: { "X-A": "b" } }));
+        keep(await axios.post(`${base}/modules/post`, { a: 1 }));
+        keep(await axios.put(`${base}/modules/put`, "text"));
+        keep(await axios.patch(`${base}/modules/patch`, { a: 1 }, { headers: { "X-A": "c" } }));
+        keep(await axios.delete(`${base}/modules/delete`));
+        keep(await axios({ url: `${base}/modules/axios`, method: "post", data: { b: 2 } }));
+        keep(await axios(`${base}/modules/url`));
+        try { await axios.get(`${base}/modules/digest`); } catch (e) { all.push([e.message, e.code, e.isAxiosError, e.response.status, e.config.method]); }
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

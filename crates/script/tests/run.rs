@@ -56,6 +56,7 @@ fn response() -> Response {
             ("X-Id".into(), "7".into()),
         ],
         body: r#"{"token":"t1","user":{"id":7}}"#.into(),
+        bytes: r#"{"token":"t1","user":{"id":7}}"#.as_bytes().into(),
         time_ms: 42,
         size: 30,
     }
@@ -333,7 +334,6 @@ fn endless_script_stops() {
 #[test]
 fn no_file_or_network_access() {
     for name in [
-        "require",
         "fetch",
         "process",
         "XMLHttpRequest",
