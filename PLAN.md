@@ -1762,6 +1762,8 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 | 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and a dotenv file. | Open |
 | 7 | `feature/run-reports` | `tern run`: HTML report, parallel iterations, and options that remove headers and bodies from the reports. | Open |
 
+The owner added one more item, `feature/app-bundle`, between target 1 and target 2 (done): the release build has no debug symbols (`strip = true`), and `crates/app/bundle.sh` makes `Tern.app`. The program is 22.8 MB in place of 28.6 MB. The script uses only macOS tools, and it checks the property list and the signature. A signature from Apple needs a paid developer account, so it is not a part of this item.
+
 The functions come first, because the next targets use them. The design of each target is written before its code starts. The Bruno CLI 4.4.0 with its safe sandbox is the reference.
 
 These functions are not in 1.8: global environments (1.9), `bru.visualize` (1.9, with the previews), and `bru.grpc` (2.0).
