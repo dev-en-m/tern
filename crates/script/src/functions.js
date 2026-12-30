@@ -80,6 +80,42 @@
     bru[`getAll${level}Vars`] = () => copy(values ?? {});
   }
 
+  const flow = __s.flow;
+  bru.setNextRequest = (name) => {
+    flow.next = name === undefined ? null : [name === null ? null : String(name)];
+  };
+  bru.runner = {
+    skipRequest: () => { flow.skip = true; },
+    stopExecution: () => { flow.stop = true; },
+    setNextRequest: bru.setNextRequest,
+  };
+
+  const results = (rows) => {
+    const count = (status) => rows.filter((row) => row.status === status).length;
+    return { summary: { total: rows.length, passed: count("pass"), failed: count("fail"), skipped: 0 }, results: rows };
+  };
+  bru.getTestResults = async () => {
+    await null;
+    return results([...__s.earlier, ...__s.tests].map(([description, error, outcome]) => (
+      outcome === "passed" ? { status: "pass", description } : { status: "fail", description, error }
+    )));
+  };
+  bru.getAssertionResults = async () => results(copy(__s.assertions));
+
+  __s.refresh = (text) => {
+    const next = JSON.parse(text);
+    for (const level in scopes) {
+      if (!scopes[level]) continue;
+      for (const name in scopes[level]) delete scopes[level][name];
+      Object.assign(scopes[level], next.scopes[level]);
+    }
+    for (const changes of Object.values(__s.changes)) {
+      for (const name in changes) delete changes[name];
+    }
+    Object.assign(flow, next.flow);
+    Object.assign(__s, { req: next.req, console: [], tests: [], earlier: next.earlier });
+  };
+
   const utf8 = (text) => unescape(encodeURIComponent(text.toWellFormed())).length;
   const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   const toObject = (list) => Object.fromEntries(list);
@@ -185,6 +221,10 @@
     setTimeout: (ms) => { __s.req.timeout = Math.max(0, Math.trunc(Number(ms)) || 0); },
     setMaxRedirects: (count) => { __s.req.maxRedirects = Math.max(0, Math.trunc(Number(count)) || 0); },
     disableParsingResponseJson: () => { __s.req.raw = true; },
+    onFail: (callback) => {
+      if (typeof callback === "function") __s.fail = callback;
+      else if (callback) throw new Error(`${callback} is not a function`);
+    },
     getExecutionMode: () => info.mode,
     getName: () => info.name,
     getTags: () => [...info.tags],

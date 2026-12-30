@@ -57,6 +57,13 @@ pub struct ConsoleLine {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Flow {
+    pub skip: bool,
+    pub stop: bool,
+    pub next: Option<Option<String>>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Context {
     pub info: Info,
@@ -66,6 +73,9 @@ pub struct Context {
     pub changes: Changes,
     pub console: Vec<ConsoleLine>,
     pub tests: Vec<Check>,
+    pub phase_start: usize,
+    pub assertions: Vec<Value>,
+    pub flow: Flow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +90,16 @@ pub enum Outcome {
     Passed,
     Failed,
     Unsupported,
+}
+
+impl Outcome {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Unsupported => "unsupported",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,7 +198,7 @@ pub fn check(assertions: &[Assertion], context: &Context) -> Result<Vec<Check>, 
         tests: Vec::new(),
         ..context.clone()
     };
-    execute(CHECKS, &json!(list).to_string(), &mut context, TIME_LIMIT)?;
+    Machine::new(&context, &json!(list).to_string(), TIME_LIMIT).run(CHECKS, &mut context)?;
     Ok(context.tests)
 }
 
@@ -252,6 +272,10 @@ fn input(context: &Context) -> String {
     });
     let info = &context.info;
     let scopes = &context.scopes;
+    let earlier = context.tests.iter().skip(context.phase_start);
+    let earlier: Vec<_> = earlier
+        .map(|test| json!([test.name, test.detail, test.outcome.word()]))
+        .collect();
     json!({
         "info": {
             "name": info.name,
@@ -285,6 +309,13 @@ fn input(context: &Context) -> String {
         "changes": { "runtime": {}, "environment": {}, "collection": {} },
         "console": [],
         "tests": [],
+        "earlier": earlier,
+        "assertions": context.assertions,
+        "flow": {
+            "skip": context.flow.skip,
+            "stop": context.flow.stop,
+            "next": context.flow.next.as_ref().map(|name| [name]),
+        },
     })
     .to_string()
 }
@@ -325,6 +356,14 @@ fn apply(state: &Value, context: &mut Context) {
     };
     changes.apply(&mut context.scopes);
     context.changes.extend(changes);
+    let flow = &state["flow"];
+    context.flow = Flow {
+        skip: flow["skip"] == true,
+        stop: flow["stop"] == true,
+        next: flow["next"]
+            .as_array()
+            .map(|name| name[0].as_str().map(String::from)),
+    };
     context.console.extend(
         state["console"]
             .as_array()
@@ -416,80 +455,126 @@ pub fn run_with_limit(
     context: &mut Context,
     limit: Duration,
 ) -> Result<(), ScriptError> {
-    execute(code, "[]", context, limit)
+    Machine::new(context, "[]", limit).run(code, context)
 }
 
-fn execute(
-    code: &str,
-    assertions: &str,
-    context: &mut Context,
+pub struct FailHandler(Machine);
+
+pub fn run_before(code: &str, context: &mut Context) -> Result<Option<FailHandler>, ScriptError> {
+    let machine = Machine::new(context, "[]", TIME_LIMIT);
+    machine.run(code, context)?;
+    let is_set: bool = machine
+        .js
+        .with(|ctx| ctx.eval("typeof __s.fail === 'function'"))
+        .expect("the handler is checked");
+    Ok(is_set.then_some(FailHandler(machine)))
+}
+
+impl FailHandler {
+    pub fn call(&self, message: &str, context: &mut Context) -> Result<(), ScriptError> {
+        let machine = &self.0;
+        machine.js.with(|ctx| {
+            ctx.globals()
+                .set("__input", input(context))
+                .expect("input is set");
+            ctx.eval::<(), _>("__s.refresh(__input)")
+                .expect("the state is new");
+        });
+        let code = format!("await __s.fail(new Error({}));", Value::from(message));
+        machine.deadline.set(Instant::now() + machine.limit);
+        machine.run(&code, context)
+    }
+}
+
+struct Machine {
+    js: JsContext,
+    runtime: Runtime,
+    deadline: Rc<Cell<Instant>>,
     limit: Duration,
-) -> Result<(), ScriptError> {
-    let runtime = Runtime::new().expect("QuickJS starts");
-    runtime.set_memory_limit(64 * 1024 * 1024);
-    let deadline = Rc::new(Cell::new(Instant::now() + limit));
-    let clock = deadline.clone();
-    let late = move || Instant::now() > clock.get();
-    runtime.set_interrupt_handler(Some(Box::new(late.clone())));
-    let left = Cell::new(SLEEP_LIMIT);
-    let sleep = move |ms: f64| {
-        let wanted = Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default();
-        let allowed = wanted <= left.get();
-        if allowed {
-            thread::sleep(wanted);
-            left.set(left.get() - wanted);
-            deadline.set(deadline.get() + wanted);
+}
+
+impl Machine {
+    fn new(context: &Context, assertions: &str, limit: Duration) -> Self {
+        let runtime = Runtime::new().expect("QuickJS starts");
+        runtime.set_memory_limit(64 * 1024 * 1024);
+        let deadline = Rc::new(Cell::new(Instant::now() + limit));
+        let clock = deadline.clone();
+        let left = Cell::new(SLEEP_LIMIT);
+        let sleep = move |ms: f64| {
+            let wanted = Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default();
+            let allowed = wanted <= left.get();
+            if allowed {
+                thread::sleep(wanted);
+                left.set(left.get() - wanted);
+                clock.set(clock.get() + wanted);
+            }
+            allowed
+        };
+        let fill = |text: String, variables: String| {
+            let variables = serde_json::from_str(&variables).unwrap_or_default();
+            engine::interpolate_text(&text, &variables)
+        };
+        let js = JsContext::full(&runtime).expect("QuickJS context starts");
+        js.with(|ctx| {
+            let globals = ctx.globals();
+            globals
+                .set("__input", input(context))
+                .expect("input is set");
+            globals.set("__shown", SHOWN).expect("limit is set");
+            globals.set("__chaiSource", CHAI).expect("Chai is set");
+            globals
+                .set("__assertions", assertions)
+                .expect("assertions are set");
+            globals
+                .set("__sleep", Function::new(ctx.clone(), sleep))
+                .expect("sleep is set");
+            globals
+                .set("__fill", Function::new(ctx.clone(), fill))
+                .expect("fill is set");
+            ctx.eval::<(), _>(PRELUDE).expect("prelude runs");
+            ctx.eval::<(), _>(FUNCTIONS).expect("functions run");
+        });
+        Self {
+            js,
+            runtime,
+            deadline,
+            limit,
         }
-        allowed
-    };
-    let fill = |text: String, variables: String| {
-        let variables = serde_json::from_str(&variables).unwrap_or_default();
-        engine::interpolate_text(&text, &variables)
-    };
-    let js = JsContext::full(&runtime).expect("QuickJS context starts");
-    let started = js.with(|ctx| {
-        let globals = ctx.globals();
-        globals
-            .set("__input", input(context))
-            .expect("input is set");
-        globals.set("__shown", SHOWN).expect("limit is set");
-        globals.set("__chaiSource", CHAI).expect("Chai is set");
-        globals
-            .set("__assertions", assertions)
-            .expect("assertions are set");
-        globals
-            .set("__sleep", Function::new(ctx.clone(), sleep))
-            .expect("sleep is set");
-        globals
-            .set("__fill", Function::new(ctx.clone(), fill))
-            .expect("fill is set");
-        ctx.eval::<(), _>(PRELUDE).expect("prelude runs");
-        ctx.eval::<(), _>(FUNCTIONS).expect("functions run");
-        evaluate(&ctx, code)
-            .and_then(|promise| globals.set("__promise", promise))
-            .catch(&ctx)
-            .map_err(|e| error_of(e, limit, late()))
-    });
-    js.with(|ctx| drop(ctx.drain_jobs()));
-    let timed_out = late();
-    runtime.set_interrupt_handler(None);
-    js.with(|ctx| {
-        let state: String = ctx.eval(STATE).expect("state is JSON");
-        apply(
-            &serde_json::from_str(&state).expect("state is JSON"),
-            context,
-        );
-        started?;
-        if timed_out {
-            return Err(too_long(limit));
-        }
-        let promise: Promise = ctx.globals().get("__promise").expect("promise is set");
-        promise
-            .result::<()>()
-            .unwrap_or(Err(rquickjs::Error::WouldBlock))
-            .catch(&ctx)
-            .map_err(|e| error_of(e, limit, timed_out))
-    })
+    }
+
+    fn run(&self, code: &str, context: &mut Context) -> Result<(), ScriptError> {
+        let limit = self.limit;
+        let clock = self.deadline.clone();
+        let late = move || Instant::now() > clock.get();
+        self.runtime
+            .set_interrupt_handler(Some(Box::new(late.clone())));
+        let started = self.js.with(|ctx| {
+            evaluate(&ctx, code)
+                .and_then(|promise| ctx.globals().set("__promise", promise))
+                .catch(&ctx)
+                .map_err(|e| error_of(e, limit, late()))
+        });
+        self.js.with(|ctx| drop(ctx.drain_jobs()));
+        let timed_out = late();
+        self.runtime.set_interrupt_handler(None);
+        self.js.with(|ctx| {
+            let state: String = ctx.eval(STATE).expect("state is JSON");
+            apply(
+                &serde_json::from_str(&state).expect("state is JSON"),
+                context,
+            );
+            started?;
+            if timed_out {
+                return Err(too_long(limit));
+            }
+            let promise: Promise = ctx.globals().get("__promise").expect("promise is set");
+            promise
+                .result::<()>()
+                .unwrap_or(Err(rquickjs::Error::WouldBlock))
+                .catch(&ctx)
+                .map_err(|e| error_of(e, limit, timed_out))
+        })
+    }
 }
 
 #[cfg(test)]

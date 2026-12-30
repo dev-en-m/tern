@@ -7,7 +7,7 @@ use std::thread;
 use collection::Changes;
 use eframe::egui;
 use runner::{Job, RunState};
-use script::{Check, Outcome};
+use script::{Check, Flow, Outcome};
 
 use crate::response;
 
@@ -20,20 +20,24 @@ pub struct Row {
     pub changes: Changes,
 }
 
-fn run_row(job: Job, base_dir: &Path, state: &mut RunState) -> Row {
+fn run_row(job: &Job, base_dir: &Path, state: &mut RunState) -> (Row, Flow) {
     let name = job.name.clone();
-    match runner::run_job(job, base_dir, state) {
-        Ok(outcome) => Row {
-            name,
-            status: outcome.status(),
-            time: outcome
-                .result
-                .as_ref()
-                .map(|r| response::format_duration(r.duration))
-                .unwrap_or_default(),
-            tests: outcome.tests,
-            changes: outcome.changes,
-        },
+    let mut flow = Flow::default();
+    let row = match runner::run_job(job, base_dir, state) {
+        Ok(outcome) => {
+            flow = outcome.flow.clone();
+            Row {
+                name,
+                status: outcome.status(),
+                time: outcome
+                    .result
+                    .as_ref()
+                    .map(|r| response::format_duration(r.duration))
+                    .unwrap_or_default(),
+                tests: outcome.tests,
+                changes: outcome.changes,
+            }
+        }
         Err(reason) => Row {
             name,
             status: format!("Skipped: {reason}"),
@@ -41,7 +45,8 @@ fn run_row(job: Job, base_dir: &Path, state: &mut RunState) -> Row {
             tests: Vec::new(),
             changes: Changes::default(),
         },
-    }
+    };
+    (row, flow)
 }
 
 pub struct Runner {
@@ -62,11 +67,15 @@ impl Runner {
         let stopped = stop.clone();
         thread::spawn(move || {
             let mut state = RunState::default();
-            for job in jobs {
-                if stopped.load(Ordering::Relaxed) {
-                    break;
+            let mut next = (!jobs.is_empty()).then_some(0);
+            while let Some(index) = next.filter(|_| !stopped.load(Ordering::Relaxed)) {
+                let (mut row, flow) = run_row(&jobs[index], &base_dir, &mut state);
+                let step = runner::next_job(&jobs, index, &flow, &mut state);
+                if let Some(warning) = step.warning {
+                    row.status = format!("{}. {warning}", row.status);
                 }
-                let _ = sender.send(run_row(job, &base_dir, &mut state));
+                next = step.index;
+                let _ = sender.send(row);
                 ctx.request_repaint();
             }
         });
@@ -104,12 +113,15 @@ impl Runner {
     pub fn progress(&self) -> String {
         let state = if self.running {
             "Running"
-        } else if self.rows.len() < self.total {
+        } else if self.stop.load(Ordering::Relaxed) && self.rows.len() < self.total {
             "Stopped"
         } else {
             "Done"
         };
-        format!("{state}: {} of {} requests", self.rows.len(), self.total)
+        match self.rows.len() {
+            rows if rows > self.total => format!("{state}: {rows} requests"),
+            rows => format!("{state}: {rows} of {} requests", self.total),
+        }
     }
 }
 
@@ -253,6 +265,38 @@ mod tests {
         finish(&mut runner);
         assert!(runner.rows.len() < 3);
         assert!(runner.progress().starts_with("Stopped"));
+    }
+
+    fn run_scripts(codes: &[&str]) -> Runner {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        for (index, code) in codes.iter().enumerate() {
+            let text = format!(
+                "info: {{name: r{index}, seq: {index}}}\nhttp: {{url: x}}\nruntime:\n  scripts:\n    - type: before-request\n      code: |-\n        {code}\n"
+            );
+            fs::write(dir.path().join(format!("r{index}.yml")), text).unwrap();
+        }
+        let collection = load_collection(dir.path()).unwrap();
+        let jobs = jobs(&collection, dir.path(), None, &Values::new());
+        let context = egui::Context::default();
+        let mut runner = Runner::start("T".into(), jobs, dir.path().into(), context);
+        finish(&mut runner);
+        runner
+    }
+
+    #[test]
+    fn scripts_select_the_next_request() {
+        let mut runner = run_scripts(&["bru.runner.stopExecution(); bru.runner.skipRequest()", ""]);
+        assert_eq!(runner.rows[0].status, "A script skipped the request.");
+        assert_eq!(runner.progress(), "Done: 1 of 2 requests");
+        runner.rows.extend(vec![runner.rows[0].clone(); 2]);
+        assert_eq!(runner.progress(), "Done: 3 requests");
+        let runner = run_scripts(&["bru.setNextRequest('gone'); throw 1"]);
+        let status = &runner.rows[0].status;
+        assert!(
+            status.ends_with(". The next request \"gone\" was not found."),
+            "{status}"
+        );
     }
 
     #[test]

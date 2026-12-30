@@ -1,0 +1,8 @@
+info:
+  name: flow-never
+  type: http
+  seq: 8
+
+http:
+  method: GET
+  url: "{{baseUrl}}/flow/flow-never"

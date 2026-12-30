@@ -1756,7 +1756,7 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 |---|---|---|---|
 | 1 | `feature/script-functions` | The other functions of `req` and `res`, `res('path')`, `headerList`, `bru.interpolate`, `bru.sleep`, and information about the request and the collection. | Done |
 | 2 | `feature/script-variables` | Variables keep their type. Check, list and delete variables of each level. Collection variables. | Done |
-| 3 | `feature/script-flow` | `bru.runner`: skip, stop and next request. `req.onFail`, `getTestResults` and `getAssertionResults`. | Open |
+| 3 | `feature/script-flow` | `bru.runner`: skip, stop and next request. `req.onFail`, `getTestResults` and `getAssertionResults`. | Done |
 | 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Open |
 | 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Open |
 | 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and a dotenv file. | Open |
@@ -1817,3 +1817,24 @@ Design of target 2, script variables:
 | `changed_and_deleted_variables_carry_to_the_next_request` | A run of two requests. |
 | `scripts_change_and_delete_variables_of_each_level` | The window: both files, the list of runtime variables, and an error on save. |
 | `scripts/variables`, `variables-use`, `variables-gone` | Comparison with the Bruno CLI. |
+
+Design of target 3, script flow:
+
+- `bru.runner.skipRequest()` in a `before-request` script: Tern does not send the request. The scripts of the other levels still run, as in Bruno. The run counts the request as skipped, but a failed test in it still fails the run.
+- `bru.runner.stopExecution()` ends the run after the request.
+- `bru.runner.setNextRequest(name)` and `bru.setNextRequest(name)` select the next request of the run by its name. `null` ends the run. An unknown name gives a warning, and the run goes on with the request after it.
+- After 10,000 jumps the run stops with a warning, and `tern run` fails.
+- One function in `runner` selects the next request, for the run window and for `tern run`. A send in the window ignores the next request and the stop.
+- `req.onFail(callback)`: the callback gets the error when the server gives no response. The callback can use the variables of its script, so Tern keeps this script open until the response arrives. In Bruno, `onFail` works only in the sandbox that is not safe.
+- `bru.getTestResults()` gives a summary and the results of the tests of the same phase. `bru.getAssertionResults()` gives the assertions, in a `tests` script. Test results do not contain `actual` and `expected`.
+- `bru.runner.iterationIndex`, `totalIterations` and `iterationData` come with target 6.
+
+| Test | What it checks |
+|---|---|
+| `scripts_control_the_run` (script and command) | The new functions, and the order of the requests in a run. |
+| `a_script_selects_the_next_request` | The next request, an unknown name, the end of the run, and the limit of jumps. |
+| `a_skipped_request_is_not_sent`, `a_failed_test_of_a_skipped_request_fails_the_run` | A skipped request and its tests. |
+| `a_fail_function_keeps_its_script`, `a_failed_send_calls_the_last_fail_function` | `req.onFail`, its variables, and an error in the function. |
+| `scripts_read_test_and_assertion_results`, `tests_read_the_assertion_results` | The results in a script. |
+| `scripts_select_the_next_request` | The run window. |
+| `flow/*` | Comparison with the Bruno CLI. |

@@ -12,8 +12,10 @@ use engine::{Cookies, Options, Tls};
 
 pub use keychain::Keychain;
 pub use pipeline::{Outcome, execute};
+use script::Flow;
 use serde_json::Value;
 
+#[derive(Clone)]
 pub struct Prepared {
     pub http: HttpDetails,
     pub options: Options,
@@ -49,6 +51,14 @@ impl Job {
 pub struct RunState {
     pub in_command: bool,
     pub changes: Changes,
+    pub jumps: usize,
+}
+
+pub const JUMP_LIMIT: usize = 10_000;
+
+pub struct Step {
+    pub index: Option<usize>,
+    pub warning: Option<String>,
 }
 
 fn title(info: Option<&RequestInfo>, path: &Path) -> String {
@@ -248,8 +258,34 @@ pub fn jobs(
         .collect()
 }
 
-pub fn run_job(job: Job, base_dir: &Path, state: &mut RunState) -> Result<Outcome, String> {
-    let mut prepared = job.prepared?;
+pub fn next_job(jobs: &[Job], index: usize, flow: &Flow, state: &mut RunState) -> Step {
+    let following = Some(index + 1).filter(|i| *i < jobs.len());
+    let step = |index, warning| Step { index, warning };
+    if flow.stop {
+        return step(None, None);
+    }
+    let Some(name) = &flow.next else {
+        return step(following, None);
+    };
+    state.jumps += 1;
+    if state.jumps > JUMP_LIMIT {
+        let warning = format!("The run stopped after {JUMP_LIMIT} jumps to a next request.");
+        return step(None, Some(warning));
+    }
+    let Some(name) = name else {
+        return step(None, None);
+    };
+    match jobs.iter().position(|job| job.name == *name) {
+        Some(found) => step(Some(found), None),
+        None => {
+            let warning = format!("The next request \"{name}\" was not found.");
+            step(following, Some(warning))
+        }
+    }
+}
+
+pub fn run_job(job: &Job, base_dir: &Path, state: &mut RunState) -> Result<Outcome, String> {
+    let mut prepared = job.prepared.clone()?;
     if !prepared.prompts.is_empty() {
         return Err(format!(
             "A run cannot ask for the prompt variables {}.",
@@ -302,7 +338,7 @@ mod tests {
         let collection = load_collection(dir.path()).unwrap();
         let job = jobs(&collection, dir.path(), None, &Values::new()).remove(0);
         assert!(job.unused().is_empty());
-        let outcome = run_job(job, dir.path(), &mut RunState::default()).unwrap();
+        let outcome = run_job(&job, dir.path(), &mut RunState::default()).unwrap();
         assert_eq!(outcome.console[0].text, "col");
         assert_eq!(outcome.status(), "200 OK");
         mock.assert();
@@ -384,7 +420,7 @@ mod tests {
         let job = jobs(&collection, dir.path(), None, &Values::new()).remove(0);
         assert!(job.unused().is_empty());
         assert_eq!(
-            run_job(job, dir.path(), &mut RunState::default())
+            run_job(&job, dir.path(), &mut RunState::default())
                 .err()
                 .unwrap(),
             "A run cannot ask for the prompt variables Id, User."
@@ -429,7 +465,7 @@ mod tests {
         std::fs::write(dir.path().join("r.yml"), text).unwrap();
         let collection = load_collection(dir.path()).unwrap();
         let job = jobs(&collection, dir.path(), None, &Values::new()).remove(0);
-        run_job(job, dir.path(), &mut RunState::default()).unwrap();
+        run_job(&job, dir.path(), &mut RunState::default()).unwrap();
         mock.assert();
     }
 
@@ -470,7 +506,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let outcome = run_job(all.into_iter().next().unwrap(), dir.path(), &mut state).unwrap();
+        let outcome = run_job(&all[0], dir.path(), &mut state).unwrap();
         mock.assert();
         assert_eq!(outcome.status(), "200 OK");
     }
@@ -502,7 +538,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let outcome = run_job(all.into_iter().next().unwrap(), dir.path(), &mut state).unwrap();
+        let outcome = run_job(&all[0], dir.path(), &mut state).unwrap();
         mock.assert();
         assert_eq!(outcome.status(), "200 OK");
     }
@@ -548,10 +584,50 @@ mod tests {
             collection.environment("e"),
             &runtime,
         ) {
-            run_job(job, dir.path(), &mut state).unwrap();
+            run_job(&job, dir.path(), &mut state).unwrap();
         }
         assert_eq!(state.changes.runtime, [("old".to_string(), None)].into());
         assert_eq!(mock.calls(), 1);
+    }
+
+    #[test]
+    fn a_script_selects_the_next_request() {
+        let job = |name: &str| Job {
+            name: name.into(),
+            label: String::new(),
+            prepared: Err(String::new()),
+        };
+        let jobs = [job("a"), job("b"), job("b")];
+        let mut state = RunState::default();
+        let missing = "The next request \"c\" was not found.";
+        let to = |name: Option<&str>| Some(name.map(String::from));
+        for (index, stop, next, expected, warning) in [
+            (0, false, None, Some(1), None),
+            (2, false, None, None, None),
+            (0, true, to(Some("b")), None, None),
+            (0, false, to(None), None, None),
+            (2, false, to(Some("b")), Some(1), None),
+            (0, false, to(Some("c")), Some(1), Some(missing)),
+        ] {
+            let flow = Flow {
+                stop,
+                next,
+                ..Default::default()
+            };
+            let step = next_job(&jobs, index, &flow, &mut state);
+            assert_eq!(step.index, expected, "{flow:?}");
+            assert_eq!(step.warning.as_deref(), warning);
+        }
+        assert_eq!(state.jumps, 3);
+        state.jumps = JUMP_LIMIT;
+        let flow = Flow {
+            next: to(Some("b")),
+            ..Default::default()
+        };
+        let step = next_job(&jobs, 0, &flow, &mut state);
+        assert_eq!(step.index, None);
+        let warning = "The run stopped after 10000 jumps to a next request.";
+        assert_eq!(step.warning.as_deref(), Some(warning));
     }
 
     #[test]
@@ -573,7 +649,7 @@ mod tests {
         .unwrap();
         let collection = load_collection(dir.path()).unwrap();
         let job = jobs(&collection, dir.path(), None, &Values::new()).remove(0);
-        let outcome = run_job(job, dir.path(), &mut RunState::default()).unwrap();
+        let outcome = run_job(&job, dir.path(), &mut RunState::default()).unwrap();
         assert_eq!(outcome.status(), "200 OK. Script error (request, tests): x");
     }
 
@@ -652,7 +728,7 @@ mod tests {
         runtime.insert("url".into(), server.url("/api").into());
         runtime.insert("token".into(), "t0k".into());
         let outcome = run_job(
-            Job {
+            &Job {
                 name: "Get current user".into(),
                 label: "Users/Get current user".into(),
                 prepared: Ok(prepared),
