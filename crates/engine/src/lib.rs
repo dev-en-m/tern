@@ -222,6 +222,7 @@ pub fn prompts(http: &HttpDetails, variables: &Variables) -> Vec<String> {
 pub struct Response {
     pub status: u16,
     pub status_text: String,
+    pub url: String,
     pub duration: Duration,
     pub size_bytes: usize,
     pub headers: Vec<(String, String)>,
@@ -622,6 +623,7 @@ pub fn send(
     let mut result = Response {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or_default().to_string(),
+        url: response.url().to_string(),
         duration: start.elapsed(),
         size_bytes: 0,
         content_type: headers

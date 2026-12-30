@@ -221,7 +221,10 @@ fn run(args: Args) -> Result<bool, String> {
     let cookies = (!args.disable_cookies).then(Cookies::default);
     jobs.iter_mut()
         .for_each(|job| job.set_network(&args.tls, cookies.as_ref()));
-    let mut state = RunState::default();
+    let mut state = RunState {
+        in_command: true,
+        ..Default::default()
+    };
     let mut entries: Vec<Entry> = Vec::new();
     for job in jobs {
         if !entries.is_empty() {

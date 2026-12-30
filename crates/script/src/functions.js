@@ -1,0 +1,242 @@
+{
+  const sleep = __sleep;
+  const fill = __fill;
+  delete globalThis.__sleep;
+  delete globalThis.__fill;
+  const info = __s.info;
+
+  const variables = () => {
+    const all = { ...info.variables };
+    for (const name in __s.envChanges) {
+      if (all[name] === info.originalEnvironment[name]) all[name] = __s.envChanges[name];
+    }
+    return JSON.stringify({ ...all, ...__s.vars });
+  };
+  const interpolate = (value) => {
+    if (!value) return value;
+    if (typeof value === "object") return JSON.parse(fill(JSON.stringify(value), variables()));
+    return typeof value === "string" ? fill(value, variables()) : value;
+  };
+  const own = (object, name) => (object && Object.hasOwn(object, name) ? object[name] : undefined);
+
+  const minify = (kind, change) => (value) => {
+    if (value === null || value === undefined) throw new Error("Failed to minify");
+    try {
+      return change(value);
+    } catch (e) {
+      throw new Error(`Failed to minify ${kind}: ${e.message}`);
+    }
+  };
+  Object.assign(bru, {
+    interpolate,
+    getVar: (n) => { __name(n); return interpolate(own(__s.vars, n)); },
+    getEnvVar: (n) => interpolate(own(__s.env, n)),
+    getEnvName: () => info.environment ?? undefined,
+    getCollectionName: () => info.collection,
+    cwd: () => info.folder,
+    isSafeMode: () => true,
+    sleep: async (ms) => {
+      if (!sleep(Math.min(Number(ms) || 0, 1e9))) throw new Error("The script waits longer than 60 seconds.");
+    },
+    utils: {
+      minifyJson: minify("JSON", (v) => (typeof v === "string" ? v.trim() && JSON.stringify(JSON.parse(v)) : JSON.stringify(v))),
+      minifyXml: minify("XML", (v) => v.trim().replace(/>\s+</g, "><")),
+    },
+  });
+  for (const level in info.levels) {
+    bru[`get${level}Var`] = (n) => interpolate(own(info.levels[level], n));
+  }
+
+  const utf8 = (text) => unescape(encodeURIComponent(text.toWellFormed())).length;
+  const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  const toObject = (list) => Object.fromEntries(list);
+  const parseUrl = (url) => {
+    const rest = String(url).replace(/^[^/?#]*:\/\//, "").split("#")[0];
+    const end = rest.search(/[/?]/);
+    const host = (end < 0 ? rest : rest.slice(0, end)).split("@").pop();
+    const [path, ...query] = (end < 0 ? "" : rest.slice(end)).split("?");
+    const plain = !String(url).includes("{{");
+    return { host: plain ? host.toLowerCase() : host, path: path || (plain && host ? "/" : ""), query: query.join("?") };
+  };
+
+  class HeaderList {
+    #read;
+    #write;
+    constructor(read, write) {
+      this.#read = read;
+      this.#write = write;
+    }
+    #change(change) {
+      if (!this.#write) throw new Error("HeaderList is read-only (response headers cannot be modified)");
+      this.#write(change(this.#read().map((h) => [...h])));
+    }
+    static #item(item, value) {
+      if (typeof item !== "string") return item;
+      if (value !== undefined) return { key: item, value };
+      const at = item.indexOf(":");
+      return at < 0 ? null : { key: item.slice(0, at).trim(), value: item.slice(at + 1).trim() };
+    }
+    all() { return this.#read().map(([key, value]) => ({ key, value })); }
+    toJSON() { return this.all(); }
+    one(name) { return this.all().findLast((h) => same(h.key, name)); }
+    get(name) { return this.one(name)?.value; }
+    idx(index) { return this.all()[index]; }
+    count() { return this.all().length; }
+    has(item, value) {
+      const name = item && typeof item === "object" ? item.key : item;
+      return this.all().some((h) => same(h.key, name) && (value === undefined || h.value === value));
+    }
+    indexOf(item) {
+      const whole = item && typeof item === "object";
+      return this.all().findIndex((h) => same(h.key, whole ? item.key : item) && (!whole || h.value === item.value));
+    }
+    find(test, self) { return this.all().find(test, self); }
+    filter(test, self) { return this.all().filter(test, self); }
+    each(run, self) { this.all().forEach(run, self); }
+    map(run, self) { return this.all().map(run, self); }
+    reduce(...parts) { return this.all().reduce(...parts); }
+    toObject() { return toObject(this.#read()); }
+    toString() { return this.all().map((h) => `${h.key}: ${h.value}\n`).join(""); }
+    add(item, value) { this.upsert(HeaderList.#item(item, value)); }
+    upsert(name, value) {
+      const item = typeof name === "string" ? { key: name, value } : name;
+      if (!item?.key) return null;
+      const isNew = !this.has(item.key);
+      this.#change((list) => {
+        const found = list.find(([key]) => same(key, item.key));
+        if (found) [found[0], found[1]] = [item.key, String(item.value)];
+        else list.push([item.key, String(item.value)]);
+        return list;
+      });
+      return isNew;
+    }
+    remove(which, self) {
+      const gone = typeof which === "function"
+        ? this.filter(which, self).map((h) => h.key)
+        : [which && typeof which === "object" ? which.key : which];
+      this.#change((list) => list.filter(([key]) => !gone.some((name) => same(name, key))));
+    }
+    clear() { this.#change(() => []); }
+    populate(items) {
+      const list = typeof items === "string" ? items.split(/\r?\n/) : items;
+      for (const item of Array.isArray(list) ? list : []) {
+        const header = HeaderList.#item(item);
+        if (header?.key && !this.has(header.key)) this.add(header);
+      }
+    }
+    repopulate(items) { this.clear(); this.populate(items); }
+    assimilate(source, prune) {
+      const items = source instanceof HeaderList ? source.all() : Array.isArray(source) ? source : [];
+      items.forEach((item) => this.add(item));
+      if (prune && items.length) this.remove((h) => !items.some((item) => same(item.key, h.key)));
+    }
+  }
+
+  const list = new HeaderList(() => __s.req.headers, (headers) => { __s.req.headers = headers; });
+  const pathParams = info.pathParams;
+  Object.assign(req, {
+    headerList: list,
+    getHeaders: () => toObject(__s.req.headers),
+    setHeaders: (headers) => { __s.req.headers = Object.entries(headers).map(([k, v]) => [k, String(v)]); },
+    deleteHeader: (name) => list.remove(String(name)),
+    deleteHeaders: (names) => names.forEach((name) => list.remove(String(name))),
+    getHost: () => parseUrl(__s.req.url).host,
+    getQueryString: () => parseUrl(__s.req.url).query,
+    getPath: () => parseUrl(__s.req.url).path.split("/").map((part) => {
+      const found = pathParams.find(([name, value]) => part === `:${name}` && value.trim());
+      return found ? found[1] : part;
+    }).join("/"),
+    getPathParams: () => pathParams.map(([name, value]) => ({ name, value, type: "path" })),
+    getAuthMode: () => info.auth,
+    getTimeout: () => __s.req.timeout,
+    setTimeout: (ms) => { __s.req.timeout = Math.max(0, Math.trunc(Number(ms)) || 0); },
+    setMaxRedirects: (count) => { __s.req.maxRedirects = Math.max(0, Math.trunc(Number(count)) || 0); },
+    disableParsingResponseJson: () => { __s.req.raw = true; },
+    getExecutionMode: () => info.mode,
+    getName: () => info.name,
+    getTags: () => [...info.tags],
+  });
+  const properties = { url: "getUrl", method: "getMethod", headers: "getHeaders", body: "getBody", timeout: "getTimeout", name: "getName", tags: "getTags", pathParams: "getPathParams" };
+  for (const name in properties) {
+    Object.defineProperty(req, name, { enumerable: true, get: () => req[properties[name]]() });
+  }
+
+  const flat = (value) => {
+    if (!Array.isArray(value)) return value;
+    const out = value.map(flat).filter((v) => v !== null && v !== undefined).flat();
+    return out.length ? out : undefined;
+  };
+  const pick = (value, name, deep) => {
+    if (typeof value !== "object" || value === null) return undefined;
+    if (Array.isArray(value)) return flat(value.map((v) => pick(v, name, deep)));
+    if (!deep) return flat(value[name]);
+    const inner = Object.entries(value).filter(([key]) => key !== name).map(([, v]) => pick(v, name, true));
+    return flat([value[name], ...inner]);
+  };
+  const choose = (value, by) => {
+    const test = typeof by === "object" ? (item) => Object.entries(by).every(([k, v]) => item[k] === v) : by;
+    const out = [];
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item === null || item === undefined) continue;
+      const result = test(item);
+      if (result === true) out.push(item);
+      else if (result !== null && result !== undefined && result !== false) out.push(result);
+    }
+    return flat(Array.isArray(value) ? out : out[0]);
+  };
+  const query = (value, path, ...filters) => {
+    const parts = path.replace(/\s+/g, "").split(/(\.{1,2}|\[\?\]|\[\d+\])/).filter(Boolean);
+    let last = "";
+    for (const part of parts) {
+      if (value === null || value === undefined) break;
+      if (part === "[?]") {
+        if (!filters.length) throw new Error(`missing function for ${last}`);
+        value = choose(value, filters.shift());
+      } else if (/^(\d+|\[\d+\])$/.test(part)) {
+        value = flat(value[Number(part.replace(/\D/g, ""))]);
+      } else if (!/^\.+$/.test(part)) {
+        value = pick(value, part, last === "..");
+      }
+      last = part;
+    }
+    return value;
+  };
+
+  if (__s.res) {
+    const r = __s.res;
+    const parse = () => (__s.req.raw ? r.body : __parse(r.body));
+    const headers = {};
+    for (const [key, value] of r.headers) {
+      const name = key.toLowerCase();
+      if (name === "set-cookie") (headers[name] ??= []).push(value);
+      else headers[name] = name in headers ? `${headers[name]}, ${value}` : value;
+    }
+    const res = (path, ...filters) => query(res.body, path, ...filters);
+    globalThis.res = Object.assign(res, {
+      status: r.status,
+      statusText: r.statusText,
+      url: r.url,
+      headers,
+      body: parse(),
+      responseTime: r.time,
+      headerList: new HeaderList(() => Object.entries(headers)),
+      getStatus: () => r.status,
+      getStatusText: () => r.statusText,
+      getUrl: () => r.url,
+      getHeader: (n) => headers[String(n).toLowerCase()],
+      getHeaders: () => headers,
+      getBody: parse,
+      getResponseTime: () => r.time,
+      setBody: (body) => {
+        r.body = body === null || body === undefined ? "" : __text(body);
+        r.size = utf8(r.body);
+        res.body = parse();
+      },
+      getSize: () => {
+        const lines = [`HTTP/1.1 ${r.status} ${r.statusText}`, ...r.headers.map(([k, v]) => `${k}: ${v}`), "", ""];
+        const header = utf8(lines.join("\r\n"));
+        return { header, body: r.size, total: header + r.size };
+      },
+    });
+  }
+}

@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.7 is done. 1.8 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.7 is done. 1.8 is in work. 1.9 and 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1749,3 +1749,47 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 | `an_event_stream_shows_its_text_and_can_be_stopped`, `a_closed_tab_stops_its_event_stream` | The response panel and the closed tab. |
 | `implicit_flow`, `implicit_flow_expires_and_fails` | The address, both callback requests, an expired token, and errors. |
 | `auth_oauth2_implicit_fields`, `get_token_with_the_implicit_flow` | The Auth tab and **Get token**. |
+
+### 15.9 Version 1.8: all scripts and runs
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/script-functions` | The other functions of `req` and `res`, `res('path')`, `headerList`, `bru.interpolate`, `bru.sleep`, and information about the request and the collection. | Done |
+| 2 | `feature/script-variables` | Variables keep their type. Check, list and delete variables of each level. Collection variables. | Open |
+| 3 | `feature/script-flow` | `bru.runner`: skip, stop and next request. `req.onFail`, `getTestResults` and `getAssertionResults`. | Open |
+| 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Open |
+| 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Open |
+| 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and a dotenv file. | Open |
+| 7 | `feature/run-reports` | `tern run`: HTML report, parallel iterations, and options that remove headers and bodies from the reports. | Open |
+
+The functions come first, because the next targets use them. The design of each target is written before its code starts. The Bruno CLI 4.4.0 with its safe sandbox is the reference.
+
+These functions are not in 1.8: global environments (1.9), `bru.visualize` (1.9, with the previews), and `bru.grpc` (2.0).
+
+Design of target 1, script functions:
+
+- `script`: the file `functions.js` contains the new functions. `Context.info` gives them the names, the tags, the auth type and the variables of each level.
+- `req`: host, path, query, auth type, all headers, delete a header, timeout, maximum number of redirects, name, tags, path parameters, and `disableParsingResponseJson`. A header name has no letter case in Tern. In Bruno it has one.
+- `res`: status text, URL, size, `setBody`, and `res('path')` with the query rules of Bruno: `a.b`, `..name`, `[0]`, and `[?]` with a filter.
+- `res.setBody` changes the body for the later scripts and tests. The window shows the body of the server. `res('path')` reads the new body. In Bruno it reads the old one.
+- `..name` ignores `null` in a list. Bruno stops with an error.
+- `req.getAuthMode()` gives `basic` for Basic auth. The Bruno CLI gives `none`.
+- `res.getHeader("set-cookie")` is a list, as in Bruno.
+- `headerList` has the functions of Bruno. It contains only enabled headers.
+- `bru.getVar` and the similar functions replace `{{name}}` in the value, as Bruno does. `engine` does this, so dynamic variables work.
+- The name of a variable can contain only letters, digits, `-`, `_` and `.`. Another name gives an error, as in Bruno.
+- `bru.sleep` does not count for the time limit of 5 seconds. All waits of one script together can take 60 seconds at most.
+- `req.setTimeout(0)` keeps the timeout of the request. In Bruno it turns the timeout off.
+- `req.getExecutionMode()` gives `standalone` for a send in the window, `runner` in the run window, and `cli` in `tern run`.
+- `req.deleteHeader` removes only headers of the collection, the folders and the request. It does not remove a header that the HTTP library adds.
+- `res.getDataBuffer` needs `Buffer`, so it comes with target 5.
+
+| Test | What it checks |
+|---|---|
+| `request_functions`, `request_header_functions` | Each new function of `req`, and the changes in the request. |
+| `response_functions`, `the_body_query_of_bruno` | Each new function of `res`, and the query rules. |
+| `header_lists` | Read and write functions, and the read-only list of the response. |
+| `information_and_variable_levels`, `interpolation`, `variable_names_are_checked` | The new functions of `bru`. |
+| `sleep_does_not_count_for_the_time_limit` | The wait, the time limit after it, and the limit for all waits. |
+| `a_broken_character_does_not_stop_the_script` | A half Unicode character in a variable. Before, it stopped the thread with a crash. |
+| `scripts_change_headers_timeout_and_redirects` | The sent request, the timeout and the redirects. |
