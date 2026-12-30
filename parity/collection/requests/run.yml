@@ -1,0 +1,19 @@
+info:
+  name: run
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{baseUrl}}/requests/run"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        bru.setVar("given", "outer");
+        const first = await bru.runRequest("requests/helper");
+        const second = await bru.runRequest("requests/helper.yml");
+        const all = [first.status, first.statusText, first.data, second.status, bru.getVar("helper"), bru.getCollectionVar("fromHelper"), bru.hasVar("given")];
+        const skipped = await bru.runRequest("flow/flow-skip");
+        all.push(skipped.status, skipped.data);
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

@@ -1,0 +1,30 @@
+info:
+  name: send
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/requests/send"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const base = bru.getEnvVar("baseUrl");
+        const all = [];
+        const keep = (r) => all.push([r.status, r.statusText, r.data, r.headers["content-type"]]);
+        keep(await bru.sendRequest(`${base}/requests/plain`));
+        keep(await bru.sendRequest({ method: "post", url: `${base}/requests/json`, data: { a: [1, { b: null }] }, headers: { "X-One": 1 } }));
+        keep(await bru.sendRequest({ method: "POST", url: `${base}/requests/text`, data: "x=1 2" }));
+        keep(await bru.sendRequest({ method: "PUT", url: `${base}/requests/form`, data: { a: "1 2~", b: [1, 2], c: { d: true } }, headers: { "content-type": "application/x-www-form-urlencoded" } }));
+        keep(await bru.sendRequest({ url: `${base}/requests/params?z=1#top`, params: { a: "1 2:$,&", b: [1, 2], c: { d: "x" } } }));
+        keep(await bru.sendRequest({ baseURL: `${base}/requests/`, url: "/base", auth: { username: "u", password: "p" } }));
+        try {
+          await bru.sendRequest(`${base}/requests/digest`);
+        } catch (error) {
+          all.push([error.message, error.status, error.code]);
+        }
+        await bru.sendRequest(`${base}/requests/digest`, (error, response) => { all.push([error.status, response]); });
+        const result = await bru.sendRequest(`${base}/requests/callback`, (error, response) => { all.push([error, response.status]); });
+        all.push(result.data);
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

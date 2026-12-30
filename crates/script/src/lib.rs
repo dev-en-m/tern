@@ -51,6 +51,16 @@ pub enum Level {
     Error,
 }
 
+impl Level {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Log => "log",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsoleLine {
     pub level: Level,
@@ -64,8 +74,11 @@ pub struct Flow {
     pub next: Option<Option<String>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+pub type Host = Rc<dyn Fn(&str, &Value) -> Result<Value, String>>;
+
+#[derive(Clone, Default)]
 pub struct Context {
+    pub host: Option<Host>,
     pub info: Info,
     pub request: Request,
     pub response: Option<Response>,
@@ -499,6 +512,22 @@ impl Machine {
         runtime.set_memory_limit(64 * 1024 * 1024);
         let deadline = Rc::new(Cell::new(Instant::now() + limit));
         let clock = deadline.clone();
+        let host_clock = deadline.clone();
+        let host = context.host.clone();
+        let ask = move |call: String, input: String| {
+            let start = Instant::now();
+            let input = serde_json::from_str(&input).unwrap_or_default();
+            let answer = match &host {
+                Some(host) => host(&call, &input),
+                None => Err("This function is not available here.".into()),
+            };
+            host_clock.set(host_clock.get() + start.elapsed());
+            match answer {
+                Ok(value) => json!({ "value": value }),
+                Err(error) => json!({ "error": error }),
+            }
+            .to_string()
+        };
         let left = Cell::new(SLEEP_LIMIT);
         let sleep = move |ms: f64| {
             let wanted = Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default();
@@ -528,6 +557,9 @@ impl Machine {
             globals
                 .set("__sleep", Function::new(ctx.clone(), sleep))
                 .expect("sleep is set");
+            globals
+                .set("__ask", Function::new(ctx.clone(), ask))
+                .expect("the host is set");
             globals
                 .set("__fill", Function::new(ctx.clone(), fill))
                 .expect("fill is set");
