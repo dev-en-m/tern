@@ -10,8 +10,13 @@ pub type Other = BTreeMap<String, Value>;
 
 mod curl;
 mod graphql;
+mod scopes;
 
 pub use curl::from_curl;
+use scopes::typed_value;
+pub use scopes::{
+    Changes, Scopes, ValueChanges, Values, change_values, change_variables, json_text,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {
@@ -213,16 +218,19 @@ pub fn is_supported_action(action: &Value) -> bool {
     action["type"] == "set-variable" && action["phase"] == "after-response"
 }
 
+fn chosen(variants: &[Value]) -> Option<&Value> {
+    variants
+        .iter()
+        .find(|v| v.get("selected") == Some(&Value::Bool(true)))
+        .or(variants.first())
+        .and_then(|v| v.get("value"))
+}
+
 fn value_text(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
         Value::String(text) => Some(text.clone()),
-        Value::Array(variants) => variants
-            .iter()
-            .find(|v| v.get("selected") == Some(&Value::Bool(true)))
-            .or(variants.first())
-            .and_then(|v| v.get("value"))
-            .and_then(value_text),
+        Value::Array(variants) => chosen(variants).and_then(value_text),
         Value::Object(typed) => typed.get("data").and_then(value_text),
         other => Some(other.to_string()),
     }
@@ -1023,10 +1031,10 @@ fn merge_headers(
     }
 }
 
-pub fn variable_map(list: &[Variable]) -> BTreeMap<String, String> {
+pub fn variable_values(list: &[Variable]) -> Values {
     list.iter()
         .filter(|v| v.disabled != Some(true))
-        .filter_map(|v| Some((v.name.clone()?, v.text()?)))
+        .filter_map(|v| Some((v.name.clone()?, v.value.as_ref().and_then(typed_value)?)))
         .collect()
 }
 
@@ -1334,35 +1342,37 @@ impl Collection {
         environment: Option<&Environment>,
         request: &RequestFile,
     ) -> BTreeMap<String, String> {
-        let mut variables: BTreeMap<String, String> = self
-            .process_env
-            .iter()
-            .map(|(name, value)| (format!("process.env.{name}"), value.clone()))
-            .collect();
-        let [collection, folder, own] = self.variable_levels(path, request);
-        variables.extend(collection);
-        if let Some(environment) = environment {
-            variables.extend(variable_map(&environment.variables));
-        }
-        variables.extend(folder);
-        variables.extend(own);
-        variables
+        self.scopes(path, environment, request).texts()
     }
 
-    pub fn variable_levels(
+    pub fn scopes(
         &self,
         path: &Path,
+        environment: Option<&Environment>,
         request: &RequestFile,
-    ) -> [BTreeMap<String, String>; 3] {
+    ) -> Scopes {
         let collection = self.root_file.request.as_ref();
-        [
-            variable_map(collection.map_or(&[], |defaults| &defaults.variables)),
-            self.folders(path)
+        Scopes {
+            process_env: self.process_env.clone(),
+            collection: variable_values(collection.map_or(&[], |defaults| &defaults.variables)),
+            environment: environment.map(|e| variable_values(&e.variables)),
+            folder: self
+                .folders(path)
                 .into_iter()
-                .flat_map(|(_, defaults)| variable_map(&defaults.variables))
+                .flat_map(|(_, defaults)| variable_values(&defaults.variables))
                 .collect(),
-            variable_map(request.runtime.as_ref().map_or(&[], |r| &r.variables)),
-        ]
+            request: variable_values(request.runtime.as_ref().map_or(&[], |r| &r.variables)),
+            ..Default::default()
+        }
+    }
+
+    pub fn change_variables(&mut self, changes: &ValueChanges) -> Result<(), SaveError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let defaults = self.root_file.request.get_or_insert_default();
+        change_variables(&mut defaults.variables, changes, &Default::default());
+        save_info(&self.root.join("opencollection.yml"), &self.root_file)
     }
 
     pub fn find(&self, path: &Path) -> Option<&RequestFile> {

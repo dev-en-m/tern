@@ -254,7 +254,7 @@ fn scripts_can_await() {
         &mut context,
     )
     .unwrap();
-    assert_eq!(context.runtime["id"], "7");
+    assert_eq!(context.scopes.runtime["id"], 7);
     let error = run(
         "await 1;\nawait Promise.reject(new Error('no'));",
         &mut context,

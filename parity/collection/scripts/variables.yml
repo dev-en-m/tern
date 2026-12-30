@@ -1,0 +1,39 @@
+info:
+  name: variables
+  type: http
+  seq: 9
+
+http:
+  method: GET
+  url: "{{baseUrl}}/scripts/variables"
+runtime:
+  variables:
+    - name: typedNumber
+      value:
+        type: number
+        data: "5"
+    - name: typedObject
+      value:
+        type: object
+        data: '{ "b": 1, "a": [2] }'
+  scripts:
+    - type: before-request
+      code: |-
+        const all = [
+          bru.getRequestVar("typedNumber") + 1, bru.getRequestVar("typedObject").b + 1,
+          bru.hasVar("n"), bru.hasEnvVar("baseUrl"), bru.hasCollectionVar("none"),
+        ];
+        bru.setVar("n", 5);
+        bru.setVar("n", bru.getVar("n") + 1);
+        bru.setVar("object", { b: 1, a: ["{{n}}"] });
+        bru.setVar("yes", true);
+        bru.setVar("nothing", null);
+        bru.setVar("temporary", 1);
+        bru.deleteVar("temporary");
+        bru.setEnvVar("scriptEnv", 1.5);
+        bru.setCollectionVar("scriptCollection", [1, 2]);
+        const listed = bru.getAllVars();
+        all.push(listed.n, listed.object, listed.temporary, bru.getVar("object"), bru.getVar("yes"));
+        all.push(bru.getAllEnvVars().scriptEnv, bru.getAllCollectionVars().scriptCollection);
+        all.push(bru.interpolate("{{n}} {{object}} {{yes}} {{nothing}} {{typedObject}} {{temporary}}"));
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

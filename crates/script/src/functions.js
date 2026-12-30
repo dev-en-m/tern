@@ -5,12 +5,20 @@
   delete globalThis.__fill;
   const info = __s.info;
 
+  const scopes = __s.scopes;
+  const copy = (value) => {
+    const text = JSON.stringify(value);
+    return text === undefined ? undefined : JSON.parse(text);
+  };
+
   const variables = () => {
-    const all = { ...info.variables };
-    for (const name in __s.envChanges) {
-      if (all[name] === info.originalEnvironment[name]) all[name] = __s.envChanges[name];
+    const all = {};
+    for (const name in scopes.process) all[`process.env.${name}`] = scopes.process[name];
+    for (const level of ["collection", "environment", "folder", "request", "runtime", "prompts"]) {
+      Object.assign(all, scopes[level]);
     }
-    return JSON.stringify({ ...all, ...__s.vars });
+    for (const name in all) all[name] = __text(all[name]);
+    return JSON.stringify(all);
   };
   const interpolate = (value) => {
     if (!value) return value;
@@ -29,8 +37,7 @@
   };
   Object.assign(bru, {
     interpolate,
-    getVar: (n) => { __name(n); return interpolate(own(__s.vars, n)); },
-    getEnvVar: (n) => interpolate(own(__s.env, n)),
+    getProcessEnv: (n) => own(scopes.process, n),
     getEnvName: () => info.environment ?? undefined,
     getCollectionName: () => info.collection,
     cwd: () => info.folder,
@@ -43,8 +50,34 @@
       minifyXml: minify("XML", (v) => v.trim().replace(/>\s+</g, "><")),
     },
   });
-  for (const level in info.levels) {
-    bru[`get${level}Var`] = (n) => interpolate(own(info.levels[level], n));
+  const readable = { Env: "environment", Collection: "collection", Folder: "folder", Request: "request" };
+  for (const level in readable) {
+    bru[`get${level}Var`] = (n) => interpolate(own(scopes[readable[level]], n));
+  }
+  bru.getVar = (n) => { __name(n); return interpolate(own(scopes.runtime, n)); };
+
+  const writable = { "": "runtime", Env: "environment", Collection: "collection" };
+  for (const level in writable) {
+    const values = scopes[writable[level]];
+    const changes = __s.changes[writable[level]];
+    const has = (n) => Boolean(values) && Object.hasOwn(values, n);
+    const remove = (n) => {
+      if (!has(n)) return;
+      delete values[n];
+      changes[n] = [];
+    };
+    bru[`has${level}Var`] = has;
+    bru[`set${level}Var`] = (n, value) => {
+      __name(n);
+      if (!values) throw new Error("No environment is selected.");
+      const next = copy(value);
+      if (has(n) && JSON.stringify(values[n]) === JSON.stringify(next)) return;
+      values[n] = next;
+      changes[n] = next === undefined ? [] : [next];
+    };
+    bru[`delete${level}Var`] = remove;
+    bru[`deleteAll${level}Vars`] = () => Object.keys(values ?? {}).forEach(remove);
+    bru[`getAll${level}Vars`] = () => copy(values ?? {});
   }
 
   const utf8 = (text) => unescape(encodeURIComponent(text.toWellFormed())).length;

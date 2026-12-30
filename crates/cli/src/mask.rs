@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use collection::Environment;
+use collection::{Environment, ValueChanges, json_text};
 
 const CUT_LENGTH: usize = 40;
 
@@ -25,10 +25,10 @@ impl Mask {
         mask
     }
 
-    pub fn add_changes(&mut self, changes: &BTreeMap<String, String>) {
+    pub fn add_changes(&mut self, changes: &ValueChanges) {
         for (name, value) in changes {
-            if self.names.contains(name) {
-                self.add(value);
+            if let (true, Some(value)) = (self.names.contains(name), value) {
+                self.add(&json_text(value));
             }
         }
     }

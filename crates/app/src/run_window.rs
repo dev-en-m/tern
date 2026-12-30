@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
+use collection::Changes;
 use eframe::egui;
-use engine::Variables;
 use runner::{Job, RunState};
 use script::{Check, Outcome};
 
@@ -17,8 +17,7 @@ pub struct Row {
     pub status: String,
     pub time: String,
     pub tests: Vec<Check>,
-    pub runtime: Variables,
-    pub env_changes: Variables,
+    pub changes: Changes,
 }
 
 fn run_row(job: Job, base_dir: &Path, state: &mut RunState) -> Row {
@@ -33,16 +32,14 @@ fn run_row(job: Job, base_dir: &Path, state: &mut RunState) -> Row {
                 .map(|r| response::format_duration(r.duration))
                 .unwrap_or_default(),
             tests: outcome.tests,
-            runtime: outcome.runtime,
-            env_changes: outcome.env_changes,
+            changes: outcome.changes,
         },
         Err(reason) => Row {
             name,
             status: format!("Skipped: {reason}"),
             time: String::new(),
             tests: Vec::new(),
-            runtime: Variables::new(),
-            env_changes: Variables::new(),
+            changes: Changes::default(),
         },
     }
 }
@@ -52,7 +49,7 @@ pub struct Runner {
     pub total: usize,
     pub rows: Vec<Row>,
     pub running: bool,
-    pub changes: Vec<(Variables, Variables)>,
+    pub changes: Vec<Changes>,
     receiver: Receiver<Row>,
     stop: Arc<AtomicBool>,
 }
@@ -88,8 +85,7 @@ impl Runner {
         loop {
             match self.receiver.try_recv() {
                 Ok(row) => {
-                    self.changes
-                        .push((row.runtime.clone(), row.env_changes.clone()));
+                    self.changes.push(row.changes.clone());
                     self.rows.push(row);
                 }
                 Err(TryRecvError::Empty) => return,
@@ -168,7 +164,7 @@ mod tests {
     use std::fs;
     use std::time::Duration;
 
-    use collection::{Collection, load_collection};
+    use collection::{Collection, Values, load_collection};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use httpmock::prelude::*;
@@ -219,7 +215,7 @@ mod tests {
             then.status(200);
         });
         let (_dir, collection) = collection_with(&server);
-        let jobs = jobs(&collection, &collection.root, None, &Variables::new());
+        let jobs = jobs(&collection, &collection.root, None, &Values::new());
         let mut runner = Runner::start(
             "T".into(),
             jobs,
@@ -245,7 +241,7 @@ mod tests {
             then.status(200).delay(Duration::from_millis(200));
         });
         let (_dir, collection) = collection_with(&server);
-        let jobs = jobs(&collection, &collection.root, None, &Variables::new());
+        let jobs = jobs(&collection, &collection.root, None, &Values::new());
         let mut runner = Runner::start(
             "T".into(),
             jobs,
@@ -266,7 +262,7 @@ mod tests {
             then.status(404);
         });
         let (_dir, collection) = collection_with(&server);
-        let jobs = jobs(&collection, &collection.root, None, &Variables::new());
+        let jobs = jobs(&collection, &collection.root, None, &Values::new());
         let mut runner = Runner::start(
             "Run T".into(),
             jobs,

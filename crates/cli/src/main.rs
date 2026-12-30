@@ -233,7 +233,7 @@ fn run(args: Args) -> Result<bool, String> {
         let label = job.label.clone();
         let warning = runner::unused_message(job.unused());
         let result = runner::run_job(job, &root, &mut state);
-        mask.add_changes(&state.env_changes);
+        mask.add_changes(&state.changes.environment);
         let entry = Entry::new(label, result, &mask);
         show(&entry);
         if let Some(warning) = warning {
