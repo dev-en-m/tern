@@ -1,0 +1,32 @@
+info:
+  name: cookies
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{localUrl}}/requests/cookies"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const base = bru.getEnvVar("localUrl");
+        const jar = bru.cookies.jar();
+        await jar.clear();
+        await bru.cookies.add({ key: "one", value: "1" });
+        await bru.cookies.upsert({ key: "path", value: "2", path: "/requests" });
+        await jar.setCookie("{{localUrl}}", "three", "3");
+        await jar.setCookies(base, [{ key: "gone", value: "x" }, { key: "life", value: "4", maxAge: 1000, httpOnly: true, path: "/" }]);
+        await bru.cookies.remove("gone");
+        await jar.setCookie(`${base}/other/page`, { key: "other", value: "5", path: "/other" });
+        const cookies = bru.cookies;
+        const all = [
+          cookies.get("one"), cookies.has("One"), cookies.has("path", "2"), cookies.count(), cookies.get("three"),
+          Object.keys(cookies.toObject()).sort(), cookies.one("path").path, cookies.one("path").domain, cookies.has("other"),
+          await jar.hasCookie(base, "life"), await jar.hasCookie(`${base}/other`, "other"), await jar.getCookie(base, "none"),
+          (await jar.getCookie(base, "life")).httpOnly, (await jar.getCookies(base)).length,
+        ];
+        await jar.getCookie(base, "three", (error, cookie) => { all.push(error, cookie.value); });
+        await jar.deleteCookie(base, "three");
+        all.push(cookies.has("three"));
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

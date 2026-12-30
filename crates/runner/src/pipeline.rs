@@ -12,7 +12,7 @@ use script::{
 };
 use serde_json::Value;
 
-use crate::Prepared;
+use crate::{Prepared, requests};
 
 pub struct Outcome {
     pub result: Result<Response, EngineError>,
@@ -280,6 +280,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
             ..to_request(&prepared.http)
         },
         scopes: prepared.scopes.clone(),
+        host: Some(requests::host(prepared, base_dir)),
         ..Default::default()
     };
     let before = run_before(&prepared.scripts.before, &mut context);

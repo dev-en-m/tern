@@ -16,7 +16,7 @@ use collection::{
 };
 use eframe::egui;
 use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
-use runner::{Outcome, Prepared, unsupported_kind};
+use runner::{Library, Outcome, Prepared, unsupported_kind};
 
 use crate::editor;
 use crate::env_manager::{self, EnvManager};
@@ -1253,7 +1253,10 @@ impl App {
             if send_now || copy_clicked {
                 let mut file = tab.edit.clone();
                 file.set_request(http.clone());
-                let prepared = prepare(&file);
+                let prepared = prepare(&file).map(|prepared| Prepared {
+                    library: Some(Library::new(collection, environment.as_ref())),
+                    ..prepared
+                });
                 tab.notice = None;
                 if let (true, Ok(prepared)) = (copy_clicked, &prepared) {
                     let secrets = environment.as_ref().map(secret_names).unwrap_or_default();

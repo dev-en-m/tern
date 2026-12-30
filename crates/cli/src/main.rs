@@ -10,7 +10,6 @@ use std::{env, fs, io, thread};
 use collection::{Environment, Variable, load_collection};
 use engine::{Cookies, Tls};
 use runner::{JUMP_LIMIT, Keychain, RunState};
-use script::Level;
 
 use mask::Mask;
 use report::{Entry, Totals};
@@ -177,12 +176,7 @@ fn show(entry: &Entry) {
         .unwrap_or_default();
     say(&format!("{}: {}{time}", entry.label, entry.status));
     for line in &entry.console {
-        let level = match line.level {
-            Level::Log => "log",
-            Level::Warn => "warn",
-            Level::Error => "error",
-        };
-        say(&format!("  {level}: {}", line.text));
+        say(&format!("  {}: {}", line.level.word(), line.text));
     }
     for test in &entry.tests {
         match &test.failure {

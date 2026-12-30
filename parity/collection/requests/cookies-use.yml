@@ -1,0 +1,17 @@
+info:
+  name: cookies-use
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{localUrl}}/requests/cookies-use"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const all = [bru.cookies.count(), bru.cookies.get("life")];
+        await bru.cookies.clear();
+        all.push(bru.cookies.count(), await bru.cookies.jar().hasCookie("{{localUrl}}/other", "other"));
+        await bru.cookies.jar().clear();
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

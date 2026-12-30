@@ -1757,7 +1757,7 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 | 1 | `feature/script-functions` | The other functions of `req` and `res`, `res('path')`, `headerList`, `bru.interpolate`, `bru.sleep`, and information about the request and the collection. | Done |
 | 2 | `feature/script-variables` | Variables keep their type. Check, list and delete variables of each level. Collection variables. | Done |
 | 3 | `feature/script-flow` | `bru.runner`: skip, stop and next request. `req.onFail`, `getTestResults` and `getAssertionResults`. | Done |
-| 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Open |
+| 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Done |
 | 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Open |
 | 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and a dotenv file. | Open |
 | 7 | `feature/run-reports` | `tern run`: HTML report, parallel iterations, and options that remove headers and bodies from the reports. | Open |
@@ -1838,3 +1838,22 @@ Design of target 3, script flow:
 | `scripts_read_test_and_assertion_results`, `tests_read_the_assertion_results` | The results in a script. |
 | `scripts_select_the_next_request` | The run window. |
 | `flow/*` | Comparison with the Bruno CLI. |
+
+Design of target 4, requests from scripts:
+
+- `script` has one host function. `runner` answers it: it sends the request, runs the request of the collection, or changes the cookies. The time of these calls does not count for the time limit of the script.
+- `bru.sendRequest(options, callback)` takes the options of Axios that Bruno documents: `url`, `baseURL`, `method`, `params`, `headers`, `data`, `auth`, `timeout`, `maxRedirects` and `validateStatus`. A status outside 200 to 299 is an error. The request uses the proxy, the certificates and the timeout of the current request, but not the stored cookies.
+- `bru.runRequest(path)` runs the saved request with its scripts. The variables of both requests are the same. An unknown path is an error. In Bruno the promise gives an empty object.
+- The tests and the assertions of such a request are not in the results of the run, as in Bruno.
+- Scripts can run a request inside a request at most 5 levels deep. This stops a request that runs itself.
+- `bru.cookies` and `bru.cookies.jar()` have the functions of Bruno. They use the cookies of the window or of the run. With cookies off, the changes apply only to the scripts of one request.
+- Tern stores a cookie for an IP address. Bruno ignores it. The cookies of `jar()` do not have the internal fields of Bruno, for example `creation`.
+
+| Test | What it checks |
+|---|---|
+| `scripts_send_requests`, `a_script_sends_its_own_requests` | The options, the answer, the errors, redirects, and the callback. |
+| `scripts_run_other_requests`, `a_script_runs_requests_of_the_collection` | The answer, the variables, and the console lines. |
+| `a_request_that_cannot_run_is_an_error`, `a_request_that_runs_itself_stops` | An unknown path, a prompt variable, and the limit of 5 levels. |
+| `scripts_use_cookies`, `scripts_change_cookies`, `a_cookie_of_a_script_is_sent` | Each cookie function, the rules for domain and path, and the sent request. |
+| `a_request_does_not_count_for_the_time_limit` | The time limit of the script. |
+| `requests/*` | Comparison with the Bruno CLI. |

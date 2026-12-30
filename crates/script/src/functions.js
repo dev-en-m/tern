@@ -1,7 +1,9 @@
 {
   const sleep = __sleep;
   const fill = __fill;
+  const ask = __ask;
   delete globalThis.__sleep;
+  delete globalThis.__ask;
   delete globalThis.__fill;
   const info = __s.info;
 
@@ -19,6 +21,12 @@
     }
     for (const name in all) all[name] = __text(all[name]);
     return JSON.stringify(all);
+  };
+  const host = (call, input) => {
+    const text = JSON.stringify(input, (_, v) => (typeof v === "string" ? v.toWellFormed() : v));
+    const { value, error } = JSON.parse(ask(call, text));
+    if (error !== undefined) throw new Error(error);
+    return value;
   };
   const interpolate = (value) => {
     if (!value) return value;
@@ -56,6 +64,7 @@
   }
   bru.getVar = (n) => { __name(n); return interpolate(own(scopes.runtime, n)); };
 
+  const writers = {};
   const writable = { "": "runtime", Env: "environment", Collection: "collection" };
   for (const level in writable) {
     const values = scopes[writable[level]];
@@ -75,6 +84,7 @@
       values[n] = next;
       changes[n] = next === undefined ? [] : [next];
     };
+    writers[writable[level]] = { set: bru[`set${level}Var`], remove };
     bru[`delete${level}Var`] = remove;
     bru[`deleteAll${level}Vars`] = () => Object.keys(values ?? {}).forEach(remove);
     bru[`getAll${level}Vars`] = () => copy(values ?? {});
@@ -147,24 +157,25 @@
     }
     all() { return this.#read().map(([key, value]) => ({ key, value })); }
     toJSON() { return this.all(); }
-    one(name) { return this.all().findLast((h) => same(h.key, name)); }
+    same(a, b) { return same(a, b); }
+    one(name) { return this.all().findLast((h) => this.same(h.key, name)); }
     get(name) { return this.one(name)?.value; }
     idx(index) { return this.all()[index]; }
     count() { return this.all().length; }
     has(item, value) {
       const name = item && typeof item === "object" ? item.key : item;
-      return this.all().some((h) => same(h.key, name) && (value === undefined || h.value === value));
+      return this.all().some((h) => this.same(h.key, name) && (value === undefined || h.value === value));
     }
     indexOf(item) {
       const whole = item && typeof item === "object";
-      return this.all().findIndex((h) => same(h.key, whole ? item.key : item) && (!whole || h.value === item.value));
+      return this.all().findIndex((h) => this.same(h.key, whole ? item.key : item) && (!whole || h.value === item.value));
     }
     find(test, self) { return this.all().find(test, self); }
     filter(test, self) { return this.all().filter(test, self); }
     each(run, self) { this.all().forEach(run, self); }
     map(run, self) { return this.all().map(run, self); }
     reduce(...parts) { return this.all().reduce(...parts); }
-    toObject() { return toObject(this.#read()); }
+    toObject() { return toObject(this.all().map((h) => [h.key, h.value])); }
     toString() { return this.all().map((h) => `${h.key}: ${h.value}\n`).join(""); }
     add(item, value) { this.upsert(HeaderList.#item(item, value)); }
     upsert(name, value) {
@@ -275,15 +286,158 @@
     return value;
   };
 
-  if (__s.res) {
-    const r = __s.res;
-    const parse = () => (__s.req.raw ? r.body : __parse(r.body));
+  const headerObject = (pairs) => {
     const headers = {};
-    for (const [key, value] of r.headers) {
+    for (const [key, value] of pairs) {
       const name = key.toLowerCase();
       if (name === "set-cookie") (headers[name] ??= []).push(value);
       else headers[name] = name in headers ? `${headers[name]}, ${value}` : value;
     }
+    return headers;
+  };
+
+  const withCallback = async (run, callback) => {
+    if (typeof callback !== "function") return run();
+    let error = null;
+    let result = null;
+    try { result = run(); } catch (e) { error = e; }
+    await callback(error, result);
+  };
+  const cookieItem = (item) => {
+    if (!item || typeof item !== "object") throw new Error("The cookie must be an object.");
+    const key = item.key || item.name;
+    if (!key) throw new Error("A cookie needs a key.");
+    const expires = new Date(item.expires ?? NaN).getTime();
+    return { ...item, key: String(key), value: String(item.value ?? ""), expires: Number.isNaN(expires) ? null : expires };
+  };
+  const target = (url, ...needed) => {
+    if (!url || needed.some((name) => !name)) throw new Error("The URL and the cookie name are required.");
+    return interpolate(String(url));
+  };
+  const jar = {
+    get: (url) => host("cookies.get", { url: target(url) }).map((cookie) => (
+      { ...cookie, expires: cookie.expires === null ? "Infinity" : new Date(cookie.expires).toISOString() }
+    )),
+    set: (url, items) => {
+      if (!Array.isArray(items)) throw new Error("setCookies needs a list of cookies.");
+      host("cookies.set", { url: target(url), cookies: items.map((item) => cookieItem(item)) });
+    },
+    remove: (url, name) => { host("cookies.delete", { url: target(url), name }); },
+  };
+  const named = (url, name) => { target(url, name); return jar.get(url).filter((cookie) => cookie.key === name); };
+  class CookieList extends HeaderList {
+    all() { try { return jar.get(__s.req.url); } catch { return []; } }
+    same(a, b) { return a === b; }
+    toString() { return this.all().map((c) => `${c.key}=${c.value}`).join("; "); }
+    add(cookie, callback) { return this.upsert(cookie, callback); }
+    append(cookie, callback) { return this.upsert(cookie, callback); }
+    upsert(cookie, callback) { return withCallback(() => jar.set(__s.req.url, [cookie]), callback); }
+    remove(name, callback) { return withCallback(() => { if (name) jar.remove(__s.req.url, String(name)); }, callback); }
+    delete(name, callback) { return this.remove(name, callback); }
+    clear(callback) { return withCallback(() => jar.remove(__s.req.url), callback); }
+    jar() {
+      return {
+        getCookie: (url, name, callback) => withCallback(() => named(url, name)[0] ?? null, callback),
+        getCookies: (url, callback) => withCallback(() => jar.get(url), callback),
+        hasCookie: (url, name, callback) => withCallback(() => named(url, name).length > 0, callback),
+        setCookie: (url, item, ...rest) => withCallback(() => {
+          const value = typeof rest[0] === "string" ? rest[0] : "";
+          jar.set(url, [typeof item === "object" ? item : { key: item, value }]);
+        }, rest.find((part) => typeof part === "function")),
+        setCookies: (url, items, callback) => withCallback(() => jar.set(url, items), callback),
+        deleteCookie: (url, name, callback) => withCallback(() => { target(url, name); jar.remove(url, String(name)); }, callback),
+        deleteCookies: (url, callback) => withCallback(() => jar.remove(url), callback),
+        clear: (callback) => withCallback(() => { host("cookies.clear", {}); }, callback),
+      };
+    }
+  }
+  bru.cookies = new CookieList();
+
+  const fields = (value, encode) => {
+    const out = [];
+    const add = (key, item) => {
+      if (item === undefined) return;
+      if (Array.isArray(item)) item.forEach((part, i) => add(part && typeof part === "object" ? `${key}[${i}]` : `${key}[]`, part));
+      else if (item instanceof Date) add(key, item.toISOString());
+      else if (item && typeof item === "object") Object.entries(item).forEach(([name, part]) => add(`${key}[${name}]`, part));
+      else out.push(`${encode(key)}=${encode(item === null ? "" : String(item))}`);
+    };
+    Object.entries(value).forEach(([key, item]) => add(key, item));
+    return out.join("&");
+  };
+  const encodeQuery = (text) => encodeURIComponent(text)
+    .replace(/%3A/g, ":").replace(/%24/g, "$").replace(/%2C/g, ",").replace(/%20/g, "+");
+  const encodeForm = (text) => encodeURIComponent(text)
+    .replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(/%20/g, "+");
+  const requestUrl = ({ url, baseURL, params }) => {
+    let full = String(url ?? "");
+    if (baseURL && !/^([a-z][a-z\d+.-]*:)?\/\//i.test(full)) {
+      full = full ? `${String(baseURL).replace(/\/+$/, "")}/${full.replace(/^\/+/, "")}` : String(baseURL);
+    }
+    const query = params ? fields(params, encodeQuery) : "";
+    if (!query) return full;
+    full = full.split("#")[0];
+    return `${full}${full.includes("?") ? "&" : "?"}${query}`;
+  };
+  const sendRequest = (input) => {
+    const options = typeof input === "string" ? { url: input } : { ...input };
+    const method = String(options.method ?? "GET").toUpperCase();
+    const headers = Object.entries(options.headers ?? {})
+      .filter(([, value]) => value !== null && value !== undefined)
+      .map(([name, value]) => [name, String(value)]);
+    const header = (name) => headers.find(([key]) => same(key, name))?.[1];
+    if (!header("accept")) headers.push(["Accept", "application/json, text/plain, */*"]);
+    const { data } = options;
+    let body = null;
+    if (data !== null && typeof data === "object") {
+      const form = (header("content-type") ?? "").includes("application/x-www-form-urlencoded");
+      body = form ? fields(data, encodeForm) : JSON.stringify(data);
+      if (!header("content-type")) headers.push(["Content-Type", "application/json"]);
+    } else if (data !== null && data !== undefined) {
+      body = String(data);
+      if (!header("content-type")) headers.push(["Content-Type", "application/x-www-form-urlencoded"]);
+    }
+    const r = host("send", { ...copy(options), method, url: requestUrl(options), headers, body });
+    const response = { status: r.status, statusText: r.statusText, headers: headerObject(r.headers), data: __parse(r.body), responseTime: r.time };
+    const { validateStatus } = options;
+    const valid = typeof validateStatus === "function" ? validateStatus(r.status) : r.status >= 200 && r.status < 300;
+    if (valid || validateStatus === null) return response;
+    const error = new Error(`Request failed with status code ${r.status}`);
+    Object.defineProperty(error, "message", { enumerable: true });
+    throw Object.assign(error, { code: r.status < 500 ? "ERR_BAD_REQUEST" : "ERR_BAD_RESPONSE", status: r.status, response });
+  };
+  bru.sendRequest = async (options, callback) => {
+    let response;
+    await withCallback(() => { response = sendRequest(options); return response; }, callback);
+    return response;
+  };
+  bru.runRequest = async (path) => {
+    const { runtime, environment, collection } = scopes;
+    const { response: r, changes, console } = host("run", { path: String(path), scopes: { runtime, environment, collection } });
+    for (const scope in changes) {
+      for (const [name, value] of Object.entries(changes[scope])) {
+        if (value.length) writers[scope].set(name, value[0]);
+        else writers[scope].remove(name);
+      }
+    }
+    __s.console.push(...console);
+    return {
+      status: r.status,
+      statusText: r.statusText,
+      headers: r.headers ? headerObject(r.headers) : null,
+      data: r.body === undefined ? null : __parse(r.body),
+      url: r.url ?? null,
+      responseTime: r.time,
+      duration: r.time,
+      size: r.size,
+      error: r.error ?? undefined,
+    };
+  };
+
+  if (__s.res) {
+    const r = __s.res;
+    const parse = () => (__s.req.raw ? r.body : __parse(r.body));
+    const headers = headerObject(r.headers);
     const res = (path, ...filters) => query(res.body, path, ...filters);
     globalThis.res = Object.assign(res, {
       status: r.status,

@@ -1,7 +1,9 @@
 mod keychain;
 mod pipeline;
+mod requests;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use collection::{
     Assertion, Auth, AuthField, AuthSource, BodyField, Changes, Collection, Environment,
@@ -26,6 +28,22 @@ pub struct Prepared {
     pub scopes: Scopes,
     pub unused: Vec<&'static str>,
     pub prompts: Vec<String>,
+    pub library: Option<Arc<Library>>,
+    pub depth: usize,
+}
+
+pub struct Library {
+    pub collection: Collection,
+    pub environment: Option<Environment>,
+}
+
+impl Library {
+    pub fn new(collection: &Collection, environment: Option<&Environment>) -> Arc<Self> {
+        Arc::new(Self {
+            collection: collection.snapshot(),
+            environment: environment.cloned(),
+        })
+    }
 }
 
 pub struct Job {
@@ -188,6 +206,8 @@ pub fn prepare(
     let variables = scopes.texts();
     let prompts = engine::prompts(&http, &variables);
     Ok(Prepared {
+        library: None,
+        depth: 0,
         prompts,
         http,
         options: Options {
@@ -247,13 +267,19 @@ pub fn jobs(
     }
     let mut requests = Vec::new();
     walk(&collection.items, "", &mut requests);
+    let library = Library::new(collection, environment);
     requests
         .into_iter()
         .filter(|(item, ..)| item.path.starts_with(scope))
         .map(|(item, label, file)| Job {
             name: item.name.clone(),
             label,
-            prepared: prepare(collection, &item.path, file, environment, runtime),
+            prepared: prepare(collection, &item.path, file, environment, runtime).map(|prepared| {
+                Prepared {
+                    library: Some(library.clone()),
+                    ..prepared
+                }
+            }),
         })
         .collect()
 }
@@ -284,14 +310,19 @@ pub fn next_job(jobs: &[Job], index: usize, flow: &Flow, state: &mut RunState) -
     }
 }
 
+fn unanswered(prepared: &Prepared) -> Result<(), String> {
+    if prepared.prompts.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "A run cannot ask for the prompt variables {}.",
+        prepared.prompts.join(", ")
+    ))
+}
+
 pub fn run_job(job: &Job, base_dir: &Path, state: &mut RunState) -> Result<Outcome, String> {
     let mut prepared = job.prepared.clone()?;
-    if !prepared.prompts.is_empty() {
-        return Err(format!(
-            "A run cannot ask for the prompt variables {}.",
-            prepared.prompts.join(", ")
-        ));
-    }
+    unanswered(&prepared)?;
     state.changes.apply(&mut prepared.scopes);
     prepared.info.mode = if state.in_command { "cli" } else { "runner" }.into();
     let outcome = execute(&prepared, base_dir);

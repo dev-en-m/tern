@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use collection::{Scopes, Values};
@@ -768,4 +770,251 @@ fn scripts_read_test_and_assertion_results() {
         json!(c.assertions)
     );
     assert_eq!(Outcome::Unsupported.word(), "unsupported");
+}
+
+type Calls = Rc<RefCell<Vec<(String, Value)>>>;
+
+fn with_host(answer: impl Fn(&str, &Value) -> Result<Value, String> + 'static) -> (Context, Calls) {
+    let calls = Calls::default();
+    let log = calls.clone();
+    let host = move |call: &str, input: &Value| {
+        log.borrow_mut().push((call.into(), input.clone()));
+        answer(call, input)
+    };
+    let c = Context {
+        host: Some(Rc::new(host)),
+        ..context()
+    };
+    (c, calls)
+}
+
+#[test]
+fn scripts_send_requests() {
+    let (mut c, calls) = with_host(|_, input| {
+        let status = if input["url"] == "http://bad" {
+            500
+        } else {
+            200
+        };
+        if input["url"] == "http://down" {
+            return Err("no answer".into());
+        }
+        Ok(
+            json!({"status": status, "statusText": "S", "headers": [["X-A", "1"], ["Set-Cookie", "c"]], "body": "[1]", "time": 5}),
+        )
+    });
+    for (code, expected) in [
+        (
+            "'http://a'",
+            json!({"method": "GET", "url": "http://a", "headers": [["Accept", "application/json, text/plain, */*"]], "body": null}),
+        ),
+        (
+            "{ method: 'post', url: 'u#x', params: { t: new Date(0), n: null, u: undefined, l: [1, { a: 2 }], q: 'a b' }, data: { a: '\\ud83d' }, headers: { accept: 'x', skip: null, N: 5 }, timeout: 9 }",
+            json!({"method": "POST", "url": "u?t=1970-01-01T00:00:00.000Z&n=&l%5B%5D=1&l%5B1%5D%5Ba%5D=2&q=a+b", "headers": [["accept", "x"], ["N", "5"], ["Content-Type", "application/json"]], "body": "{\"a\":\"\\ud83d\"}", "timeout": 9}),
+        ),
+        (
+            "{ baseURL: 'http://b/', data: 'x', headers: { accept: 'x' } }",
+            json!({"method": "GET", "url": "http://b/", "body": "x", "headers": [["accept", "x"], ["Content-Type", "application/x-www-form-urlencoded"]]}),
+        ),
+        (
+            "{ baseURL: 'http://b/', url: '//c', data: { a: '!~' }, headers: { accept: 'x', 'content-type': 'application/x-www-form-urlencoded' } }",
+            json!({"url": "//c", "body": "a=%21%7E"}),
+        ),
+    ] {
+        ok(&format!("await bru.sendRequest({code})"), &mut c);
+        let (name, input) = calls.borrow_mut().pop().unwrap();
+        assert_eq!(name, "send");
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(input[key], *value, "{key} of {code}");
+        }
+    }
+    ok(
+        "bru.setVar('r', await bru.sendRequest({ url: 'http://bad', validateStatus: () => true })); \
+         bru.setVar('any', (await bru.sendRequest({ url: 'http://bad', validateStatus: null })).status); \
+         await bru.sendRequest('http://bad', (e, r) => bru.setVar('e', [e, r]));",
+        &mut c,
+    );
+    let response = json!({"status": 500, "statusText": "S", "headers": {"x-a": "1", "set-cookie": ["c"]}, "data": [1], "responseTime": 5});
+    assert_eq!(c.scopes.runtime["r"], response);
+    assert_eq!(c.scopes.runtime["any"], 500);
+    assert_eq!(
+        c.scopes.runtime["e"],
+        json!([{"message": "Request failed with status code 500", "code": "ERR_BAD_RESPONSE", "status": 500, "response": response}, null])
+    );
+    let e = run("await bru.sendRequest('http://down')", &mut c).unwrap_err();
+    assert_eq!(e.message, "Error: no answer");
+    let e = error("await bru.sendRequest('x')");
+    assert_eq!(e.message, "Error: This function is not available here.");
+}
+
+#[test]
+fn a_request_does_not_count_for_the_time_limit() {
+    let (mut c, _) = with_host(|_, _| {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(json!({"status": 200, "headers": [], "body": ""}))
+    });
+    let limit = Duration::from_millis(150);
+    run_with_limit("await bru.sendRequest('x')", &mut c, limit).unwrap();
+}
+
+#[test]
+fn scripts_run_other_requests() {
+    let (mut c, calls) = with_host(|_, input| {
+        let response = match input["path"].as_str() {
+            Some("ok") => {
+                json!({"status": 200, "statusText": "OK", "headers": [["A", "b"]], "body": "x", "url": "u", "time": 1, "size": 2})
+            }
+            _ => {
+                json!({"status": "error", "statusText": null, "error": "no", "time": 0, "size": 0})
+            }
+        };
+        Ok(json!({
+            "response": response,
+            "changes": {"runtime": {"a": [], "n": [5]}, "environment": {"host": ["new"]}, "collection": {}},
+            "console": [["log", "inner"]],
+        }))
+    });
+    ok("bru.setVar('r', await bru.runRequest('ok'))", &mut c);
+    assert_eq!(
+        c.scopes.runtime["r"],
+        json!({"status": 200, "statusText": "OK", "headers": {"a": "b"}, "data": "x", "url": "u", "responseTime": 1, "duration": 1, "size": 2})
+    );
+    let (name, input) = calls.borrow()[0].clone();
+    assert_eq!(name, "run");
+    assert_eq!(input["scopes"]["runtime"], json!({"a": "1"}));
+    assert_eq!(c.changes.runtime["a"], None);
+    assert_eq!(c.changes.runtime["n"], Some(json!(5)));
+    assert_eq!(c.changes.environment["host"], Some(json!("new")));
+    assert_eq!(c.console[0].text, "inner");
+    ok("bru.setVar('r', await bru.runRequest('bad'))", &mut c);
+    assert_eq!(
+        c.scopes.runtime["r"],
+        json!({"status": "error", "statusText": null, "headers": null, "data": null, "url": null, "responseTime": 0, "duration": 0, "size": 0, "error": "no"})
+    );
+}
+
+#[test]
+fn scripts_use_cookies() {
+    let (mut c, calls) = with_host(|call, input| match (call, input["url"].as_str()) {
+        ("cookies.get", Some("bad")) => Err("not valid".into()),
+        ("cookies.get", _) => Ok(json!([
+            {"key": "a", "value": "1", "expires": null},
+            {"key": "B", "value": "2", "expires": 0},
+        ])),
+        _ => Ok(json!(null)),
+    });
+    for (code, expected) in [
+        (
+            "bru.cookies.get('a'), bru.cookies.has('b'), bru.cookies.count()",
+            "1 false 2",
+        ),
+        (
+            "bru.cookies, bru.cookies.toString()",
+            r#"[{"key":"a","value":"1","expires":"Infinity"},{"key":"B","value":"2","expires":"1970-01-01T00:00:00.000Z"}] a=1; B=2"#,
+        ),
+        (
+            "bru.cookies.toObject(), bru.cookies.indexOf('B')",
+            r#"{"a":"1","B":"2"} 1"#,
+        ),
+        (
+            "(await bru.cookies.jar().getCookie('{{host}}/x', 'a')).value",
+            "1",
+        ),
+        (
+            "await bru.cookies.jar().hasCookie('u', 'b'), await bru.cookies.jar().getCookie('u', 'b')",
+            "false null",
+        ),
+        ("(await bru.cookies.jar().getCookies('u')).length", "2"),
+    ] {
+        assert_eq!(log(code, &mut c), expected, "{code}");
+    }
+    let urls: Vec<_> = calls
+        .borrow()
+        .iter()
+        .map(|(_, input)| input["url"].clone())
+        .collect();
+    assert_eq!(urls[0], "http://h/users");
+    assert!(urls.contains(&json!("http://h/x")));
+    let set = |url: &str, cookies: Value| ("cookies.set", json!({"url": url, "cookies": cookies}));
+    let main = "http://h/users";
+    let plain = json!([{"key": "k", "value": "v", "expires": null}]);
+    for (code, expected) in [
+        (
+            "bru.cookies.add({ key: 'k', value: 'v' })",
+            set(main, plain.clone()),
+        ),
+        (
+            "bru.cookies.append({ name: 'k', value: 'v' })",
+            set(
+                main,
+                json!([{"name": "k", "key": "k", "value": "v", "expires": null}]),
+            ),
+        ),
+        (
+            "bru.cookies.upsert({ key: 'k', expires: new Date(5) })",
+            set(main, json!([{"key": "k", "value": "", "expires": 5}])),
+        ),
+        (
+            "bru.cookies.remove('k')",
+            ("cookies.delete", json!({"url": main, "name": "k"})),
+        ),
+        (
+            "bru.cookies.delete('k')",
+            ("cookies.delete", json!({"url": main, "name": "k"})),
+        ),
+        (
+            "bru.cookies.clear()",
+            ("cookies.delete", json!({ "url": main })),
+        ),
+        (
+            "bru.cookies.jar().setCookie('u', 'k', 'v')",
+            set("u", plain.clone()),
+        ),
+        (
+            "bru.cookies.jar().setCookie('u', 'k', () => {})",
+            set("u", json!([{"key": "k", "value": "", "expires": null}])),
+        ),
+        (
+            "bru.cookies.jar().setCookies('u', [{ key: 'k', value: 'v' }])",
+            set("u", plain),
+        ),
+        (
+            "bru.cookies.jar().deleteCookie('u', 'k')",
+            ("cookies.delete", json!({"url": "u", "name": "k"})),
+        ),
+        (
+            "bru.cookies.jar().deleteCookies('u')",
+            ("cookies.delete", json!({"url": "u"})),
+        ),
+        ("bru.cookies.jar().clear()", ("cookies.clear", json!({}))),
+    ] {
+        ok(&format!("await {code}"), &mut c);
+        let (name, input) = calls.borrow_mut().pop().unwrap();
+        assert_eq!((name.as_str(), input), expected, "{code}");
+    }
+    calls.borrow_mut().clear();
+    ok("await bru.cookies.remove()", &mut c);
+    assert!(calls.borrow().is_empty());
+    for (code, message) in [
+        ("bru.cookies.add('x')", "The cookie must be an object."),
+        ("bru.cookies.add({})", "A cookie needs a key."),
+        (
+            "bru.cookies.jar().getCookie('u')",
+            "The URL and the cookie name are required.",
+        ),
+        (
+            "bru.cookies.jar().setCookies('u', 5)",
+            "setCookies needs a list of cookies.",
+        ),
+        ("bru.cookies.jar().getCookies('bad')", "not valid"),
+    ] {
+        let e = run(&format!("await {code}"), &mut c).unwrap_err();
+        assert_eq!(e.message, format!("Error: {message}"));
+    }
+    ok(
+        "await bru.cookies.jar().getCookies('bad', (e, r) => bru.setVar('e', [e.message, r])); req.setUrl('bad'); bru.setVar('n', bru.cookies.count())",
+        &mut c,
+    );
+    assert_eq!(c.scopes.runtime["e"], json!(["not valid", null]));
+    assert_eq!(c.scopes.runtime["n"], 0);
 }
