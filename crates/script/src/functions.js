@@ -3,7 +3,11 @@
   const fill = __fill;
   const ask = __ask;
   delete globalThis.__sleep;
+  const answer = __native;
+  const librarySource = __libraries;
   delete globalThis.__ask;
+  delete globalThis.__native;
+  delete globalThis.__libraries;
   delete globalThis.__fill;
   const info = __s.info;
 
@@ -22,12 +26,14 @@
     for (const name in all) all[name] = __text(all[name]);
     return JSON.stringify(all);
   };
-  const host = (call, input) => {
+  const caller = (ask) => (call, input) => {
     const text = JSON.stringify(input, (_, v) => (typeof v === "string" ? v.toWellFormed() : v));
     const { value, error } = JSON.parse(ask(call, text));
     if (error !== undefined) throw new Error(error);
     return value;
   };
+  const host = caller(ask);
+  const native = caller(answer);
   const interpolate = (value) => {
     if (!value) return value;
     if (typeof value === "object") return JSON.parse(fill(JSON.stringify(value), variables()));
@@ -434,6 +440,116 @@
     };
   };
 
+  const axios = (first, second) => {
+    const options = typeof first === "string" ? { ...second, url: first } : { ...first };
+    try {
+      const { status, headers, data } = sendRequest(options);
+      return Promise.resolve({ status, headers, data });
+    } catch (error) {
+      const { url, method = "get", headers, data } = options;
+      return Promise.reject(Object.assign(error, { isAxiosError: true, config: { url, method, headers, data } }));
+    }
+  };
+  for (const method of ["get", "delete"]) axios[method] = (url, options) => axios({ ...options, url, method });
+  for (const method of ["post", "put", "patch"]) axios[method] = (url, data, options) => axios({ ...options, url, data, method });
+
+  let libraries;
+  const loaded = new Map([["axios", axios]]);
+  const library = (name) => {
+    if (loaded.has(name)) return loaded.get(name);
+    libraries ??= { __proto__: null, ...(0, eval)(librarySource)(native, info.folder), chai: () => ({ expect, assert, ...globalThis.chai }) };
+    if (!libraries[name]) throw new Error(`Cannot find module ${name}`);
+    loaded.set(name, libraries[name]());
+    return loaded.get(name);
+  };
+  const requireFrom = (folder) => (name) => {
+    name = String(name);
+    if (!name.startsWith(".") && !name.startsWith(info.folder || ".")) return library(name);
+    const file = native("module", { folder, name });
+    if (loaded.has(file.path)) return loaded.get(file.path).exports;
+    const module = { exports: {} };
+    loaded.set(file.path, module);
+    try {
+      if (file.path.endsWith(".json")) module.exports = JSON.parse(file.code);
+      else (0, eval)(`(function (module, exports, require) {${file.code}\n})`)(module, module.exports, requireFrom(file.folder));
+    } catch (error) {
+      loaded.delete(file.path);
+      if (error instanceof Error) error.message = `${name}: ${error.message}`;
+      throw error;
+    }
+    return module.exports;
+  };
+  globalThis.require = requireFrom(info.folder);
+
+  const globals = {
+    Ajv: () => library("ajv"),
+    Buffer: () => library("buffer").Buffer,
+    addFormats: () => library("ajv-formats"),
+    jwt: () => library("jsonwebtoken"),
+  };
+  for (const name of ["atob", "btoa", "moment", "nanoid", "path", "tv4", "uuid"]) globals[name] = () => library(name);
+  for (const name in globals) {
+    const set = (value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+    Object.defineProperty(globalThis, name, { configurable: true, set, get: () => { set(globals[name]()); return globalThis[name]; } });
+  }
+  globalThis.axios = axios;
+  globalThis.crypto = {
+    randomBytes: (size) => Buffer.from(native("random", { size })),
+    getRandomValues: (list) => {
+      const bytes = native("random", { size: list.byteLength });
+      new Uint8Array(list.buffer, list.byteOffset, list.byteLength).set(bytes);
+      return list;
+    },
+  };
+
+  const pathKeys = (path) => {
+    const keys = [];
+    for (const [, double, single, index, name] of path.matchAll(/\["((?:\\"|[^"])*)"\]|\['((?:\\'|[^'])*)'\]|\[([^\]]*)\]|([^.[]+)/g)) {
+      keys.push(double?.replaceAll('\\"', '"') ?? single?.replaceAll("\\'", "'") ?? index ?? name);
+    }
+    return keys;
+  };
+  const DRAFT = /^http:\/\/json-schema\.org\/draft-07\/schema#?$/;
+  globalThis.__checks = ({ Assertion }, { eql }) => {
+    Assertion.addProperty("json", function () {
+      const plain = Array.isArray(this._obj) || Object.prototype.toString.call(this._obj) === "[object Object]";
+      this.assert(plain, "expected #{this} to be JSON", "expected #{this} not to be JSON");
+    });
+    Assertion.addMethod("jsonBody", function (...args) {
+      const [wanted, value] = args;
+      if (!args.length) {
+        const found = typeof this._obj === "object" && this._obj !== null;
+        this.assert(found, "expected value to be a JSON body (object or array)", "expected value not to be a JSON body");
+      } else if (args.length === 1 && typeof wanted === "object" && wanted !== null) {
+        this.assert(eql(this._obj, wanted), "expected body to deeply equal given object", "expected body to not deeply equal given object");
+      } else {
+        let item = this._obj;
+        const found = pathKeys(String(wanted)).every((key) => {
+          const has = item !== null && item !== undefined && Object.hasOwn(Object(item), key);
+          item = has ? item[key] : undefined;
+          return has;
+        });
+        const same = args.length === 1 || eql(item, value);
+        const end = `have nested property '${wanted}'${args.length === 1 ? "" : " equal to given value"}`;
+        this.assert(found && same, `expected body to ${end}`, `expected body to not ${end}`);
+      }
+    });
+    Assertion.addMethod("jsonSchema", function (schema, options) {
+      const version = schema?.$schema;
+      if (version && !DRAFT.test(version)) {
+        throw new Error(`Unsupported JSON Schema version: "${version}". Tern supports only Draft-07 (http://json-schema.org/draft-07/schema#).`);
+      }
+      const ajv = new (library("ajv"))({ allErrors: true, ...options });
+      library("ajv-formats")(ajv);
+      let validate;
+      try { validate = ajv.compile(schema); } catch (e) { throw new Error(`JSON schema compile error: ${e.message}`); }
+      const valid = validate(this._obj);
+      const text = JSON.stringify(this._obj);
+      const errors = JSON.stringify(validate.errors);
+      this.assert(valid, `expected ${text} to match JSON schema, validation errors: ${errors}`, `expected ${text} to not match JSON schema`);
+    });
+  };
+
   if (__s.res) {
     const r = __s.res;
     const parse = () => (__s.req.raw ? r.body : __parse(r.body));
@@ -454,6 +570,7 @@
       getHeaders: () => headers,
       getBody: parse,
       getResponseTime: () => r.time,
+      getDataBuffer: () => Buffer.from(native("body", { body: r.body }), "base64"),
       setBody: (body) => {
         r.body = body === null || body === undefined ? "" : __text(body);
         r.size = utf8(r.body);

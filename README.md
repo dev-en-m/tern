@@ -47,6 +47,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Actions from Bruno ("Post response" variables): each `set-variable` action writes a runtime variable from an expression, for example `res.body.token`. An error in an action shows in the response.
 - Assertions from `runtime.assertions`, with all operators of Bruno. The left side is a JavaScript expression, for example `res.status`, `res.responseTime`, `res.body.items[0].id`, `res.body.items.length`, or `res.headers.content-type`.
 - Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
+- Modules in scripts: `require()` loads a file of the collection, or `ajv`, `ajv-formats`, `atob`, `axios`, `btoa`, `buffer`, `chai`, `crypto-js`, `jsonwebtoken`, `moment`, `nanoid`, `path`, `tv4` and `uuid`. `expect` also has `json`, `jsonBody` and `jsonSchema`.
 - The Tests tab of the response shows the results of the assertions and the tests.
 - Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
 - Import cURL: in the **New request** dialog or in the menu of a folder. Paste a command, and Tern makes a request from it. Tern never runs the text and never reads a file from it (`-d @file`). The dialog lists the options that Tern ignores.
@@ -69,7 +70,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - NTLM with extended protection (channel binding), and Kerberos.
 - AWS profiles that use a role, SSO, or another program for the keys.
-- `bru.runRequest`, `bru.sendRequest`, `bru.runner`, `bru.getTestResults`, `req.onFail`, `res.getDataBuffer`, `require`, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
+- The Node.js modules, for example `require("fs")`, and npm packages that are not in the list above. A script that uses them shows an error.
 - The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
 - gRPC and WebSocket requests, and the schema of a GraphQL server.
 - `.bru` collections.

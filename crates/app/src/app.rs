@@ -1437,10 +1437,12 @@ fn spawn_send(mut prepared: Prepared, base_dir: PathBuf, ctx: egui::Context) -> 
     let (sender, receiver) = mpsc::channel();
     let live = Live::default();
     prepared.options.live = Some(live.clone());
-    thread::spawn(move || {
+    let work = move || {
         let _ = sender.send(runner::execute(&prepared, &base_dir));
         ctx.request_repaint();
-    });
+    };
+    let builder = thread::Builder::new().stack_size(runner::STACK_SIZE);
+    builder.spawn(work).expect("the thread starts");
     InFlight { receiver, live }
 }
 

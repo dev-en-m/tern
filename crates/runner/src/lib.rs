@@ -72,6 +72,7 @@ pub struct RunState {
     pub jumps: usize,
 }
 
+pub const STACK_SIZE: usize = 16 * 1024 * 1024;
 pub const JUMP_LIMIT: usize = 10_000;
 
 pub struct Step {

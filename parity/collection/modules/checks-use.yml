@@ -1,0 +1,14 @@
+info:
+  name: checks-use
+  type: http
+  seq: 6
+
+http:
+  method: GET
+  url: "{{baseUrl}}/modules/checks-use"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const all = decodeURIComponent(bru.getVar("checks"));
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

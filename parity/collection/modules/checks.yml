@@ -1,0 +1,31 @@
+info:
+  name: checks
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{baseUrl}}/modules/checks"
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const all = [];
+        const attempt = (run) => { try { run(); all.push(true); } catch (e) { all.push(e.message); } };
+        attempt(() => expect({ a: 1 }).to.be.json);
+        attempt(() => expect("a").to.be.json);
+        attempt(() => expect([]).to.not.be.json);
+        attempt(() => expect({ a: [{ "b.c": 1 }] }).to.have.jsonBody('a[0]["b.c"]', 1));
+        attempt(() => expect({ a: 1 }).to.have.jsonBody("a", 2));
+        attempt(() => expect({ a: 1 }).to.have.jsonBody("b.c"));
+        attempt(() => expect({ a: 1 }).to.have.jsonBody({ a: 1 }));
+        attempt(() => expect({ a: 1 }).to.have.jsonBody({ a: 2 }));
+        attempt(() => expect("a").to.have.jsonBody());
+        attempt(() => expect({ a: 1 }).to.not.have.jsonBody("a"));
+        attempt(() => expect({ a: 1 }).to.have.jsonSchema({ type: "object", properties: { a: { type: "integer" } } }));
+        attempt(() => expect({ a: "x" }).to.have.jsonSchema({ type: "object", properties: { a: { type: "integer" } }, required: ["b"] }));
+        attempt(() => expect("x").to.have.jsonSchema({ type: "string", format: "uuid" }));
+        attempt(() => expect(1).to.not.have.jsonSchema({ type: "number" }));
+        attempt(() => expect(1).to.have.jsonSchema({ type: "wrong" }));
+        attempt(() => expect(1).to.have.jsonSchema({ $schema: "http://json-schema.org/draft-07/schema#", minimum: 0 }));
+        bru.setVar("checks", encodeURIComponent(JSON.stringify(all)));
