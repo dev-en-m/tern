@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use collection::{Scopes, Values};
 use script::{
-    ConsoleLine, Context, Info, Level, Request, Response, ScriptError, run, run_with_limit,
+    Check, ConsoleLine, Context, Flow, Info, Level, Outcome, Request, Response, ScriptError, run,
+    run_before, run_with_limit,
 };
 use serde_json::{Value, json};
 
@@ -681,4 +682,90 @@ fn a_broken_character_does_not_stop_the_script() {
     );
     assert_eq!(c.scopes.runtime["half"], "\u{fffd}");
     assert_eq!(c.console[0].text, "\u{fffd}");
+}
+
+#[test]
+fn scripts_control_the_run() {
+    let mut c = context();
+    ok("bru.runner.setNextRequest('Login')", &mut c);
+    let next = |name: Option<&str>| Flow {
+        next: Some(name.map(String::from)),
+        ..Default::default()
+    };
+    assert_eq!(c.flow, next(Some("Login")));
+    ok("", &mut c);
+    assert_eq!(c.flow, next(Some("Login")));
+    ok("bru.setNextRequest(null)", &mut c);
+    assert_eq!(c.flow, next(None));
+    ok("", &mut c);
+    assert_eq!(c.flow, next(None));
+    ok(
+        "bru.setNextRequest(undefined); bru.runner.skipRequest(); bru.runner.stopExecution()",
+        &mut c,
+    );
+    let expected = Flow {
+        skip: true,
+        stop: true,
+        next: None,
+    };
+    assert_eq!(c.flow, expected);
+}
+
+#[test]
+fn a_fail_function_keeps_its_script() {
+    let mut c = context();
+    assert!(run_before("req.onFail()", &mut c).unwrap().is_none());
+    let e = run_before("req.onFail(5)", &mut c).err().unwrap();
+    assert_eq!(e.message, "Error: 5 is not a function");
+    let code = "let count = 1; bru.setVar('a', 'old'); console.log('first'); \
+                req.onFail(async (error) => { await null; count += 1; \
+                bru.setVar('seen', [error.message, count, bru.getVar('a'), req.getUrl(), bru.hasVar('b')]); })";
+    let handler = run_before(code, &mut c).unwrap().unwrap();
+    ok(
+        "bru.setVar('a', 'new'); req.setUrl('u'); test('later', () => {})",
+        &mut c,
+    );
+    c.scopes.environment = None;
+    handler.call("no \"answer\"", &mut c).unwrap();
+    assert_eq!(
+        c.scopes.runtime["seen"],
+        json!(["no \"answer\"", 2, "new", "u", false])
+    );
+    assert_eq!(c.scopes.runtime["a"], "new");
+    assert_eq!((c.console.len(), c.tests.len()), (1, 1));
+    let code = "req.onFail(() => { throw new Error('bad') })";
+    let handler = run_before(code, &mut c).unwrap().unwrap();
+    assert_eq!(handler.call("x", &mut c).unwrap_err().message, "Error: bad");
+}
+
+#[test]
+fn scripts_read_test_and_assertion_results() {
+    let check = |name: &str| Check {
+        name: name.into(),
+        detail: "no".into(),
+        outcome: Outcome::Failed,
+    };
+    let mut c = context();
+    c.tests = vec![check("other phase"), check("collection")];
+    c.phase_start = 1;
+    c.assertions = vec![json!({"status": "pass", "lhsExpr": "res.status"})];
+    let code = "test('a', () => {}); bru.setVar('tests', await bru.getTestResults()); \
+                bru.setVar('assertions', await bru.getAssertionResults());";
+    ok(code, &mut c);
+    assert_eq!(
+        c.scopes.runtime["tests"],
+        json!({
+            "summary": {"total": 2, "passed": 1, "failed": 1, "skipped": 0},
+            "results": [
+                {"status": "fail", "description": "collection", "error": "no"},
+                {"status": "pass", "description": "a"},
+            ],
+        })
+    );
+    assert_eq!(c.scopes.runtime["assertions"]["summary"]["passed"], 1);
+    assert_eq!(
+        c.scopes.runtime["assertions"]["results"],
+        json!(c.assertions)
+    );
+    assert_eq!(Outcome::Unsupported.word(), "unsupported");
 }

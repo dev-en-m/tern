@@ -601,3 +601,67 @@ fn secrets_are_masked() {
         assert!(!text.contains("n3w-token"), "{text}");
     }
 }
+
+fn before(name: &str, seq: u32, url: &str, code: &str) -> String {
+    request(name, seq, url, code).replace("type: tests", "type: before-request")
+}
+
+#[test]
+fn scripts_control_the_run() {
+    let server = server();
+    let url = server.url("/ok");
+    let dir = collection(&[
+        (
+            "a.yml",
+            &request("a", 1, &url, "bru.runner.setNextRequest('c')"),
+        ),
+        (
+            "b.yml",
+            &request("b", 2, &url, "bru.runner.stopExecution()"),
+        ),
+        (
+            "c.yml",
+            &before(
+                "c",
+                3,
+                &url,
+                "test('ran', () => {}); bru.runner.skipRequest()",
+            ),
+        ),
+        (
+            "d.yml",
+            &request("d", 4, &url, "bru.setNextRequest('gone')"),
+        ),
+        ("e.yml", &request("e", 5, &url, "bru.setNextRequest('b')")),
+        ("f.yml", &request("f", 6, &url, "")),
+    ]);
+    let report = dir.path().join("report.json");
+    let run = tern(&["run", text(dir.path()), "--reporter-json", text(&report)]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    let report = json(&report);
+    let requests = report["requests"].as_array().unwrap();
+    let names: Vec<_> = requests
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a", "c", "d", "e", "b"]);
+    assert_eq!(requests[1]["skipped"], "A script skipped the request.");
+    assert_eq!(requests[1]["tests"][0]["passed"], true);
+    assert_eq!(report["summary"]["skipped"], 1);
+    let warning = "warning: The next request \"gone\" was not found.";
+    assert!(run.out.contains(warning), "{}", run.out);
+}
+
+#[test]
+fn a_failed_test_of_a_skipped_request_fails_the_run() {
+    let server = server();
+    let code = "test('bad', () => { throw 1 }); bru.runner.skipRequest()";
+    let dir = collection(&[
+        ("a.yml", &before("a", 1, &server.url("/ok"), code)),
+        ("b.yml", &request("b", 2, &server.url("/ok"), "")),
+    ]);
+    let run = tern(&["run", text(dir.path())]);
+    assert_eq!(run.code, 1);
+    let totals = "Requests: 1 passed, 1 failed, 0 skipped";
+    assert!(run.out.contains(totals), "{}", run.out);
+}

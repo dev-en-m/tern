@@ -299,6 +299,8 @@ pub enum EngineError {
     FileNotFound(PathBuf),
     #[error("{0}")]
     Script(String),
+    #[error("A script skipped the request.")]
+    Skipped,
     #[error("{0}")]
     Network(String),
     #[error("{0}")]

@@ -1,0 +1,22 @@
+info:
+  name: flow-results
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{baseUrl}}/flow/flow-results"
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body
+      operator: isDefined
+  scripts:
+    - type: tests
+      code: |-
+        test("good", () => { expect(1).to.equal(1); });
+        test("bad", () => { throw new Error("no"); });
+        const all = [await bru.getTestResults(), await bru.getAssertionResults()];
+        bru.setVar("results", encodeURIComponent(JSON.stringify(all)));

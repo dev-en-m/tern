@@ -1,0 +1,8 @@
+info:
+  name: flow-over
+  type: http
+  seq: 6
+
+http:
+  method: GET
+  url: "{{baseUrl}}/flow/flow-over"

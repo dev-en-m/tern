@@ -9,7 +9,7 @@ use std::{env, fs, io, thread};
 
 use collection::{Environment, Variable, load_collection};
 use engine::{Cookies, Tls};
-use runner::{Keychain, RunState};
+use runner::{JUMP_LIMIT, Keychain, RunState};
 use script::Level;
 
 use mask::Mask;
@@ -226,7 +226,9 @@ fn run(args: Args) -> Result<bool, String> {
         ..Default::default()
     };
     let mut entries: Vec<Entry> = Vec::new();
-    for job in jobs {
+    let mut next = Some(0);
+    while let Some(index) = next {
+        let job = &jobs[index];
         if !entries.is_empty() {
             thread::sleep(args.delay);
         }
@@ -234,22 +236,21 @@ fn run(args: Args) -> Result<bool, String> {
         let warning = runner::unused_message(job.unused());
         let result = runner::run_job(job, &root, &mut state);
         mask.add_changes(&state.changes.environment);
+        let flow = result.as_ref().map(|outcome| outcome.flow.clone());
+        let step = runner::next_job(&jobs, index, &flow.unwrap_or_default(), &mut state);
         let entry = Entry::new(label, result, &mask);
         show(&entry);
-        if let Some(warning) = warning {
-            say(&format!("  warning: {warning}"));
+        for warning in [warning, step.warning].into_iter().flatten() {
+            say(&format!("  warning: {}", mask.apply(&warning)));
         }
-        let stop = args.bail && entry.failed();
+        next = step.index.filter(|_| !(args.bail && entry.failed()));
         entries.push(entry);
-        if stop {
-            break;
-        }
     }
     let totals = Totals::new(&entries);
     say(&totals.to_string());
     write(args.junit, || report::junit(&entries))?;
     write(args.json, || report::json(&entries, &totals))?;
-    Ok(totals.failed == 0 && totals.passed > 0)
+    Ok(totals.failed == 0 && totals.passed > 0 && state.jumps <= JUMP_LIMIT)
 }
 
 fn main() -> ExitCode {

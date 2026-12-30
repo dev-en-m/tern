@@ -6,7 +6,10 @@ use collection::{
     ScriptLevel,
 };
 use engine::{EngineError, Response, Variables};
-use script::{Assertion, Check, ConsoleLine, Context, ScriptError};
+use script::{
+    Assertion, Check, ConsoleLine, Context, FailHandler, Flow, Level, Outcome as Checked,
+    ScriptError,
+};
 use serde_json::Value;
 
 use crate::Prepared;
@@ -17,6 +20,7 @@ pub struct Outcome {
     pub console: Vec<ConsoleLine>,
     pub script_error: Option<String>,
     pub changes: Changes,
+    pub flow: Flow,
 }
 
 impl Outcome {
@@ -169,11 +173,59 @@ fn describe(level: &ScriptLevel, kind: &str, error: ScriptError) -> String {
     format!("Script error ({level}, {kind}{line}): {}", error.message)
 }
 
+fn run_before(
+    scripts: &[(ScriptLevel, String)],
+    context: &mut Context,
+) -> Result<Option<FailHandler>, EngineError> {
+    let mut handler = None;
+    for (level, code) in scripts {
+        let new = script::run_before(code, context)
+            .map_err(|e| EngineError::Script(describe(level, "before-request", e)))?;
+        handler = new.or(handler);
+    }
+    if context.flow.skip {
+        context.flow.next = None;
+        return Err(EngineError::Skipped);
+    }
+    Ok(handler)
+}
+
+fn on_fail(handler: Option<FailHandler>, error: &EngineError, context: &mut Context) {
+    let Some(handler) = handler else { return };
+    if let Err(problem) = handler.call(&error.to_string(), context) {
+        context.console.push(ConsoleLine {
+            level: Level::Error,
+            text: format!("The function of req.onFail failed. {}", problem.message),
+        });
+    }
+}
+
+fn assertion_results(assertions: &[Assertion], checks: &[Check]) -> Vec<Value> {
+    let rows = assertions.iter().zip(checks);
+    rows.map(|(assertion, check)| {
+        let (operator, operand) = (&assertion.operator, &assertion.expected);
+        let mut row = serde_json::json!({
+            "status": "pass",
+            "lhsExpr": assertion.expression,
+            "rhsExpr": format!("{operator} {operand}").trim(),
+            "operator": operator,
+            "rhsOperand": operand,
+        });
+        if check.outcome != Checked::Passed {
+            row["status"] = "fail".into();
+            row["error"] = check.detail.clone().into();
+        }
+        row
+    })
+    .collect()
+}
+
 fn run_all(
     scripts: &[(ScriptLevel, String)],
     kind: &str,
     context: &mut Context,
 ) -> Result<(), String> {
+    context.phase_start = context.tests.len();
     for (level, code) in scripts {
         script::run(code, context).map_err(|e| describe(level, kind, e))?;
     }
@@ -230,10 +282,10 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         scopes: prepared.scopes.clone(),
         ..Default::default()
     };
-    let before = run_all(&prepared.scripts.before, "before-request", &mut context);
+    let before = run_before(&prepared.scripts.before, &mut context);
     let mut http = prepared.http.clone();
     let mut options = prepared.options.clone();
-    let result = before.map_err(EngineError::Script).and_then(|()| {
+    let result = before.and_then(|handler| {
         if matches!(http.auth, Some(AuthField::Known(Auth::Bearer { .. })))
             && authorization(&context.request) != authorization(&to_request(&http))
         {
@@ -249,6 +301,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
             options.max_redirects = count as usize;
         }
         engine::send(&http, base_dir, &options)
+            .inspect_err(|error| on_fail(handler, error, &mut context))
     });
     let mut tests = Vec::new();
     let mut errors = Vec::new();
@@ -256,8 +309,12 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         context.response = Some(to_response(response));
         errors.extend(run_actions(&prepared.actions, &mut context));
         errors.extend(run_all(&prepared.scripts.after, "after-response", &mut context).err());
-        match script::check(&assertions(prepared, &context.scopes.texts()), &context) {
-            Ok(checks) => tests = checks,
+        let assertions = assertions(prepared, &context.scopes.texts());
+        match script::check(&assertions, &context) {
+            Ok(checks) => {
+                context.assertions = assertion_results(&assertions, &checks);
+                tests = checks;
+            }
             Err(error) => errors.push(describe(&ScriptLevel::Request, "assertions", error)),
         }
         errors.extend(run_all(&prepared.scripts.tests, "tests", &mut context).err());
@@ -269,6 +326,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         console: context.console,
         script_error: (!errors.is_empty()).then(|| errors.join("\n")),
         changes: context.changes,
+        flow: context.flow,
     }
 }
 
@@ -504,6 +562,81 @@ mod tests {
         let outcome = run(&dir, &runtime);
         mock.assert();
         assert!(outcome.result.is_ok(), "{:?}", outcome.result.err());
+    }
+
+    #[test]
+    fn a_skipped_request_is_not_sent() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let skip = "bru.runner.skipRequest(); bru.setNextRequest('x'); test('t', () => {}); bru.setVar('a', 1)";
+        let dir = collection(&request(&server.url("/"), &[("before-request", skip)]), "");
+        let outcome = run(&dir, &Values::new());
+        assert_eq!(outcome.status(), "A script skipped the request.");
+        assert_eq!(outcome.tests.len(), 1);
+        assert_eq!(outcome.changes.runtime["a"], Some(json!(1)));
+        assert_eq!(outcome.flow.next, None);
+        assert_eq!(mock.calls(), 0);
+    }
+
+    #[test]
+    fn a_failed_send_calls_the_last_fail_function() {
+        let code = "let sent = 'closure'; req.onFail((e) => { bru.setVar('seen', sent + ': ' + e.message); bru.runner.stopExecution(); })";
+        let dir = collection(
+            &request("http://127.0.0.1:1", &[("before-request", code)]),
+            "request:\n  scripts:\n    - type: before-request\n      code: req.onFail(() => bru.setVar('low', 1))\n",
+        );
+        let outcome = run(&dir, &Values::new());
+        let seen = outcome.changes.runtime["seen"].clone().unwrap();
+        let expected = format!("closure: {}", outcome.status());
+        assert_eq!(seen, expected);
+        assert!(!outcome.changes.runtime.contains_key("low"));
+        assert!(outcome.flow.stop);
+        let code = "req.onFail(() => { throw new Error('bad') })";
+        let dir = collection(
+            &request("http://127.0.0.1:1", &[("before-request", code)]),
+            "",
+        );
+        let outcome = run(&dir, &Values::new());
+        assert_eq!(
+            outcome.console[0].text,
+            "The function of req.onFail failed. Error: bad"
+        );
+    }
+
+    #[test]
+    fn tests_read_the_assertion_results() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(201);
+        });
+        let dir = collection(
+            &request(
+                &server.url("/"),
+                &[(
+                    "tests",
+                    "bru.setVar('all', await bru.getAssertionResults())",
+                )],
+            ),
+            "",
+        );
+        let outcome = run(&dir, &Values::new());
+        let all = outcome.changes.runtime["all"].clone().unwrap();
+        assert_eq!(all["summary"]["failed"], 1);
+        assert_eq!(
+            all["results"],
+            json!([{
+                "status": "fail",
+                "lhsExpr": "res.status",
+                "rhsExpr": "eq 200",
+                "operator": "eq",
+                "rhsOperand": "200",
+                "error": "Actual: 201",
+            }])
+        );
     }
 
     #[test]

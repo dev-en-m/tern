@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use engine::EngineError;
 use runner::Outcome;
 use script::ConsoleLine;
 use serde_json::json;
@@ -39,16 +40,17 @@ impl Entry {
             }
         };
         let status = mask.apply(&outcome.status());
-        let (duration, error) = match outcome.result {
-            Ok(response) => (Some(response.duration), outcome.script_error),
-            Err(error) => (None, Some(error.to_string())),
+        let (duration, error, skipped) = match outcome.result {
+            Ok(response) => (Some(response.duration), outcome.script_error, None),
+            Err(error @ EngineError::Skipped) => (None, None, Some(error.to_string())),
+            Err(error) => (None, Some(error.to_string()), None),
         };
         Self {
             label,
             status,
             duration,
             error: error.map(|e| mask.apply(&e)),
-            skipped: None,
+            skipped,
             console: outcome
                 .console
                 .into_iter()
@@ -94,7 +96,10 @@ pub struct Totals {
 impl Totals {
     pub fn new(entries: &[Entry]) -> Self {
         let failed = entries.iter().filter(|e| e.failed()).count();
-        let skipped = entries.iter().filter(|e| e.skipped.is_some()).count();
+        let skipped = entries
+            .iter()
+            .filter(|e| e.skipped.is_some() && !e.failed());
+        let skipped = skipped.count();
         let tests: usize = entries.iter().map(|e| e.tests.len()).sum();
         let tests_failed = entries.iter().map(Entry::failures).sum();
         Self {
