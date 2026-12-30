@@ -32,7 +32,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
 - Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomFirstName}}`. All variables of Bruno have a value. The word lists come from [Faker](https://fakerjs.dev/) (MIT license).
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
-- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `bru.interpolate`, `bru.sleep`, `req`, `res`, and `console`. `req` and `res` have the functions of Bruno, for example `req.getPath()`, `req.deleteHeader()`, `req.setTimeout()`, `res.getSize()`, and `res('orders.items.id')`. The output shows in the Console tab of the response.
+- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.setCollectionVar`, `bru.getProcessEnv`, `bru.interpolate`, `bru.sleep`, `req`, `res`, and `console`. `req` and `res` have the functions of Bruno, for example `req.getPath()`, `req.deleteHeader()`, `req.setTimeout()`, `res.getSize()`, and `res('orders.items.id')`. Variables keep their type, for example a number. Scripts can also check, list, and delete them, for example with `bru.hasVar()`, `bru.getAllEnvVars()`, and `bru.deleteCollectionVar()`. The output shows in the Console tab of the response.
 - Editors for all parts of a request: variables, "after the response" variables, scripts, assertions, tests, docs (Markdown text), and tags.
 - Settings of a collection and of a folder: headers, auth, variables, scripts, tests, docs, and request settings. Use the **Settings** button next to the name of the collection, or **Settings** in the menu of a folder.
 - Proxy and client certificates: change them in the settings of the collection.
@@ -81,6 +81,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 > Tern keeps the values of variables that are not secret, the auth fields, the password of the proxy, and the passphrases of certificates, as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
 
 - Mark a variable as **Secret** in the environment editor. Tern keeps its value in the macOS keychain (service `Tern`) and removes the value from the file.
+- In the window, `bru.setCollectionVar` and `bru.deleteCollectionVar` change `opencollection.yml`.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
 - Cookies stay in memory only. They are lost when you close Tern. The "Cookies" button next to "Preferences" shows and deletes them.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
@@ -138,7 +139,7 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 - An HTTP status such as 404 is not a failure. Add an assertion to check the status.
 - Tern skips the requests that it does not support, for example gRPC. They do not fail the run.
 - The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow or implicit flow fails.
-- The command never writes into the collection. `bru.setEnvVar` changes the value for the run only.
+- The command never writes into the collection. `bru.setEnvVar` and `bru.setCollectionVar` change the value for the run only.
 - The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
 - The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. Tern does not hide other values.
 

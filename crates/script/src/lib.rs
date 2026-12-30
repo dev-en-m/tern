@@ -1,16 +1,14 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use collection::{Changes, Scopes, ValueChanges};
 use rquickjs::context::EvalOptions;
 use rquickjs::{
     CatchResultExt, CaughtError, Coerced, Context as JsContext, Ctx, Function, Promise, Runtime,
 };
 use serde_json::{Value, json};
-
-pub type Map = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Request {
@@ -44,11 +42,6 @@ pub struct Info {
     pub environment: Option<String>,
     pub collection: String,
     pub folder: String,
-    pub variables: Map,
-    pub original_environment: Map,
-    pub collection_variables: Map,
-    pub folder_variables: Map,
-    pub request_variables: Map,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,10 +62,8 @@ pub struct Context {
     pub info: Info,
     pub request: Request,
     pub response: Option<Response>,
-    pub runtime: Map,
-    pub environment: Option<Map>,
-    pub env_changes: Map,
-    pub process_env: Map,
+    pub scopes: Scopes,
+    pub changes: Changes,
     pub console: Vec<ConsoleLine>,
     pub tests: Vec<Check>,
 }
@@ -208,16 +199,7 @@ const __name = (n) => {
 };
 const __print = (level) => (...a) => { __s.console.push([level, a.map(__text).join(" ")]); };
 globalThis.console = { log: __print("log"), info: __print("log"), warn: __print("warn"), error: __print("error") };
-globalThis.bru = {
-  setVar: (n, v) => { __name(n); __s.vars[n] = __text(v); },
-  setEnvVar: (n, v) => {
-    __name(n);
-    if (!__s.env) throw new Error("No environment is selected.");
-    __s.env[n] = __text(v);
-    __s.envChanges[n] = __text(v);
-  },
-  getProcessEnv: (n) => __s.process[n],
-};
+globalThis.bru = {};
 const __find = (n) => __s.req.headers.findIndex((h) => h[0].toLowerCase() === String(n).toLowerCase());
 globalThis.req = {
   getUrl: () => __s.req.url,
@@ -269,6 +251,7 @@ fn input(context: &Context) -> String {
         })
     });
     let info = &context.info;
+    let scopes = &context.scopes;
     json!({
         "info": {
             "name": info.name,
@@ -279,13 +262,6 @@ fn input(context: &Context) -> String {
             "environment": info.environment,
             "collection": info.collection,
             "folder": info.folder,
-            "variables": info.variables,
-            "originalEnvironment": info.original_environment,
-            "levels": {
-                "Collection": info.collection_variables,
-                "Folder": info.folder_variables,
-                "Request": info.request_variables,
-            },
         },
         "req": {
             "method": context.request.method,
@@ -297,22 +273,26 @@ fn input(context: &Context) -> String {
             "raw": context.request.raw_response,
         },
         "res": response,
-        "vars": context.runtime,
-        "env": context.environment,
-        "envChanges": context.env_changes,
-        "process": context.process_env,
+        "scopes": {
+            "process": scopes.process_env,
+            "collection": scopes.collection,
+            "environment": scopes.environment,
+            "folder": scopes.folder,
+            "request": scopes.request,
+            "runtime": scopes.runtime,
+            "prompts": scopes.prompts,
+        },
+        "changes": { "runtime": {}, "environment": {}, "collection": {} },
         "console": [],
         "tests": [],
     })
     .to_string()
 }
 
-fn strings(value: &Value) -> Map {
-    value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+fn value_changes(changes: &Value) -> ValueChanges {
+    let changes = changes.as_object().into_iter().flatten();
+    changes
+        .map(|(name, value)| (name.clone(), value.get(0).cloned()))
         .collect()
 }
 
@@ -338,9 +318,13 @@ fn apply(state: &Value, context: &mut Context) {
     if let Some(response) = &mut context.response {
         response.body = state["res"]["body"].as_str().unwrap_or_default().into();
     }
-    context.runtime = strings(&state["vars"]);
-    context.environment = state["env"].is_object().then(|| strings(&state["env"]));
-    context.env_changes = strings(&state["envChanges"]);
+    let changes = Changes {
+        runtime: value_changes(&state["changes"]["runtime"]),
+        environment: value_changes(&state["changes"]["environment"]),
+        collection: value_changes(&state["changes"]["collection"]),
+    };
+    changes.apply(&mut context.scopes);
+    context.changes.extend(changes);
     context.console.extend(
         state["console"]
             .as_array()

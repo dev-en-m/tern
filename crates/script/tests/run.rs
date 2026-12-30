@@ -1,14 +1,13 @@
 use std::time::{Duration, Instant};
 
+use collection::{Scopes, Values};
 use script::{
-    ConsoleLine, Context, Info, Level, Map, Request, Response, ScriptError, run, run_with_limit,
+    ConsoleLine, Context, Info, Level, Request, Response, ScriptError, run, run_with_limit,
 };
+use serde_json::{Value, json};
 
-fn map(pairs: &[(&str, &str)]) -> Map {
-    pairs
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect()
+fn map<const N: usize>(pairs: [(&str, Value); N]) -> Values {
+    pairs.map(|(k, v)| (k.to_string(), v)).into()
 }
 
 fn context() -> Context {
@@ -21,9 +20,15 @@ fn context() -> Context {
             timeout_ms: 3000,
             ..Default::default()
         },
-        runtime: map(&[("a", "1")]),
-        environment: Some(map(&[("host", "http://h")])),
-        process_env: map(&[("SECRET", "p")]),
+        scopes: Scopes {
+            process_env: [("SECRET".into(), "p".into())].into(),
+            collection: map([("team", json!("{{host}}/t")), ("over", json!("low"))]),
+            environment: Some(map([("host", json!("http://h")), ("over", json!("env"))])),
+            folder: map([("f", json!("1"))]),
+            request: map([("over", json!("own"))]),
+            runtime: map([("a", json!("1"))]),
+            prompts: [("?Pin".into(), "9".into())].into(),
+        },
         info: Info {
             name: "Create".into(),
             tags: vec!["smoke".into()],
@@ -33,15 +38,6 @@ fn context() -> Context {
             environment: Some("local".into()),
             collection: "Shop".into(),
             folder: "/shop".into(),
-            variables: map(&[
-                ("host", "http://h"),
-                ("team", "{{host}}/t"),
-                ("over", "own"),
-            ]),
-            original_environment: map(&[("host", "http://h"), ("over", "env")]),
-            collection_variables: map(&[("team", "{{host}}/t")]),
-            folder_variables: map(&[("f", "1")]),
-            request_variables: map(&[("over", "own")]),
         },
         ..Default::default()
     }
@@ -79,46 +75,108 @@ fn bru_variables() {
         r#"
         bru.setVar("b", bru.getVar("a") + "2");
         bru.setVar("n", 5);
+        bru.setVar("n", bru.getVar("n") + 1);
         bru.setVar("o", { x: 1 });
+        bru.setVar("yes", true);
+        bru.setVar("nothing", null);
+        bru.setVar("gone", undefined);
+        bru.setVar("a", "1");
         bru.setEnvVar("token", "e1");
+        bru.setEnvVar("host", "http://h");
+        bru.setCollectionVar("list", [1, "{{a}}"]);
         bru.setVar("p", bru.getProcessEnv("SECRET") + bru.getEnvVar("host"));
         bru.setVar("missing", String(bru.getVar("none")));
         "#,
         &mut c,
     );
+    let changed = [
+        ("b", json!("12")),
+        ("n", json!(6)),
+        ("o", json!({"x": 1})),
+        ("yes", json!(true)),
+        ("nothing", json!(null)),
+        ("p", json!("phttp://h")),
+        ("missing", json!("undefined")),
+    ];
+    let mut expected = map(changed);
+    let mut found = c.changes.runtime.clone();
+    assert_eq!(found.remove("gone"), Some(None));
+    let found: Values = found.into_iter().map(|(k, v)| (k, v.unwrap())).collect();
+    assert_eq!(found, expected);
+    expected.insert("a".into(), json!("1"));
+    assert_eq!(c.scopes.runtime, expected);
     assert_eq!(
-        c.runtime,
-        map(&[
-            ("a", "1"),
-            ("b", "12"),
-            ("n", "5"),
-            ("o", r#"{"x":1}"#),
-            ("p", "phttp://h"),
-            ("missing", "undefined")
-        ])
+        c.changes.environment,
+        [("token".into(), Some(json!("e1")))].into()
     );
-    assert_eq!(c.env_changes, map(&[("token", "e1")]));
     assert_eq!(
-        c.environment,
-        Some(map(&[("host", "http://h"), ("token", "e1")]))
+        c.changes.collection,
+        [("list".into(), Some(json!([1, "{{a}}"])))].into()
+    );
+    assert_eq!(
+        log(
+            "bru.getVar('n') + 1, bru.getVar('o').x + 1, bru.getCollectionVar('list')",
+            &mut c
+        ),
+        r#"7 2 [1,"1"]"#
+    );
+    assert_eq!(
+        log(
+            "bru.interpolate('{{n}} {{o}} {{yes}} {{nothing}} {{?Pin}}')",
+            &mut c
+        ),
+        r#"6 {"x":1} true null 9"#
+    );
+}
+
+#[test]
+fn variables_are_checked_listed_and_deleted() {
+    for (level, scope) in [("", "a"), ("Env", "host"), ("Collection", "team")] {
+        let mut c = context();
+        let code = format!(
+            "bru.set{level}Var('o', {{ x: 1 }}); const o = bru.getAll{level}Vars(); o.o.x = 2; \
+             bru.delete{level}Var('none'); \
+             console.log(bru.has{level}Var('o'), bru.has{level}Var('toString'), bru.get{level}Var('o'), Object.keys(o)); \
+             bru.delete{level}Var('o'); console.log(bru.has{level}Var('o')); \
+             bru.deleteAll{level}Vars(); console.log(bru.getAll{level}Vars());"
+        );
+        ok(&code, &mut c);
+        let lines: Vec<&str> = c.console.iter().map(|line| line.text.as_str()).collect();
+        assert!(lines[0].starts_with(r#"true false {"x":1} ["#), "{lines:?}");
+        assert!(lines[0].contains(&format!("\"{scope}\"")), "{lines:?}");
+        assert_eq!(lines[1..], ["false", "{}"]);
+        let changes = match level {
+            "" => c.changes.runtime,
+            "Env" => c.changes.environment,
+            _ => c.changes.collection,
+        };
+        assert!(changes.values().all(Option::is_none), "{changes:?}");
+        assert!(changes.contains_key(scope) && !changes.contains_key("none"));
+    }
+    let mut c = context();
+    let code =
+        "bru.deleteEnvVar('host'); bru.setCollectionVar('host', 'low'); bru.deleteEnvVar('over')";
+    ok(code, &mut c);
+    assert_eq!(
+        log(
+            "bru.interpolate('{{team}} {{over}}'), bru.getEnvVar('over')",
+            &mut c
+        ),
+        "low/t own "
     );
 }
 
 #[test]
 fn set_env_var_needs_an_environment() {
-    let mut c = Context {
-        environment: None,
-        ..context()
-    };
+    let mut c = context();
+    c.scopes.environment = None;
     let e = run(r#"bru.setEnvVar("a", "b")"#, &mut c).unwrap_err();
     assert_eq!(e.message, "Error: No environment is selected.");
-    assert_eq!(c.env_changes, Map::new());
-    let mut c = Context {
-        environment: None,
-        ..context()
-    };
-    ok(r#"bru.setVar("e", String(bru.getEnvVar("host")))"#, &mut c);
-    assert_eq!(c.runtime["e"], "undefined");
+    assert!(c.changes.environment.is_empty());
+    let code = "bru.deleteEnvVar('a'); bru.deleteAllEnvVars(); \
+                bru.setVar('e', [bru.getEnvVar('host') ?? 'no', bru.hasEnvVar('host'), bru.getAllEnvVars()])";
+    ok(code, &mut c);
+    assert_eq!(c.scopes.runtime["e"], json!(["no", false, {}]));
 }
 
 #[test]
@@ -140,12 +198,12 @@ fn req_interface() {
         "#,
         &mut c,
     );
-    assert_eq!(c.runtime["url"], "{{host}}/users");
-    assert_eq!(c.runtime["method"], "POST");
-    assert_eq!(c.runtime["type"], "application/json");
-    assert_eq!(c.runtime["none"], "undefined");
-    assert_eq!(c.runtime["name"], "ada");
-    assert_eq!(c.runtime["raw"], r#"{"name":"ada"}"#);
+    assert_eq!(c.scopes.runtime["url"], "{{host}}/users");
+    assert_eq!(c.scopes.runtime["method"], "POST");
+    assert_eq!(c.scopes.runtime["type"], "application/json");
+    assert_eq!(c.scopes.runtime["none"], "undefined");
+    assert_eq!(c.scopes.runtime["name"], "ada");
+    assert_eq!(c.scopes.runtime["raw"], r#"{"name":"ada"}"#);
     assert_eq!(
         c.request,
         Request {
@@ -165,10 +223,10 @@ fn req_interface() {
         r#"bru.setVar("b", String(req.getBody())); req.setBody("plain")"#,
         &mut c,
     );
-    assert_eq!(c.runtime["b"], "undefined");
+    assert_eq!(c.scopes.runtime["b"], "undefined");
     assert_eq!(c.request.body.as_deref(), Some("plain"));
     ok(r#"bru.setVar("t", req.getBody())"#, &mut c);
-    assert_eq!(c.runtime["t"], "plain");
+    assert_eq!(c.scopes.runtime["t"], "plain");
 }
 
 #[test]
@@ -187,11 +245,11 @@ fn res_interface() {
         "#,
         &mut c,
     );
-    assert_eq!(c.runtime["token"], "t1");
-    assert_eq!(c.runtime["id"], "7");
-    assert_eq!(c.runtime["status"], "201/201");
-    assert_eq!(c.runtime["header"], "77application/json");
-    assert_eq!(c.runtime["time"], "42/42");
+    assert_eq!(c.scopes.runtime["token"], "t1");
+    assert_eq!(c.scopes.runtime["id"], 7);
+    assert_eq!(c.scopes.runtime["status"], "201/201");
+    assert_eq!(c.scopes.runtime["header"], "77application/json");
+    assert_eq!(c.scopes.runtime["time"], "42/42");
     let mut c = Context {
         response: Some(Response {
             body: "not json".into(),
@@ -200,7 +258,7 @@ fn res_interface() {
         ..context()
     };
     ok(r#"bru.setVar("b", res.getBody())"#, &mut c);
-    assert_eq!(c.runtime["b"], "not json");
+    assert_eq!(c.scopes.runtime["b"], "not json");
     let e = error("res.getStatus()");
     assert_eq!(e.message, "ReferenceError: res is not defined");
 }
@@ -282,7 +340,7 @@ fn no_file_or_network_access() {
     ] {
         let mut c = context();
         ok(&format!("bru.setVar('t', typeof {name})"), &mut c);
-        assert_eq!(c.runtime["t"], "undefined", "{name}");
+        assert_eq!(c.scopes.runtime["t"], "undefined", "{name}");
     }
     let e = error("import os from 'os';");
     assert!(e.message.starts_with("SyntaxError"), "{}", e.message);
@@ -293,7 +351,7 @@ fn scripts_do_not_share_state() {
     let mut c = context();
     ok("globalThis.leak = 1;", &mut c);
     ok("bru.setVar('t', typeof leak)", &mut c);
-    assert_eq!(c.runtime["t"], "undefined");
+    assert_eq!(c.scopes.runtime["t"], "undefined");
 }
 
 #[test]
@@ -598,7 +656,7 @@ fn sleep_does_not_count_for_the_time_limit() {
         "await bru.sleep(300); await bru.sleep('x'); await bru.sleep(-5); bru.setVar('s', 1);";
     run_with_limit(code, &mut c, limit).unwrap();
     assert!(start.elapsed() >= Duration::from_millis(300));
-    assert_eq!(c.runtime["s"], "1");
+    assert_eq!(c.scopes.runtime["s"], 1);
     let e = run_with_limit("await bru.sleep(100); while (true) {}", &mut c, limit).unwrap_err();
     assert_eq!(e.message, "The script ran longer than 0.15 seconds.");
     for code in [
@@ -621,6 +679,6 @@ fn a_broken_character_does_not_stop_the_script() {
         "bru.setVar('half', '\\ud83d'); console.log('\\ud83d')",
         &mut c,
     );
-    assert_eq!(c.runtime["half"], "\u{fffd}");
+    assert_eq!(c.scopes.runtime["half"], "\u{fffd}");
     assert_eq!(c.console[0].text, "\u{fffd}");
 }

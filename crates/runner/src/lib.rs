@@ -4,10 +4,11 @@ mod pipeline;
 use std::path::Path;
 
 use collection::{
-    Assertion, Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, Item,
-    ItemKind, RequestFile, RequestInfo, ScriptPlan, is_supported_action, variable_map,
+    Assertion, Auth, AuthField, AuthSource, BodyField, Changes, Collection, Environment,
+    HttpDetails, Item, ItemKind, RequestFile, RequestInfo, Scopes, ScriptPlan, Values,
+    is_supported_action,
 };
-use engine::{Cookies, Options, Tls, Variables};
+use engine::{Cookies, Options, Tls};
 
 pub use keychain::Keychain;
 pub use pipeline::{Outcome, execute};
@@ -19,10 +20,8 @@ pub struct Prepared {
     pub assertions: Vec<Assertion>,
     pub scripts: ScriptPlan,
     pub actions: Vec<(String, String)>,
-    pub environment: Option<Variables>,
     pub info: script::Info,
-    pub process_env: Variables,
-    pub runtime: Variables,
+    pub scopes: Scopes,
     pub unused: Vec<&'static str>,
     pub prompts: Vec<String>,
 }
@@ -49,8 +48,7 @@ impl Job {
 #[derive(Debug, Clone, Default)]
 pub struct RunState {
     pub in_command: bool,
-    pub runtime: Variables,
-    pub env_changes: Variables,
+    pub changes: Changes,
 }
 
 fn title(info: Option<&RequestInfo>, path: &Path) -> String {
@@ -152,7 +150,7 @@ pub fn prepare(
     path: &Path,
     file: &RequestFile,
     environment: Option<&Environment>,
-    runtime: &Variables,
+    runtime: &Values,
 ) -> Result<Prepared, String> {
     if let Some(kind) = unsupported_kind(file) {
         return Err(format!("{kind} requests are not supported."));
@@ -173,10 +171,11 @@ pub fn prepare(
     http.body = http.body.and_then(BodyField::selected);
     http.headers = collection.headers(path, &http.headers);
     let unused = unused_parts(collection, path, file, &http, environment);
-    let mut variables = collection.variables(path, environment, file);
-    variables.extend(runtime.clone());
-    let [collection_variables, folder_variables, request_variables] =
-        collection.variable_levels(path, file);
+    let scopes = Scopes {
+        runtime: runtime.clone(),
+        ..collection.scopes(path, environment, file)
+    };
+    let variables = scopes.texts();
     let prompts = engine::prompts(&http, &variables);
     Ok(Prepared {
         prompts,
@@ -205,14 +204,9 @@ pub fn prepare(
                 .filter(|name| !name.is_empty()),
             collection: title(collection.root_file.info.as_ref(), &collection.root),
             folder: collection.root.to_string_lossy().into_owned(),
-            collection_variables,
-            folder_variables,
-            request_variables,
             ..Default::default()
         },
-        environment: environment.map(|e| variable_map(&e.variables)),
-        process_env: collection.process_env.clone(),
-        runtime: runtime.clone(),
+        scopes,
         unused,
         assertions: file
             .runtime
@@ -226,7 +220,7 @@ pub fn jobs(
     collection: &Collection,
     scope: &Path,
     environment: Option<&Environment>,
-    runtime: &Variables,
+    runtime: &Values,
 ) -> Vec<Job> {
     fn walk<'a>(
         items: &'a [Item],
@@ -262,24 +256,10 @@ pub fn run_job(job: Job, base_dir: &Path, state: &mut RunState) -> Result<Outcom
             prepared.prompts.join(", ")
         ));
     }
-    for (name, value) in &state.env_changes {
-        let original = prepared.environment.as_ref().and_then(|e| e.get(name));
-        if prepared.options.variables.get(name) == original {
-            prepared
-                .options
-                .variables
-                .insert(name.clone(), value.clone());
-        }
-        if let Some(environment) = &mut prepared.environment {
-            environment.insert(name.clone(), value.clone());
-        }
-    }
+    state.changes.apply(&mut prepared.scopes);
     prepared.info.mode = if state.in_command { "cli" } else { "runner" }.into();
-    prepared.runtime.extend(state.runtime.clone());
-    prepared.options.variables.extend(state.runtime.clone());
     let outcome = execute(&prepared, base_dir);
-    state.runtime.extend(outcome.runtime.clone());
-    state.env_changes.extend(outcome.env_changes.clone());
+    state.changes.extend(outcome.changes.clone());
     Ok(outcome)
 }
 
@@ -320,7 +300,7 @@ mod tests {
         )
         .unwrap();
         let collection = load_collection(dir.path()).unwrap();
-        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        let job = jobs(&collection, dir.path(), None, &Values::new()).remove(0);
         assert!(job.unused().is_empty());
         let outcome = run_job(job, dir.path(), &mut RunState::default()).unwrap();
         assert_eq!(outcome.console[0].text, "col");
@@ -382,7 +362,7 @@ mod tests {
                 &collection,
                 dir.path(),
                 collection.environment("e"),
-                &Variables::new(),
+                &Values::new(),
             );
             assert_eq!(jobs[0].unused(), expected);
         }
@@ -401,7 +381,7 @@ mod tests {
         let text = "info:\n  name: r\nhttp:\n  url: http://127.0.0.1:1/{{?User}}/{{?Id}}\n";
         std::fs::write(dir.path().join("r.yml"), text).unwrap();
         let collection = load_collection(dir.path()).unwrap();
-        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        let job = jobs(&collection, dir.path(), None, &Values::new()).remove(0);
         assert!(job.unused().is_empty());
         assert_eq!(
             run_job(job, dir.path(), &mut RunState::default())
@@ -427,7 +407,7 @@ mod tests {
             std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
             std::fs::write(dir.path().join("r.yml"), text).unwrap();
             let collection = load_collection(dir.path()).unwrap();
-            let jobs = jobs(&collection, dir.path(), None, &Variables::new());
+            let jobs = jobs(&collection, dir.path(), None, &Values::new());
             assert_eq!(jobs[0].unused(), expected, "{http}");
         }
     }
@@ -448,7 +428,7 @@ mod tests {
         std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
         std::fs::write(dir.path().join("r.yml"), text).unwrap();
         let collection = load_collection(dir.path()).unwrap();
-        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        let job = jobs(&collection, dir.path(), None, &Values::new()).remove(0);
         run_job(job, dir.path(), &mut RunState::default()).unwrap();
         mock.assert();
     }
@@ -481,10 +461,13 @@ mod tests {
             &collection,
             dir.path(),
             collection.environment("local"),
-            &Variables::new(),
+            &Values::new(),
         );
         let mut state = RunState {
-            env_changes: Variables::from([("id".to_string(), "9".to_string())]),
+            changes: Changes {
+                environment: [("id".to_string(), Some("9".into()))].into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let outcome = run_job(all.into_iter().next().unwrap(), dir.path(), &mut state).unwrap();
@@ -510,15 +493,65 @@ mod tests {
         )
         .unwrap();
         let collection = load_collection(dir.path()).unwrap();
-        let runtime = Variables::from([("id".to_string(), "2".to_string())]);
+        let runtime = Values::from([("id".to_string(), "2".into())]);
         let all = jobs(&collection, dir.path(), None, &runtime);
         let mut state = RunState {
-            env_changes: Variables::from([("id".to_string(), "9".to_string())]),
+            changes: Changes {
+                environment: [("id".to_string(), Some("9".into()))].into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let outcome = run_job(all.into_iter().next().unwrap(), dir.path(), &mut state).unwrap();
         mock.assert();
         assert_eq!(outcome.status(), "200 OK");
+    }
+
+    #[test]
+    fn changed_and_deleted_variables_carry_to_the_next_request() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.path("/5/low").header("x-gone", "{{gone}}");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write(
+            "opencollection.yml",
+            "info: {name: T}\nrequest: {variables: [{name: id, value: low}, {name: gone, value: x}]}\n",
+        );
+        std::fs::create_dir(dir.path().join("environments")).unwrap();
+        write(
+            "environments/e.yml",
+            "name: e\nvariables: [{name: id, value: high}]\n",
+        );
+        let base = server.base_url();
+        let code = "bru.setCollectionVar('n', 5); bru.deleteEnvVar('id'); bru.deleteCollectionVar('gone'); bru.deleteVar('old')";
+        write(
+            "a.yml",
+            &format!(
+                "info: {{name: a, seq: 1}}\nhttp: {{url: \"{base}\"}}\nruntime: {{scripts: [{{type: tests, code: \"{code}\"}}]}}\n"
+            ),
+        );
+        write(
+            "b.yml",
+            &format!(
+                "info: {{name: b, seq: 2}}\nhttp: {{url: \"{base}/{{{{n}}}}/{{{{id}}}}\", headers: [{{name: x-gone, value: \"{{{{gone}}}}\"}}]}}\n"
+            ),
+        );
+        let collection = load_collection(dir.path()).unwrap();
+        let mut state = RunState::default();
+        let runtime = Values::from([("old".to_string(), 1.into())]);
+        for job in jobs(
+            &collection,
+            dir.path(),
+            collection.environment("e"),
+            &runtime,
+        ) {
+            run_job(job, dir.path(), &mut state).unwrap();
+        }
+        assert_eq!(state.changes.runtime, [("old".to_string(), None)].into());
+        assert_eq!(mock.calls(), 1);
     }
 
     #[test]
@@ -539,7 +572,7 @@ mod tests {
         )
         .unwrap();
         let collection = load_collection(dir.path()).unwrap();
-        let job = jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+        let job = jobs(&collection, dir.path(), None, &Values::new()).remove(0);
         let outcome = run_job(job, dir.path(), &mut RunState::default()).unwrap();
         assert_eq!(outcome.status(), "200 OK. Script error (request, tests): x");
     }
@@ -547,7 +580,7 @@ mod tests {
     #[test]
     fn runtime_variables_come_first() {
         let collection = load_collection(&fixture("bruno-env")).unwrap();
-        let runtime = Variables::from([("baseUrl".to_string(), "http://runtime".to_string())]);
+        let runtime = Values::from([("baseUrl".to_string(), "http://runtime".into())]);
         let local = collection.environment("local");
         let all = jobs(&collection, &collection.root, local, &runtime);
         let prepared = all[0].prepared.as_ref().unwrap();
@@ -565,7 +598,7 @@ mod tests {
     fn jobs_follow_tree_order_and_scope() {
         let collection = load_collection(&fixture("bruno-env")).unwrap();
         let local = collection.environment("local");
-        let all = jobs(&collection, &collection.root, local, &Variables::new());
+        let all = jobs(&collection, &collection.root, local, &Values::new());
         assert_eq!(
             names(&all),
             ["Get user", "Stats", "Daily report", "Old orders"]
@@ -586,7 +619,7 @@ mod tests {
             &collection,
             &fixture("bruno-env/admin"),
             local,
-            &Variables::new(),
+            &Values::new(),
         );
         assert_eq!(names(&admin), ["Stats", "Daily report"]);
     }
@@ -608,21 +641,16 @@ mod tests {
             &path,
             file,
             collection.environment("Localhost"),
-            &Variables::new(),
+            &Values::new(),
         )
         .unwrap();
         assert_eq!(
             prepared.options.variables["url"],
             "http://localhost:3001/api"
         );
-        prepared
-            .options
-            .variables
-            .insert("url".into(), server.url("/api"));
-        prepared
-            .options
-            .variables
-            .insert("token".into(), "t0k".into());
+        let runtime = &mut prepared.scopes.runtime;
+        runtime.insert("url".into(), server.url("/api").into());
+        runtime.insert("token".into(), "t0k".into());
         let outcome = run_job(
             Job {
                 name: "Get current user".into(),

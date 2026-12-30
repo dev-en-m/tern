@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use collection::OAuth2;
 use collection::{
-    Auth, AuthField, AuthSource, BodyField, Collection, Environment, HttpDetails, LoadError,
-    MemoryStore, RequestFile, SecretStore, Variable, copy_environment, create_environment,
-    delete_environment, load_collection, rename_environment, save_environment,
+    Auth, AuthField, AuthSource, BodyField, Changes, Collection, Environment, HttpDetails,
+    LoadError, MemoryStore, RequestFile, Scopes, SecretStore, Values, change_values,
+    change_variables, copy_environment, create_environment, delete_environment, json_text,
+    load_collection, rename_environment, save_environment,
 };
 use eframe::egui;
 use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
@@ -123,14 +124,14 @@ impl RequestTab {
             })
     }
 
-    fn poll(&mut self) -> Option<(Variables, Variables)> {
+    fn poll(&mut self) -> Option<Changes> {
         let in_flight = self.in_flight.as_ref()?;
         let (view, changes) = match in_flight.receiver.try_recv() {
             Ok(outcome) => {
                 let mut view = ResponseView::new(outcome.tests, outcome.result);
                 view.console = outcome.console;
                 view.script_error = outcome.script_error;
-                (view, Some((outcome.runtime, outcome.env_changes)))
+                (view, Some(outcome.changes))
             }
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => (
@@ -182,7 +183,7 @@ pub struct App {
     deleting: Option<PathBuf>,
     naming: Option<Naming>,
     environment: Option<String>,
-    runtime: Variables,
+    runtime: Values,
     runner: Option<Runner>,
     preferences: Preferences,
     preferences_editor: Option<preferences::Editor>,
@@ -282,10 +283,12 @@ impl App {
                     .environment
                     .as_deref()
                     .and_then(|name| collection.resolved_environment(name));
-                let mut variables =
-                    collection.variables(&tab.path, environment.as_ref(), &tab.edit);
-                variables.extend(self.runtime.clone());
-                variables
+                let scopes = collection.scopes(&tab.path, environment.as_ref(), &tab.edit);
+                Scopes {
+                    runtime: self.runtime.clone(),
+                    ..scopes
+                }
+                .texts()
             }
             _ => Variables::new(),
         }
@@ -631,8 +634,8 @@ impl App {
             && let Some(tab) = self.tabs.iter_mut().find(|t| t.path == asked.tab)
         {
             for (name, value) in asked.answers {
-                let variables = &mut asked.prepared.options.variables;
-                variables.insert(format!("?{name}"), value);
+                let prompts = &mut asked.prepared.scopes.prompts;
+                prompts.insert(format!("?{name}"), value);
             }
             tab.in_flight = Some(spawn_send(
                 asked.prepared,
@@ -703,11 +706,14 @@ impl App {
         ));
     }
 
-    fn apply_changes(&mut self, runtime: Variables, env_changes: Variables) {
-        self.runtime.extend(runtime);
+    fn apply_changes(&mut self, changes: Changes) {
+        change_values(&mut self.runtime, &changes.runtime);
         let Some(collection) = &mut self.collection else {
             return;
         };
+        if let Err(e) = collection.change_variables(&changes.collection) {
+            self.error = Some(e.to_string());
+        }
         let secrets = self
             .environment
             .as_deref()
@@ -718,27 +724,11 @@ impl App {
             .environment
             .as_deref()
             .and_then(|name| collection.environments.iter_mut().find(|e| e.name == name))
-            .filter(|_| !env_changes.is_empty())
+            .filter(|_| !changes.environment.is_empty())
         else {
             return;
         };
-        for (name, value) in env_changes {
-            let value = Some(serde_json::Value::String(value));
-            match environment
-                .variables
-                .iter_mut()
-                .find(|v| v.name.as_deref() == Some(name.as_str()))
-            {
-                Some(variable) => variable.value = value,
-                None => environment.variables.push(Variable {
-                    secret: secrets.contains(&name).then_some(true),
-                    name: Some(name),
-                    value,
-                    disabled: None,
-                    other: Default::default(),
-                }),
-            }
-        }
+        change_variables(&mut environment.variables, &changes.environment, &secrets);
         if let Err(e) = save_environment(&collection.root, environment, self.secrets.0.as_ref()) {
             self.error = Some(e.to_string());
         }
@@ -822,8 +812,8 @@ impl App {
         if close {
             self.runner = None;
         }
-        for (runtime, env_changes) in changes {
-            self.apply_changes(runtime, env_changes);
+        for change in changes {
+            self.apply_changes(change);
         }
     }
 
@@ -862,8 +852,8 @@ impl App {
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
         let changes: Vec<_> = self.tabs.iter_mut().filter_map(RequestTab::poll).collect();
-        for (runtime, env_changes) in changes {
-            self.apply_changes(runtime, env_changes);
+        for change in changes {
+            self.apply_changes(change);
         }
         let mut clicked = Clicked::default();
         let mut run = None;
@@ -1503,7 +1493,7 @@ fn token_row(
     }
 }
 
-fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Variables) {
+fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Values) {
     egui::CollapsingHeader::new(format!("Runtime variables ({})", runtime.len()))
         .id_salt("runtime-variables")
         .show(ui, |ui| {
@@ -1511,7 +1501,7 @@ fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Variables) {
                 ui.weak("Scripts set runtime variables. They are kept until Tern closes.");
             }
             for (name, value) in runtime.iter() {
-                ui.label(format!("{name} = {value}"));
+                ui.label(format!("{name} = {}", json_text(value)));
             }
             if ui
                 .add_enabled(
@@ -2755,7 +2745,8 @@ mod tests {
         let mut app = App::with_store(Box::new(store));
         app.open(dir.path());
         app.environment = Some("local".into());
-        app.runtime.insert("baseUrl".into(), server.base_url());
+        app.runtime
+            .insert("baseUrl".into(), server.base_url().into());
         (dir, app)
     }
 
@@ -2820,7 +2811,12 @@ mod tests {
         wait_for_response(&mut harness);
         login.assert();
         assert_eq!(
-            harness.state().0.runtime.get("token").map(String::as_str),
+            harness
+                .state()
+                .0
+                .runtime
+                .get("token")
+                .and_then(|v| v.as_str()),
             Some("t1")
         );
         harness.get_by_label("Console").click();
@@ -2870,7 +2866,12 @@ mod tests {
             ["200 OK", "200 OK", "200 OK"]
         );
         assert_eq!(
-            harness.state().0.runtime.get("token").map(String::as_str),
+            harness
+                .state()
+                .0
+                .runtime
+                .get("token")
+                .and_then(|v| v.as_str()),
             Some("t1")
         );
     }
@@ -3072,6 +3073,44 @@ mod tests {
     }
 
     #[test]
+    fn scripts_change_and_delete_variables_of_each_level() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let (dir, mut app) = with_secret(MemoryStore::default());
+        let request = format!(
+            "info:\n  name: r\nhttp:\n  url: {}\nruntime:\n  scripts:\n    - type: after-response\n      code: bru.setCollectionVar(\"size\", 5); bru.deleteEnvVar(\"host\"); bru.deleteVar(\"old\"); bru.setVar(\"list\", [1]);\n",
+            server.base_url()
+        );
+        fs::write(dir.path().join("r.yml"), request).unwrap();
+        app.open(dir.path());
+        app.environment = Some("local".into());
+        app.runtime.insert("old".into(), "x".into());
+        app.select(dir.path().join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        let app = &harness.state().0;
+        assert_eq!(app.variables()["size"], "5");
+        assert_eq!(app.variables()["list"], "[1]");
+        assert!(!app.runtime.contains_key("old"));
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(read("opencollection.yml").contains("type: number"));
+        assert!(!read("environments/local.yml").contains("host"));
+        harness.get_by_label("Runtime variables (1)").click();
+        harness.run();
+        harness.get_by_label("list = [1]");
+        fs::remove_dir_all(dir.path()).unwrap();
+        harness.state_mut().0.apply_changes(Changes {
+            collection: [("a".into(), None)].into(),
+            ..Default::default()
+        });
+        assert!(harness.state().0.error.is_some());
+    }
+
+    #[test]
     fn a_script_keeps_an_inherited_secret() {
         let store = MemoryStore::default();
         let (dir, mut app) = with_secret(store.clone());
@@ -3091,13 +3130,14 @@ mod tests {
         harness.run();
         harness.get_by_label("Environment: local");
         harness.state_mut().0.env_manager = None;
-        harness.state_mut().0.apply_changes(
-            Variables::new(),
-            Variables::from([
-                ("token".into(), "s3cret".into()),
-                ("host".into(), "http://h2".into()),
-            ]),
-        );
+        harness.state_mut().0.apply_changes(Changes {
+            environment: [
+                ("token".into(), Some("s3cret".into())),
+                ("host".into(), Some("http://h2".into())),
+            ]
+            .into(),
+            ..Default::default()
+        });
         harness.run();
         let file = fs::read_to_string(&child).unwrap();
         assert!(file.contains("http://h2"), "{file}");
@@ -3122,10 +3162,10 @@ mod tests {
     fn env_changes_without_environment_or_with_store_error() {
         let (_dir, mut app) = with_secret(MemoryStore::default());
         app.environment = None;
-        app.apply_changes(
-            Variables::new(),
-            Variables::from([("a".into(), "b".into())]),
-        );
+        app.apply_changes(Changes {
+            environment: [("a".into(), Some("b".into()))].into(),
+            ..Default::default()
+        });
         assert!(app.error.is_none());
         struct Broken;
         impl SecretStore for Broken {
@@ -3144,20 +3184,20 @@ mod tests {
         let mut app = App::with_store(Box::new(Broken));
         app.open(dir.path());
         app.environment = Some("local".into());
-        app.apply_changes(
-            Variables::new(),
-            Variables::from([("token".into(), "x".into())]),
-        );
+        app.apply_changes(Changes {
+            environment: [("token".into(), Some("x".into()))].into(),
+            ..Default::default()
+        });
         assert_eq!(
             app.error.as_deref(),
             Some("cannot save a secret value: locked")
         );
         let mut app = App::default();
-        app.apply_changes(
-            Variables::from([("a".into(), "b".into())]),
-            Variables::new(),
-        );
-        assert_eq!(app.runtime.get("a").map(String::as_str), Some("b"));
+        app.apply_changes(Changes {
+            runtime: [("a".into(), Some("b".into()))].into(),
+            ..Default::default()
+        });
+        assert_eq!(app.runtime.get("a").and_then(|v| v.as_str()), Some("b"));
     }
 
     #[test]

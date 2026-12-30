@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use collection::{
-    Collection, Environment, InfoFile, LoadError, RequestFile, Variable, load_collection,
+    Changes, Collection, Environment, InfoFile, LoadError, RequestFile, Scopes, Variable,
+    change_variables, load_collection, variable_values,
 };
 use serde_json::{Value, json};
 
@@ -191,4 +192,126 @@ fn set_text_keeps_the_type_and_the_variants() {
         assert_eq!(variable.value, Some(new));
         assert_eq!(variable.text().as_deref(), Some("x"));
     }
+}
+
+fn list(text: &str) -> Vec<Variable> {
+    serde_saphyr::from_str(text).unwrap()
+}
+
+#[test]
+fn typed_values_have_their_type() {
+    for (value, expected, text) in [
+        (json!("5"), json!("5"), "5"),
+        (json!(5), json!("5"), "5"),
+        (json!({"type": "number", "data": "5"}), json!(5), "5"),
+        (json!({"type": "number", "data": "1.0"}), json!(1.0), "1"),
+        (json!({"type": "number", "data": "x"}), json!("x"), "x"),
+        (
+            json!({"type": "boolean", "data": "true"}),
+            json!(true),
+            "true",
+        ),
+        (json!({"type": "boolean", "data": "1"}), json!("1"), "1"),
+        (
+            json!({"type": "object", "data": "{ \"b\": 1, \"a\": [] }"}),
+            json!({"b": 1, "a": []}),
+            r#"{"b":1,"a":[]}"#,
+        ),
+        (json!({"type": "object", "data": "[1]"}), json!([1]), "[1]"),
+        (json!({"type": "object", "data": ""}), json!(""), ""),
+        (
+            json!([{"value": "1"}, {"value": {"type": "number", "data": "2"}, "selected": true}]),
+            json!(2),
+            "2",
+        ),
+    ] {
+        let variable = serde_json::from_value(json!({"name": "v", "value": value})).unwrap();
+        let values = variable_values(&[variable]);
+        assert_eq!(values["v"], expected);
+        let scopes = Scopes {
+            runtime: values,
+            ..Default::default()
+        };
+        assert_eq!(scopes.texts()["v"], text);
+    }
+}
+
+#[test]
+fn changes_go_into_the_list_of_variables() {
+    let mut variables = list(
+        "- {name: a, value: old, description: kept}\n- {name: off, value: x, disabled: true}\n- {name: gone, value: x}\n- {name: gone, disabled: true}\n",
+    );
+    let changes = [
+        ("a", Some(json!(1.5))),
+        ("off", Some(json!("on"))),
+        ("gone", None),
+        ("list", Some(json!([1]))),
+        ("no", Some(json!(false))),
+        ("nothing", Some(json!(null))),
+        ("token", Some(json!("s"))),
+    ];
+    let changes = changes.map(|(k, v)| (k.to_string(), v)).into();
+    change_variables(&mut variables, &changes, &["token".into()].into());
+    assert_eq!(
+        serde_json::to_value(&variables).unwrap(),
+        json!([
+            {"name": "a", "value": {"type": "number", "data": "1.5"}, "description": "kept"},
+            {"name": "off", "value": "x", "disabled": true},
+            {"name": "gone", "disabled": true},
+            {"name": "list", "value": {"type": "object", "data": "[\n  1\n]"}},
+            {"name": "no", "value": {"type": "boolean", "data": "false"}},
+            {"name": "nothing", "value": ""},
+            {"name": "off", "value": "on"},
+            {"secret": true, "name": "token", "value": "s"},
+        ])
+    );
+}
+
+#[test]
+fn collection_variables_are_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("opencollection.yml");
+    fs::write(&file, "info:\n  name: T\nextra: kept\n").unwrap();
+    let mut collection = load_collection(dir.path()).unwrap();
+    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    collection.change_variables(&Default::default()).unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), before);
+    assert!(collection.root_file.request.is_none());
+    let set = [("n".to_string(), Some(json!(5)))].into();
+    collection.change_variables(&set).unwrap();
+    let loaded = load_collection(dir.path()).unwrap();
+    assert_eq!(loaded.root_file, collection.root_file);
+    assert_eq!(loaded.root_file.other["extra"], "kept");
+    let scopes = loaded.scopes(&file, None, &RequestFile::default());
+    assert_eq!(scopes.collection["n"], 5);
+}
+
+#[test]
+fn later_changes_replace_earlier_changes() {
+    let one = |name: &str, value: Option<Value>| [(name.to_string(), value)].into();
+    let mut changes = Changes {
+        runtime: one("a", Some(json!(1))),
+        environment: one("a", None),
+        collection: one("a", Some(json!(1))),
+    };
+    changes.extend(Changes {
+        runtime: one("a", None),
+        environment: one("a", Some(json!(2))),
+        collection: one("b", Some(json!(3))),
+    });
+    let start = Scopes {
+        runtime: [("a".into(), json!(0))].into(),
+        ..Default::default()
+    };
+    let mut scopes = start.clone();
+    changes.apply(&mut scopes);
+    assert!(scopes.runtime.is_empty());
+    assert_eq!(scopes.environment, None);
+    assert_eq!(scopes.collection.len(), 2);
+    let mut scopes = Scopes {
+        environment: Some(Default::default()),
+        ..start
+    };
+    changes.apply(&mut scopes);
+    assert_eq!(scopes.environment.unwrap()["a"], 2);
 }

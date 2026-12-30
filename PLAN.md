@@ -1755,7 +1755,7 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 | No | Branch | Target | Status |
 |---|---|---|---|
 | 1 | `feature/script-functions` | The other functions of `req` and `res`, `res('path')`, `headerList`, `bru.interpolate`, `bru.sleep`, and information about the request and the collection. | Done |
-| 2 | `feature/script-variables` | Variables keep their type. Check, list and delete variables of each level. Collection variables. | Open |
+| 2 | `feature/script-variables` | Variables keep their type. Check, list and delete variables of each level. Collection variables. | Done |
 | 3 | `feature/script-flow` | `bru.runner`: skip, stop and next request. `req.onFail`, `getTestResults` and `getAssertionResults`. | Open |
 | 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Open |
 | 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Open |
@@ -1795,3 +1795,25 @@ Design of target 1, script functions:
 | `sleep_does_not_count_for_the_time_limit` | The wait, the time limit after it, and the limit for all waits. |
 | `a_broken_character_does_not_stop_the_script` | A half Unicode character in a variable. Before, it stopped the thread with a crash. |
 | `scripts_change_headers_timeout_and_redirects` | The sent request, the timeout and the redirects. |
+
+Design of target 2, script variables:
+
+- `collection`: `Scopes` holds the variables of each level with their type. `Scopes::texts` is the only place that merges the levels. `Changes` holds what a script sets and deletes, for runtime, environment and collection variables.
+- A variable of a file with `type: number`, `boolean` or `object` has this type in a script. If the data does not fit the type, the value is text, as in Bruno. In a request, an object is JSON without spaces.
+- `bru.getVar("n") + 1` gives 6 for the number 5. Before, it gave `"51"`. A script that compares such a value with text can need a change.
+- `has`, `set`, `delete`, `getAll` and `deleteAll` exist for runtime, environment and collection variables. Folder and request variables are read-only, as in Bruno.
+- A deleted variable uncovers the variable with the same name at a lower level.
+- A set with the same value is not a change, so it does not write a file.
+- The window writes changes of environment and collection variables into their files, with the type. `tern run` keeps them for the run only. The Bruno CLI writes them into the files.
+- A disabled variable stays in the file. A script adds a new variable next to it, as in Bruno.
+- A secret variable keeps its value in the keychain as text, so its type is lost after a restart.
+- A delete of a variable of the parent environment is not saved, because only the selected environment changes.
+
+| Test | What it checks |
+|---|---|
+| `bru_variables`, `variables_are_checked_listed_and_deleted` | The type of each value, and the new functions of each level. |
+| `typed_values_have_their_type`, `changes_go_into_the_list_of_variables` | Reading and writing of typed values in the files. |
+| `collection_variables_are_saved`, `later_changes_replace_earlier_changes` | The collection file, and the order of changes. |
+| `changed_and_deleted_variables_carry_to_the_next_request` | A run of two requests. |
+| `scripts_change_and_delete_variables_of_each_level` | The window: both files, the list of runtime variables, and an error on save. |
+| `scripts/variables`, `variables-use`, `variables-gone` | Comparison with the Bruno CLI. |
