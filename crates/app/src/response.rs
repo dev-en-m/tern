@@ -5,6 +5,7 @@ use egui_extras::syntax_highlighting::{CodeTheme, highlight};
 use engine::{EngineError, Response};
 use script::{Check, ConsoleLine, Level, Outcome};
 
+use crate::history::{self, Entry};
 use crate::search::{Search, plain_job};
 
 pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
@@ -148,6 +149,7 @@ pub enum Tab {
     Raw,
     Tests,
     Console,
+    Timeline,
 }
 
 pub struct ResponseView {
@@ -208,7 +210,7 @@ pub fn show_live(ui: &mut egui::Ui, response: &Response) -> bool {
     stop
 }
 
-pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
+pub fn show(ui: &mut egui::Ui, view: &mut ResponseView, timeline: &[&Entry]) -> bool {
     let ResponseView {
         result,
         tests,
@@ -224,10 +226,16 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
         Ok(response) => response,
         Err(error) => {
             ui.colored_label(status_color(0), error.to_string());
-            if !console.is_empty() {
-                ui.separator();
-                console_view(ui, console);
-            }
+            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                if !console.is_empty() {
+                    ui.separator();
+                    console_view(ui, console);
+                }
+                if !timeline.is_empty() {
+                    ui.separator();
+                    history::list(ui, timeline.iter().copied(), false);
+                }
+            });
             return false;
         }
     };
@@ -248,6 +256,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
         ui.selectable_value(tab, Tab::Raw, "Raw");
         ui.selectable_value(tab, Tab::Tests, "Tests");
         ui.selectable_value(tab, Tab::Console, "Console");
+        ui.selectable_value(tab, Tab::Timeline, "Timeline");
         save_clicked = ui.button("Save response").clicked();
     });
     let has_text = !response.body.is_empty() && !large;
@@ -309,6 +318,12 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView) -> bool {
             }
             Tab::Tests => tests_view(ui, tests),
             Tab::Console => console_view(ui, console),
+            Tab::Timeline if timeline.is_empty() => {
+                ui.weak("No requests");
+            }
+            Tab::Timeline => {
+                history::list(ui, timeline.iter().copied(), false);
+            }
             Tab::Raw => {
                 if large {
                     ui.weak("Showing the first 2 MB.");
@@ -360,7 +375,7 @@ mod tests {
         let view = ResponseView::new(Vec::new(), Ok(response));
         Harness::new_ui_state(
             |ui, view| {
-                show(ui, view);
+                show(ui, view, &[]);
             },
             view,
         )
@@ -462,7 +477,7 @@ mod tests {
 
     fn harness(view: ResponseView) -> Harness<'static, (ResponseView, bool)> {
         Harness::new_ui_state(
-            |ui, (view, saved): &mut (ResponseView, bool)| *saved |= show(ui, view),
+            |ui, (view, saved): &mut (ResponseView, bool)| *saved |= show(ui, view, &[]),
             (view, false),
         )
     }

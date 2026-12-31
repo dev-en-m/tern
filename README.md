@@ -43,6 +43,9 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Cookie store: Tern keeps the cookies of each response and sends them back. The "Cookies" button shows and deletes them.
 - Filter for the request tree, and a search in the response (<kbd>⌘</kbd> <kbd>F</kbd>).
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
+- Timeline: a tab of the response with each send of the request. It shows the sent method, URL, headers and body, and the response. It also shows the requests that the scripts send. When a send fails, the timeline shows below the error.
+- History: the **History** button shows the last 200 sent requests of the active collection, also those of a run. **Open request** opens the request in a tab.
+- After a restart, Tern opens the last workspace or the last collections, with the selected environments.
 - Tabs: each request opens in its own tab, with its own edit copy, unsaved-changes dot (•), and response. When you close a tab with unsaved changes, Tern asks: save, discard, or cancel.
 - Duplicate, move, rename and delete requests and folders: secondary-click an item in the tree. Rename changes the name and the file name. Delete asks for confirmation first. Open tabs follow a rename, a move or a delete.
 - Parent environments (`extends`): an environment also uses the variables of its parent, and the nearest value wins. Select the parent in the environment manager.
@@ -89,6 +92,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - In the window, `bru.setCollectionVar` and `bru.deleteCollectionVar` change `opencollection.yml`.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
 - Cookies stay in memory only. They are lost when you close Tern. The "Cookies" button next to "Preferences" shows and deletes them.
+- The history and the timeline show headers and bodies with their secret values. They stay in memory only, with 64 KB of each body at most. **Clear history** removes them.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
 - Scripts run in an embedded JavaScript engine (QuickJS) with no direct access to the file system or the network. Through Tern, a script can load files of the collection, send requests to any address, and read and change the cookies. A script stops after 5 seconds, without the time of `bru.sleep` and of its requests, and can use at most 64 MB of memory.
 - A script can read and change the request, the variables, and the environment. Open only collections that you trust.

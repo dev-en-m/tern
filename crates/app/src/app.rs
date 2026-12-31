@@ -18,10 +18,12 @@ use collection::{
 };
 use eframe::egui;
 use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
-use runner::{Library, Outcome, Prepared, unsupported_kind};
+use runner::{Exchange, Library, Outcome, Prepared, unsupported_kind};
+use serde_json::{Value, json};
 
 use crate::editor;
 use crate::env_manager::{self, EnvManager};
+use crate::history;
 use crate::item_settings::{Closed, ItemSettings};
 use crate::preferences::{self, Preferences};
 use crate::response::{self, ResponseView};
@@ -127,14 +129,14 @@ impl RequestTab {
             })
     }
 
-    fn poll(&mut self) -> Option<Changes> {
+    fn poll(&mut self) -> Option<(Changes, Vec<Exchange>)> {
         let in_flight = self.in_flight.as_ref()?;
         let (view, changes) = match in_flight.receiver.try_recv() {
             Ok(outcome) => {
                 let mut view = ResponseView::new(outcome.tests, outcome.result);
                 view.console = outcome.console;
                 view.script_error = outcome.script_error;
-                (view, Some(outcome.changes))
+                (view, Some((outcome.changes, outcome.exchanges)))
             }
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => (
@@ -199,6 +201,10 @@ pub struct App {
     asking: Option<Asking>,
     item_settings: Option<ItemSettings>,
     filter: String,
+    history: Vec<history::Entry>,
+    history_open: bool,
+    session_file: Option<PathBuf>,
+    session: Value,
 }
 
 enum ListAction {
@@ -220,6 +226,7 @@ struct Space {
     asking: Option<Asking>,
     item_settings: Option<ItemSettings>,
     filter: String,
+    history: Vec<history::Entry>,
 }
 
 struct Asking {
@@ -275,6 +282,7 @@ impl App {
         std::mem::swap(&mut self.asking, &mut space.asking);
         std::mem::swap(&mut self.item_settings, &mut space.item_settings);
         std::mem::swap(&mut self.filter, &mut space.filter);
+        std::mem::swap(&mut self.history, &mut space.history);
     }
 
     fn park(&mut self) {
@@ -433,14 +441,100 @@ impl App {
             return;
         }
         self.workspace = load_workspace(root);
+        self.add_all(&folders);
+    }
+
+    fn add_all(&mut self, folders: &[PathBuf]) {
         let mut errors = Vec::new();
         for folder in folders {
-            if !self.add(&folder) {
+            if !self.add(folder) {
                 errors.extend(self.error.take());
             }
         }
         self.switch(0);
         self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    }
+
+    pub fn with_session(mut self, path: PathBuf) -> Self {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let session: Value = serde_json::from_str(&text).unwrap_or_default();
+        let saved = session["collections"].as_array();
+        let saved = saved.map(Vec::as_slice).unwrap_or_default();
+        let folder = |value: &Value| value.as_str().map(PathBuf::from);
+        match folder(&session["workspace"]) {
+            Some(root) => self.open_workspace(&root),
+            None => {
+                let folders = saved.iter().filter_map(|c| folder(&c["path"]));
+                self.add_all(&folders.collect::<Vec<_>>());
+            }
+        }
+        for i in 0..self.spaces.len() {
+            self.switch(i);
+            self.select_environments(saved);
+        }
+        let mut roots = self.collections().into_iter().map(|c| c.root.clone());
+        let active = folder(&session["active"]);
+        let active = roots.position(|root| Some(root) == active);
+        self.switch(active.unwrap_or(0));
+        self.select_environments(saved);
+        self.session_file = Some(path);
+        self
+    }
+
+    fn select_environments(&mut self, saved: &[Value]) {
+        let Some(collection) = &mut self.collection else {
+            return;
+        };
+        let Some(saved) = saved
+            .iter()
+            .find(|c| c["path"].as_str().map(Path::new) == Some(&collection.root))
+        else {
+            return;
+        };
+        let known = |environments: &[Environment], name: &Value| {
+            let mut names = environments.iter().map(|e| &e.name);
+            names.find(|n| Some(n.as_str()) == name.as_str()).cloned()
+        };
+        self.environment = known(&collection.environments, &saved["environment"]);
+        if let Some(workspace) = &mut collection.workspace {
+            workspace.selected = known(&workspace.environments, &saved["globalEnvironment"]);
+        }
+    }
+
+    fn current_session(&self) -> Value {
+        let spaces = self.spaces.iter().enumerate();
+        let collections = spaces.filter_map(|(i, space)| {
+            let (collection, environment) = match i == self.current {
+                true => (&self.collection, &self.environment),
+                false => (&space.collection, &space.environment),
+            };
+            let collection = collection.as_ref()?;
+            let workspace = collection.workspace.as_ref();
+            Some(json!({
+                "path": collection.root.to_string_lossy(),
+                "environment": environment,
+                "globalEnvironment": workspace.and_then(|w| w.selected.as_ref()),
+            }))
+        });
+        let collections: Vec<Value> = collections.collect();
+        let active = self.collection.as_ref().map(|c| c.root.to_string_lossy());
+        let workspace = self.workspace.as_ref().map(|w| w.root.to_string_lossy());
+        json!({ "workspace": workspace, "active": active, "collections": collections })
+    }
+
+    fn save_session(&mut self) {
+        let Some(path) = &self.session_file else {
+            return;
+        };
+        let session = self.current_session();
+        if session == self.session {
+            return;
+        }
+        let folder = path.parent().map_or(Ok(()), fs::create_dir_all);
+        if let Err(e) = folder.and_then(|()| fs::write(path, format!("{session:#}\n"))) {
+            self.error = Some(format!("Could not save the list of open collections: {e}"));
+        }
+        self.session = session;
     }
 
     fn close_collection(&mut self, index: usize) {
@@ -708,11 +802,13 @@ impl App {
     }
 
     fn relocate(&mut self, old: &Path, new: &Path) {
-        for tab in &mut self.tabs {
-            if tab.path == old {
-                tab.path = new.to_path_buf();
-            } else if let Ok(rest) = tab.path.strip_prefix(old) {
-                tab.path = new.join(rest);
+        let tabs = self.tabs.iter_mut().map(|tab| &mut tab.path);
+        let entries = self.history.iter_mut().map(|entry| &mut entry.path);
+        for path in tabs.chain(entries) {
+            if path == old {
+                *path = new.to_path_buf();
+            } else if let Ok(rest) = path.strip_prefix(old) {
+                *path = new.join(rest);
             }
         }
         self.reload();
@@ -1138,6 +1234,9 @@ impl App {
             .and_then(|r| r.inner)
             .unwrap_or(false);
         let changes = std::mem::take(&mut runner.changes);
+        for (path, name, exchanges) in std::mem::take(&mut runner.exchanges) {
+            history::add(&mut self.history, path, name, exchanges);
+        }
         if close {
             self.runner = None;
         }
@@ -1180,9 +1279,15 @@ impl App {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
-        let changes: Vec<_> = self.tabs.iter_mut().filter_map(RequestTab::poll).collect();
-        for change in changes {
-            self.apply_changes(change);
+        let mut finished = Vec::new();
+        for tab in &mut self.tabs {
+            if let Some((changes, exchanges)) = tab.poll() {
+                history::add(&mut self.history, tab.path.clone(), tab.name(), exchanges);
+                finished.push(changes);
+            }
+        }
+        for changes in finished {
+            self.apply_changes(changes);
         }
         let mut clicked = Clicked::default();
         let mut run = None;
@@ -1298,7 +1403,7 @@ impl App {
         let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| {
             egui::Panel::bottom("preferences").show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("Preferences")
                         .on_hover_text("Command+,")
@@ -1313,6 +1418,9 @@ impl App {
                         .clicked()
                     {
                         self.cookies_open = true;
+                    }
+                    if ui.button("History").clicked() {
+                        self.history_open = true;
                     }
                 });
             });
@@ -1426,7 +1534,9 @@ impl App {
                 .min_size(120.0)
                 .show(ui, |ui| {
                     if let Some(view) = &mut tab.response {
-                        clicked.save_response = response::show(ui, view);
+                        let entries = self.history.iter();
+                        let timeline: Vec<_> = entries.filter(|e| e.path == tab.path).collect();
+                        clicked.save_response = response::show(ui, view, &timeline);
                     } else {
                         ui.set_min_height(ui.available_height());
                         let live = tab.in_flight.as_ref().map(|f| f.live.clone());
@@ -1664,6 +1774,9 @@ impl App {
         self.preferences_window(ui.ctx());
         self.settings_window(ui.ctx(), settings_key);
         cookies_window(ui.ctx(), &self.cookies, &mut self.cookies_open);
+        if let Some(path) = history::window(ui.ctx(), &mut self.history, &mut self.history_open) {
+            self.select(path);
+        }
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         match self.naming_dialog(ui.ctx()) {
@@ -1679,6 +1792,7 @@ impl App {
             Some(ListAction::CloseWorkspace) => _ = self.close_workspace(),
             None => {}
         }
+        self.save_session();
         clicked
     }
 }
@@ -4557,5 +4671,172 @@ mod tests {
         app.tabs.clear();
         assert!(app.close_workspace());
         assert!(app.collections().is_empty() && app.workspace.is_none());
+    }
+
+    #[test]
+    fn the_timeline_shows_each_send() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/ping");
+            then.status(201).header("x-answer", "yes").body("hello");
+        });
+        server.mock(|when, then| {
+            when.path("/script");
+            then.status(200);
+        });
+        let (dir, mut app) = with_request(&server.url("/ping"));
+        app.tabs[0].edit.runtime = Some(
+            serde_saphyr::from_str(&format!(
+                "scripts:\n  - type: before-request\n    code: \"await bru.sendRequest('{0}')\"\n  - type: after-response\n    code: \"await bru.sendRequest('{0}')\"\n",
+                server.url("/script")
+            ))
+            .unwrap(),
+        );
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        click(&mut harness, "Timeline");
+        harness.get_by_label_contains("script before the request");
+        harness.get_by_label_contains("script after the request");
+        let main = format!("201 Created · GET {} · ", server.url("/ping"));
+        harness.get_by_label_contains(&main).click();
+        harness.run();
+        harness.get_by_label("Sent request");
+        harness.get_by_label("x-answer: yes");
+        harness.get_by_label("hello");
+        assert!(harness.query_by_label("Open request").is_none());
+        let app = &mut harness.state_mut().0;
+        app.rename(&dir.path().join("ping.yml"), "Renamed");
+        harness.run();
+        harness.get_by_label_contains(&main);
+        harness.state_mut().0.history.clear();
+        harness.run();
+        harness.get_by_label("No requests");
+        let app = &mut harness.state_mut().0;
+        app.tabs[0].edit.runtime = None;
+        let mut http = app.tabs[0].edit.request();
+        http.url = Some("http://127.0.0.1:1/gone".into());
+        app.tabs[0].edit.set_request(http);
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness
+            .get_by_label_contains("Failed · GET http://127.0.0.1:1/gone")
+            .click();
+        harness.run();
+        harness.get_by_label("Sent request");
+    }
+
+    #[test]
+    fn the_history_shows_all_requests_of_a_collection() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/big");
+            then.status(200).body("x".repeat(runner::BODY_LIMIT));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let root = small(&place, "one", &server.url("/big"));
+        let mut app = opened(&small(&place, "two", "http://h"));
+        app.open(&root);
+        let mut harness = harness(app);
+        click(&mut harness, "History");
+        harness.get_by_label_contains("No requests.");
+        harness.get_by_label("Run collection").click();
+        wait_for_run(&mut harness);
+        harness.state_mut().0.runner = None;
+        harness.run();
+        harness.get_by_label_contains(" · one-request").click();
+        harness.run();
+        harness.get_by_label("Showing the first 64 KB.");
+        click(&mut harness, "Open request");
+        assert_eq!(harness.state().0.selected(), Some(&*root.join("r.yml")));
+        let app = &mut harness.state_mut().0;
+        let exchange = app.history[0].exchange.clone();
+        history::add(
+            &mut app.history,
+            root,
+            "new".into(),
+            vec![exchange; history::LIMIT],
+        );
+        assert_eq!(app.history.len(), history::LIMIT);
+        assert_eq!(app.history[0].name, "new");
+        app.switch(0);
+        assert!(app.history.is_empty());
+        app.switch(1);
+        app.history.truncate(1);
+        harness.run();
+        click(&mut harness, "Clear history");
+        assert!(harness.state().0.history.is_empty());
+    }
+
+    #[test]
+    fn the_last_collections_open_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let file = place.join("settings/session.json");
+        let (one, two) = (small(&place, "one", "x"), small(&place, "two", "x"));
+        let restart = || App::default().with_session(file.clone());
+        let mut app = restart();
+        assert!(app.error.is_none() && app.collection.is_none());
+        app.open(&one);
+        app.environment = Some("local".into());
+        app.open(&two);
+        app.environment = Some("only-two".into());
+        app.switch(0);
+        harness(app).run();
+        let mut app = restart();
+        assert_eq!(
+            (names(&app), app.current),
+            (vec!["one".into(), "two".into()], 0)
+        );
+        assert_eq!(app.environment.as_deref(), Some("local"));
+        app.switch(1);
+        assert_eq!(app.environment.as_deref(), Some("only-two"));
+        harness(app).run();
+        fs::remove_dir_all(&one).unwrap();
+        let app = restart();
+        assert!(app.error.is_some());
+        assert_eq!((names(&app), app.current), (vec!["two".into()], 0));
+        assert_eq!(app.environment.as_deref(), Some("only-two"));
+
+        let root = workspace_in(&place);
+        for name in ["first", "second"] {
+            let text = format!("name: {name}\nvariables: []\n");
+            fs::write(root.join(format!("environments/{name}.yml")), text).unwrap();
+        }
+        let mut app = App::default().with_session(file.clone());
+        app.open(&root);
+        app.open(&two);
+        app.open(&small(&place, "three", "x"));
+        let selected = |app: &App| app.global_environment().map(|e| e.name);
+        let choose = |app: &mut App, name: &str| {
+            let collection = app.collection.as_mut().unwrap();
+            collection.workspace.as_mut().unwrap().selected = Some(name.into());
+        };
+        choose(&mut app, "first");
+        app.switch(0);
+        choose(&mut app, "second");
+        harness(app).run();
+        let app = restart();
+        assert_eq!(app.workspace.as_ref().unwrap().root, root);
+        assert_eq!(
+            (names(&app), app.current),
+            (vec!["two".into(), "three".into()], 0)
+        );
+        assert_eq!(selected(&app).as_deref(), Some("second"));
+
+        fs::write(root.join("workspace.yml"), "opencollection: 1.0.0\ninfo:\n  name: W\n  type: workspace\ncollections:\n  - name: new\n    path: ../one\n").unwrap();
+        small(&place, "one", "x");
+        let app = restart();
+        assert_eq!(names(&app), ["one"]);
+        assert!(app.environment.is_none());
+
+        fs::write(place.join("blocked"), "").unwrap();
+        let mut app = App::default().with_session(place.join("blocked/session.json"));
+        app.open(&two);
+        let mut harness = harness(app);
+        harness.run();
+        harness.get_by_label_contains("Could not save the list of open collections");
     }
 }
