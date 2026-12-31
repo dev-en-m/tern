@@ -11,9 +11,10 @@ use collection::OAuth2;
 use collection::{
     Auth, AuthField, AuthSource, BodyField, Changes, Collection, Environment, HttpDetails,
     LoadError, MemoryStore, RequestFile, SaveError, Scopes, SecretStore, ValueChanges, Values,
-    Workspace, change_values, change_variables, copy_environment, create_environment,
-    delete_environment, environment_chain, json_text, load_collection, rename_environment,
-    resolve_environment, save_environment,
+    Workspace, add_to_workspace, change_values, change_variables, copy_environment,
+    create_environment, create_workspace, delete_environment, environment_chain, json_text,
+    load_collection, load_workspace, remove_from_workspace, rename_environment,
+    resolve_environment, save_environment, workspace_collections,
 };
 use eframe::egui;
 use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
@@ -27,6 +28,7 @@ use crate::response::{self, ResponseView};
 use crate::run_window::{self, Runner};
 use crate::tree::{self, Action};
 
+const COLLECTIONS_HEIGHT: f32 = 120.0;
 const SIGN_IN_WAIT: Duration = Duration::from_secs(180);
 
 pub struct RequestTab {
@@ -173,6 +175,9 @@ impl Default for Store {
 
 #[derive(Default)]
 pub struct App {
+    spaces: Vec<Space>,
+    current: usize,
+    workspace: Option<Workspace>,
     secrets: Store,
     env_manager: Option<EnvManager>,
     manages_global: bool,
@@ -196,6 +201,27 @@ pub struct App {
     filter: String,
 }
 
+enum ListAction {
+    Select(usize),
+    Close(usize),
+    CloseWorkspace,
+}
+
+#[derive(Default)]
+struct Space {
+    env_manager: Option<EnvManager>,
+    manages_global: bool,
+    collection: Option<Collection>,
+    tabs: Vec<RequestTab>,
+    active: usize,
+    environment: Option<String>,
+    runtime: Values,
+    runner: Option<Runner>,
+    asking: Option<Asking>,
+    item_settings: Option<ItemSettings>,
+    filter: String,
+}
+
 struct Asking {
     tab: PathBuf,
     prepared: Prepared,
@@ -207,11 +233,13 @@ pub struct Clicked {
     pub open: bool,
     pub save_response: bool,
     pub new_collection: Option<String>,
+    pub new_workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewKind {
     Collection,
+    Workspace,
     Folder,
     Request,
     Graphql,
@@ -235,41 +263,255 @@ impl App {
         }
     }
 
-    pub fn open(&mut self, dir: &Path) {
-        match load_collection(dir) {
-            Ok(mut collection) => {
-                collection.load_secrets(self.secrets.0.as_ref());
-                self.keep_global(&mut collection);
-                self.env_manager = None;
-                self.filter.clear();
-                self.runtime.clear();
-                self.environment = self
-                    .environment
-                    .take()
-                    .filter(|name| collection.environment(name).is_some());
-                self.collection = Some(collection);
-                self.tabs.clear();
-                self.active = 0;
-                self.closing = None;
-                self.deleting = None;
-                self.error = None;
-            }
-            Err(e) => self.error = Some(e.to_string()),
+    fn swap(&mut self, space: &mut Space) {
+        std::mem::swap(&mut self.env_manager, &mut space.env_manager);
+        std::mem::swap(&mut self.manages_global, &mut space.manages_global);
+        std::mem::swap(&mut self.collection, &mut space.collection);
+        std::mem::swap(&mut self.tabs, &mut space.tabs);
+        std::mem::swap(&mut self.active, &mut space.active);
+        std::mem::swap(&mut self.environment, &mut space.environment);
+        std::mem::swap(&mut self.runtime, &mut space.runtime);
+        std::mem::swap(&mut self.runner, &mut space.runner);
+        std::mem::swap(&mut self.asking, &mut space.asking);
+        std::mem::swap(&mut self.item_settings, &mut space.item_settings);
+        std::mem::swap(&mut self.filter, &mut space.filter);
+    }
+
+    fn park(&mut self) {
+        let mut space = Space::default();
+        self.swap(&mut space);
+        if let Some(place) = self.spaces.get_mut(self.current) {
+            *place = space;
         }
     }
 
-    fn reload(&mut self) {
-        let Some(root) = self.collection.as_ref().map(|c| c.root.clone()) else {
+    fn switch(&mut self, index: usize) {
+        if index == self.current {
             return;
-        };
-        match load_collection(&root) {
-            Ok(mut collection) => {
-                collection.load_secrets(self.secrets.0.as_ref());
-                self.keep_global(&mut collection);
-                self.collection = Some(collection);
-            }
-            Err(e) => self.error = Some(e.to_string()),
         }
+        let workspace = self.collection.as_ref().and_then(|c| c.workspace.clone());
+        self.park();
+        self.enter(index);
+        let own = self.collection.as_mut().and_then(|c| c.workspace.as_mut());
+        if let (Some(own), Some(workspace)) = (own, workspace)
+            && own.root == workspace.root
+        {
+            *own = workspace;
+        }
+    }
+
+    fn enter(&mut self, index: usize) {
+        self.current = index;
+        let mut space = self.spaces.get_mut(index).map(std::mem::take);
+        if let Some(space) = &mut space {
+            self.swap(space);
+        }
+    }
+
+    fn collections(&self) -> Vec<&Collection> {
+        let spaces = self.spaces.iter().enumerate();
+        spaces
+            .filter_map(|(i, space)| match i == self.current {
+                true => self.collection.as_ref(),
+                false => space.collection.as_ref(),
+            })
+            .collect()
+    }
+
+    fn load(&self, dir: &Path) -> Result<Collection, LoadError> {
+        let mut collection = load_collection(dir)?;
+        if let Some(workspace) = &self.workspace {
+            collection.workspace = load_workspace(&workspace.root);
+        }
+        collection.load_secrets(self.secrets.0.as_ref());
+        self.keep_global(&mut collection);
+        Ok(collection)
+    }
+
+    pub fn open(&mut self, dir: &Path) {
+        if dir.join("workspace.yml").is_file() && !dir.join("opencollection.yml").exists() {
+            self.open_workspace(dir);
+            return;
+        }
+        if !self.add(dir) {
+            return;
+        }
+        self.error = None;
+        let name = self.collection.as_ref().map(Collection::name);
+        if let (Some(workspace), Some(name)) = (&self.workspace, name)
+            && let Err(e) = add_to_workspace(&workspace.root, &name, dir)
+        {
+            self.error = Some(e.to_string());
+        }
+    }
+
+    fn add(&mut self, dir: &Path) -> bool {
+        let roots = self.collections().into_iter().map(|c| c.root.as_path());
+        let known = roots.enumerate().find(|(_, root)| *root == dir);
+        if let Some((index, _)) = known {
+            self.switch(index);
+            let dirty: Vec<bool> = (0..self.tabs.len()).map(|i| self.dirty(i)).collect();
+            if !self.reload() {
+                return false;
+            }
+            let mut dirty = dirty.into_iter();
+            let collection = self.collection.as_ref();
+            self.tabs.retain_mut(|tab| {
+                if dirty.next() == Some(true) {
+                    return true;
+                }
+                let saved = collection.and_then(|c| c.find(&tab.path));
+                if let Some(saved) = saved {
+                    tab.edit = saved.clone();
+                }
+                saved.is_some()
+            });
+            self.active = self.active.min(self.tabs.len().saturating_sub(1));
+            return true;
+        }
+        match self.load(dir) {
+            Ok(collection) => {
+                let environment = self.environment.clone();
+                self.park();
+                self.spaces.push(Space::default());
+                self.current = self.spaces.len() - 1;
+                self.environment =
+                    environment.filter(|name| collection.environment(name).is_some());
+                self.collection = Some(collection);
+                true
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
+        }
+    }
+
+    fn unsaved(&mut self) -> bool {
+        let start = self.current;
+        let found = (0..self.spaces.len()).any(|i| {
+            self.switch(i);
+            self.is_changed()
+        });
+        self.switch(start);
+        found
+    }
+
+    fn is_changed(&mut self) -> bool {
+        let changed = (0..self.tabs.len()).any(|i| self.dirty(i))
+            || self.env_manager.as_ref().is_some_and(|m| !m.idle())
+            || self.item_settings.is_some();
+        if changed {
+            let name = self.collection.as_ref().map(Collection::name);
+            let name = name.unwrap_or_default();
+            self.error = Some(format!("Save or discard the changes in {name} first."));
+        }
+        changed
+    }
+
+    fn close_workspace(&mut self) -> bool {
+        if self.unsaved() {
+            return false;
+        }
+        self.swap(&mut Space::default());
+        self.spaces.clear();
+        self.current = 0;
+        self.workspace = None;
+        self.error = None;
+        true
+    }
+
+    fn open_workspace(&mut self, root: &Path) {
+        let folders = match workspace_collections(root) {
+            Ok(folders) => folders,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        if !self.close_workspace() {
+            return;
+        }
+        self.workspace = load_workspace(root);
+        let mut errors = Vec::new();
+        for folder in folders {
+            if !self.add(&folder) {
+                errors.extend(self.error.take());
+            }
+        }
+        self.switch(0);
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    }
+
+    fn close_collection(&mut self, index: usize) {
+        self.switch(index);
+        if self.is_changed() {
+            return;
+        }
+        if let (Some(workspace), Some(collection)) = (&self.workspace, &self.collection)
+            && let Err(e) = remove_from_workspace(&workspace.root, &collection.root)
+        {
+            self.error = Some(e.to_string());
+            return;
+        }
+        self.swap(&mut Space::default());
+        self.spaces.remove(index);
+        self.enter(index.min(self.spaces.len().saturating_sub(1)));
+    }
+
+    fn reload(&mut self) -> bool {
+        let root = self.collection.as_ref().map(|c| c.root.clone());
+        match root.map(|root| self.load(&root)) {
+            Some(Ok(collection)) => {
+                self.collection = Some(collection);
+                true
+            }
+            Some(Err(e)) => {
+                self.error = Some(e.to_string());
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn collection_list(&self, ui: &mut egui::Ui) -> Option<ListAction> {
+        let mut action = None;
+        if let Some(workspace) = &self.workspace {
+            ui.horizontal(|ui| {
+                ui.label(format!("Workspace: {}", workspace.name));
+                if ui.button("Close workspace").clicked() {
+                    action = Some(ListAction::CloseWorkspace);
+                }
+            });
+        }
+        let names = self.collections().into_iter().map(Collection::name);
+        let names: Vec<String> = names.collect();
+        if names.len() < 2 && self.workspace.is_none() {
+            return action;
+        }
+        let remove = match &self.workspace {
+            Some(_) => "Remove from workspace",
+            None => "Close collection",
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("collections")
+            .max_height(COLLECTIONS_HEIGHT)
+            .show(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    let row = egui::Button::selectable(i == self.current, name).truncate();
+                    let row = ui.push_id(i, |ui| ui.add(row)).inner;
+                    if row.clicked() {
+                        action = Some(ListAction::Select(i));
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button(remove).clicked() {
+                            action = Some(ListAction::Close(i));
+                        }
+                    });
+                }
+            });
+        ui.separator();
+        action
     }
 
     fn global_environment(&self) -> Option<Environment> {
@@ -568,10 +810,18 @@ impl App {
         }
     }
 
-    fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
+    pub fn create_workspace_in(&mut self, parent: &Path, name: &str) {
+        match create_workspace(parent, name) {
+            Ok(root) => self.open(&root),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<Naming> {
         let naming = self.naming.as_mut()?;
         let (title, button) = match &naming.kind {
             NewKind::Collection => ("Name of the new collection", "Create"),
+            NewKind::Workspace => ("Name of the new workspace", "Create"),
             NewKind::Folder => ("Name of the new folder", "Create"),
             NewKind::Request | NewKind::Graphql => ("Name of the new request", "Create"),
             NewKind::Curl { .. } => ("Import a cURL command as a new request", "Create"),
@@ -582,6 +832,16 @@ impl App {
                 ui.label(title);
                 ui.add(egui::TextEdit::singleline(&mut naming.name).hint_text("Name"))
                     .accessible_name("Name");
+                let mut workspace = naming.kind == NewKind::Workspace;
+                if matches!(naming.kind, NewKind::Collection | NewKind::Workspace)
+                    && ui.checkbox(&mut workspace, "Workspace").changed()
+                {
+                    naming.kind = if workspace {
+                        NewKind::Workspace
+                    } else {
+                        NewKind::Collection
+                    };
+                }
                 let mut graphql = naming.kind == NewKind::Graphql;
                 if matches!(naming.kind, NewKind::Request | NewKind::Graphql)
                     && ui.checkbox(&mut graphql, "GraphQL request").changed()
@@ -619,7 +879,11 @@ impl App {
         let Naming { kind, name } = self.naming.take()?;
         let name = name.trim().to_string();
         match kind {
-            NewKind::Collection => return Some(name),
+            NewKind::Collection if let Some(workspace) = &self.workspace => {
+                let root = workspace.root.clone();
+                self.create_collection_in(&root.join("collections"), &name);
+            }
+            NewKind::Collection | NewKind::Workspace => return Some(Naming { kind, name }),
             NewKind::Rename(path) => self.rename(&path, &name),
             kind => self.create(&kind, &name),
         }
@@ -962,7 +1226,10 @@ impl App {
                                 .alt_text("Tern logo"),
                         );
                     });
-                clicked.open = ui.button("Open collection").clicked();
+                clicked.open = ui
+                    .button("Open collection")
+                    .on_hover_text("Select the folder of a collection or of a workspace.")
+                    .clicked();
                 let mut new = None;
                 if ui.button("New collection").clicked() {
                     new = Some(NewKind::Collection);
@@ -1027,6 +1294,7 @@ impl App {
         let variables = self.variables();
         let mut action = None;
         let mut collection_settings = false;
+        let mut list_action = None;
         let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| {
             egui::Panel::bottom("preferences").show(ui, |ui| {
@@ -1048,6 +1316,7 @@ impl App {
                     }
                 });
             });
+            list_action = self.collection_list(ui);
             match &self.collection {
                 None => {
                     ui.weak("No collection open");
@@ -1397,7 +1666,19 @@ impl App {
         cookies_window(ui.ctx(), &self.cookies, &mut self.cookies_open);
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
-        clicked.new_collection = self.naming_dialog(ui.ctx());
+        match self.naming_dialog(ui.ctx()) {
+            Some(new) if new.kind == NewKind::Workspace => clicked.new_workspace = Some(new.name),
+            new => clicked.new_collection = new.map(|new| new.name),
+        }
+        if list_action.is_some() {
+            ui.ctx().request_repaint();
+        }
+        match list_action {
+            Some(ListAction::Select(index)) => self.switch(index),
+            Some(ListAction::Close(index)) => self.close_collection(index),
+            Some(ListAction::CloseWorkspace) => _ = self.close_workspace(),
+            None => {}
+        }
         clicked
     }
 }
@@ -1681,6 +1962,11 @@ impl eframe::App for App {
         {
             self.create_collection_in(&parent, name);
         }
+        if let Some(name) = &clicked.new_workspace
+            && let Some(parent) = rfd::FileDialog::new().pick_folder()
+        {
+            self.create_workspace_in(&parent, name);
+        }
         if clicked.save_response
             && let Some(path) = rfd::FileDialog::new()
                 .set_file_name(self.suggested_file_name())
@@ -1712,6 +1998,9 @@ mod tests {
         clicked.save_response |= now.save_response;
         if now.new_collection.is_some() {
             clicked.new_collection = now.new_collection;
+        }
+        if now.new_workspace.is_some() {
+            clicked.new_workspace = now.new_workspace;
         }
     }
 
@@ -1876,15 +2165,17 @@ mod tests {
     }
 
     #[test]
-    fn open_replaces_collection_and_clears_error() {
+    fn open_reads_the_collection_again_and_clears_the_error() {
         let mut app = opened(&fixture("sample"));
         app.select(fixture("sample/health.yml"));
         app.open(&fixture("bru"));
         assert!(app.error.is_some());
         assert_eq!(app.tabs.len(), 1);
+        app.tabs[0].edit = RequestFile::default();
         app.open(&fixture("sample"));
         assert!(app.error.is_none());
-        assert!(app.tabs.is_empty());
+        assert_eq!((app.tabs.len(), app.spaces.len()), (1, 1));
+        assert!(app.dirty(0));
         assert_eq!(app.collection.unwrap().name(), "Sample API");
     }
 
@@ -2844,7 +3135,7 @@ mod tests {
         harness.get_by_label("Scripts set runtime variables. They are kept until Tern closes.");
         harness.state_mut().0.runtime.insert("a".into(), "b".into());
         harness.state_mut().0.open(dir.path());
-        assert!(harness.state().0.runtime.is_empty());
+        assert_eq!(harness.state().0.runtime.len(), 1);
     }
 
     fn chain(server: &MockServer, store: MemoryStore) -> (tempfile::TempDir, App) {
@@ -4028,5 +4319,243 @@ mod tests {
         fs::remove_file(&file).unwrap();
         harness.state_mut().0.reload();
         assert_eq!(selected(&harness), None);
+    }
+
+    fn small(place: &Path, name: &str, url: &str) -> PathBuf {
+        let root = place.join(name);
+        fs::create_dir_all(root.join("environments")).unwrap();
+        fs::write(
+            root.join("opencollection.yml"),
+            format!("info:\n  name: {name}\n"),
+        )
+        .unwrap();
+        for environment in ["local", &format!("only-{name}")] {
+            let file = root.join(format!("environments/{environment}.yml"));
+            fs::write(file, format!("name: {environment}\nvariables: []\n")).unwrap();
+        }
+        let code = "bru.setVar('last', req.getName()); bru.setEnvVar('seen', 'yes');";
+        let request = format!(
+            "info:\n  name: {name}-request\nhttp:\n  url: \"{url}\"\nruntime:\n  scripts:\n    - type: after-response\n      code: {code}\n"
+        );
+        fs::write(root.join("r.yml"), request).unwrap();
+        root
+    }
+
+    fn names(app: &App) -> Vec<String> {
+        app.collections()
+            .into_iter()
+            .map(Collection::name)
+            .collect()
+    }
+
+    fn click(harness: &mut Harness<'static, (App, Clicked)>, label: &str) {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+
+    fn row<'a>(
+        harness: &'a Harness<'static, (App, Clicked)>,
+        name: &'a str,
+    ) -> egui_kittest::Node<'a> {
+        harness.get_by_role_and_label(Role::Button, name)
+    }
+
+    fn row_menu(harness: &mut Harness<'static, (App, Clicked)>, name: &str, entry: &str) {
+        row(harness, name).click_secondary();
+        harness.run();
+        click(harness, entry);
+    }
+
+    fn create(harness: &mut Harness<'static, (App, Clicked)>, name: &str) {
+        harness.get_by_label("Name").focus();
+        harness.run();
+        harness.get_by_label("Name").type_text(name);
+        harness.run();
+        click(harness, "Create");
+    }
+
+    #[test]
+    fn collections_stay_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path();
+        let roots = ["one", "two", "three"].map(|name| small(place, name, "http://h"));
+        let mut app = App::default();
+        app.open(&roots[0]);
+        app.environment = Some("local".into());
+        app.select(roots[0].join("r.yml"));
+        app.runtime.insert("a".into(), 1.into());
+        app.filter = "one".into();
+        app.open(&roots[1]);
+        assert_eq!(app.environment.as_deref(), Some("local"));
+        assert!(app.tabs.is_empty() && app.runtime.is_empty() && app.filter.is_empty());
+        app.environment = Some("only-two".into());
+        app.open(&roots[2]);
+        assert_eq!(app.environment, None);
+        assert_eq!(names(&app), ["one", "two", "three"]);
+
+        let mut harness = harness(app);
+        harness.get_by_label("three-request");
+        row(&harness, "one").click();
+        harness.run();
+        let app = &mut harness.state_mut().0;
+        assert_eq!((app.current, app.tabs.len()), (0, 1));
+        assert_eq!(app.environment.as_deref(), Some("local"));
+        assert_eq!((app.runtime.len(), app.filter.as_str()), (1, "one"));
+        app.tabs[0].edit.set_request(HttpDetails::default());
+        harness.run();
+        row_menu(&mut harness, "one", "Close collection");
+        harness.get_by_label("Save or discard the changes in one first.");
+        row_menu(&mut harness, "three", "Close collection");
+        assert_eq!(names(&harness.state().0), ["one", "two"]);
+        assert_eq!(harness.state().0.current, 1);
+
+        fs::remove_file(roots[0].join("r.yml")).unwrap();
+        let app = &mut harness.state_mut().0;
+        app.open(&roots[0]);
+        assert_eq!((app.current, app.tabs.len()), (0, 1));
+        fs::remove_file(roots[0].join("opencollection.yml")).unwrap();
+        app.open(&roots[0]);
+        assert!(app.error.is_some());
+        app.tabs.clear();
+        app.close_collection(0);
+        app.close_collection(0);
+        assert!(app.collection.is_none() && app.spaces.is_empty());
+        app.open(&roots[2]);
+        assert_eq!(names(app), ["three"]);
+        app.select(roots[2].join("r.yml"));
+        fs::remove_file(roots[2].join("r.yml")).unwrap();
+        app.open(&roots[2]);
+        assert!(app.tabs.is_empty());
+    }
+
+    #[test]
+    fn a_run_goes_on_in_the_background() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200).delay(Duration::from_millis(100));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let roots = ["one", "two"].map(|name| small(dir.path(), name, &server.base_url()));
+        let mut app = App::default();
+        app.open(&roots[1]);
+        app.environment = Some("local".into());
+        app.open(&roots[0]);
+        app.environment = Some("local".into());
+        let mut harness = harness(app);
+        harness.get_by_label("Run collection").click();
+        harness.step();
+        assert!(harness.state().0.runner.is_some());
+        harness.state_mut().0.switch(0);
+        harness.step();
+        assert!(harness.state().0.runner.is_none());
+        std::thread::sleep(Duration::from_millis(300));
+        harness.step();
+        assert!(harness.state().0.runtime.is_empty());
+        harness.state_mut().0.switch(1);
+        wait_for_run(&mut harness);
+        assert_eq!(harness.state().0.runtime["last"], "one-request");
+        let seen = roots.map(|root| {
+            let text = fs::read_to_string(root.join("environments/local.yml")).unwrap();
+            text.contains("seen")
+        });
+        assert_eq!(seen, [true, false]);
+    }
+
+    fn workspace_in(place: &Path) -> PathBuf {
+        let mut app = App::default();
+        app.create_workspace_in(&place.join("none"), "W");
+        assert!(app.error.is_some());
+        app.create_workspace_in(place, "W");
+        assert!(app.error.is_none() && app.collection.is_none());
+        app.workspace.unwrap().root
+    }
+
+    #[test]
+    fn a_workspace_opens_its_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let root = workspace_in(&place);
+        let outside = small(&place, "outside", "http://h/{{a}}");
+        fs::write(
+            root.join("environments/shared.yml"),
+            "name: shared\nvariables:\n  - name: a\n    value: global\n",
+        )
+        .unwrap();
+        let mut app = App::default();
+        app.open(&root);
+        app.open(&outside);
+        let mut harness = harness(app);
+        harness.get_by_label("Workspace: W");
+        click(&mut harness, "New collection");
+        harness.get_by_label("Workspace").click();
+        harness.run();
+        harness.get_by_label("Name of the new workspace");
+        harness.get_by_label("Workspace").click();
+        harness.run();
+        create(&mut harness, "Inside");
+        assert!(harness.state().1.new_collection.is_none());
+        assert_eq!(names(&harness.state().0), ["outside", "Inside"]);
+        let listed = workspace_collections(&root).unwrap();
+        assert_eq!(listed, [outside.clone(), root.join("collections/inside")]);
+        pick(&mut harness, "Select the global environment", "shared");
+        row(&harness, "outside").click();
+        harness.run();
+        let app = &mut harness.state_mut().0;
+        app.select(outside.join("r.yml"));
+        assert_eq!(app.variables()["a"], "global");
+
+        fs::remove_dir_all(&listed[1]).unwrap();
+        let file = root.join("workspace.yml");
+        app.open(&root);
+        assert_eq!(names(app), ["outside"]);
+        assert!(app.error.as_ref().is_some_and(|e| e.contains("inside")));
+        harness.run();
+        fs::rename(&file, root.join("kept")).unwrap();
+        row_menu(&mut harness, "outside", "Remove from workspace");
+        assert!(harness.state().0.error.is_some());
+        assert_eq!(names(&harness.state().0), ["outside"]);
+        harness.state_mut().0.open(&place.join("outside"));
+        assert!(harness.state().0.error.is_some());
+        fs::rename(root.join("kept"), &file).unwrap();
+        harness.state_mut().0.close_collection(0);
+        harness.run();
+        assert_eq!(workspace_collections(&root).unwrap().len(), 1);
+        assert!(outside.join("r.yml").exists());
+        harness.get_by_label("No collection open");
+        click(&mut harness, "Close workspace");
+        assert!(harness.state().0.workspace.is_none());
+        fs::write(&file, "collections: 5").unwrap();
+        harness.state_mut().0.open(&root);
+        assert!(harness.state().0.error.is_some());
+        click(&mut harness, "New collection");
+        click(&mut harness, "Workspace");
+        create(&mut harness, "New");
+        assert_eq!(harness.state().1.new_workspace.as_deref(), Some("New"));
+    }
+
+    #[test]
+    fn unsaved_changes_keep_a_workspace_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let root = workspace_in(&place);
+        let mut app = App::default();
+        app.open(&root);
+        for name in ["one", "two"] {
+            app.open(&small(&place, name, "http://h"));
+        }
+        app.switch(0);
+        app.select(place.join("one/r.yml"));
+        app.tabs[0].edit = RequestFile::default();
+        app.switch(1);
+        assert!(!app.close_workspace());
+        app.open(&root);
+        assert_eq!((names(&app).len(), app.current), (2, 1));
+        let error = app.error.clone().unwrap();
+        assert_eq!(error, "Save or discard the changes in one first.");
+        app.switch(0);
+        app.tabs.clear();
+        assert!(app.close_workspace());
+        assert!(app.collections().is_empty() && app.workspace.is_none());
     }
 }

@@ -13,6 +13,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 ## Features
 
 - Open a collection folder. Folders and requests show as a tree, in `seq` order.
+- Keep more than one collection open. A list above the tree selects the active one. Each collection keeps its tabs, environment, runtime variables, and run. **Open collection** on a folder that is open already reads its files again.
+- Workspaces: **Open collection** on a folder with a `workspace.yml` opens all its collections. **New collection** can also create a workspace. While a workspace is open, Tern adds each opened or new collection to `workspace.yml`. **Remove from workspace** keeps the files of the collection. The format is the one of Bruno.
 - Create collections, folders, and requests. File names are slugs of the name (`Create User` → `create-user.yml`).
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
 - Bodies: JSON (checked before it is sent), text, XML, SPARQL, form URL-encoded, multipart (text and files), and a file. When a request has a list of body variants, the Body tab selects the one to send.
@@ -73,6 +75,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - AWS profiles that use a role, SSO, or another program for the keys.
 - The Node.js modules, for example `require("fs")`, and npm packages that are not in the list above. A script that uses them shows an error.
 - The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
+- Workspace entries with a `remote` whose folder does not exist: Tern does not download them.
 - gRPC and WebSocket requests, and the schema of a GraphQL server.
 - `.bru` collections.
 - Windows and Linux.

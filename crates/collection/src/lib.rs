@@ -18,7 +18,10 @@ use scopes::typed_value;
 pub use scopes::{
     Changes, Scopes, ValueChanges, Values, change_values, change_variables, json_text,
 };
-pub use workspace::{Workspace, load_workspace};
+pub use workspace::{
+    Workspace, add_to_workspace, create_workspace, load_workspace, remove_from_workspace,
+    workspace_collections,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {

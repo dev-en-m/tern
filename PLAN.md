@@ -1930,7 +1930,7 @@ Design of target 7, run reports:
 | No | Branch | Target | Status |
 |---|---|---|---|
 | 1 | `feature/global-environments` | Global environments of a workspace: in the window, in `tern run` and in scripts. | Done |
-| 2 | `feature/workspaces` | Workspaces: create and open a `workspace.yml`, and more than one collection in the window. | Open |
+| 2 | `feature/workspaces` | Workspaces: create and open a `workspace.yml`, and more than one collection in the window. | Done |
 | 3 | `feature/history` | Request history, and a timeline with the sent request of each response. | Open |
 | 4 | `feature/examples` | Response examples: show, save and delete them. | Open |
 | 5 | `feature/code-generator` | Code for a request in other languages. | Open |
@@ -1959,3 +1959,23 @@ Design of target 1, global environments:
 | `global_environments_in_a_run` | The three options, hidden values, and the errors. |
 | `global_environments_in_the_window` | The selector, the manager, and a change by a script. |
 | `variables/global` | Comparison with the Bruno CLI. |
+
+Design of target 2, workspaces:
+
+- The window can have more than one collection open. One of them is active: the tree, the tabs and the environment selector belong to it. A list above the tree selects the active collection.
+- Each collection keeps its tabs, responses, environment, runtime variables, filter and run when another collection is active. A request or a run that is in work goes on. Its result appears when the collection is active again. A run stops when its collection closes. The cookies and the preferences are the same for all collections, as in Bruno.
+- **Open collection** adds a collection. Before, it replaced the open one. When the collection is open already, Tern makes it active and reads its files again. Tabs with unsaved changes stay.
+- **Open collection** on a folder with `workspace.yml` opens all collections of the workspace. The dialog of **New collection** can also make a workspace: a folder with `workspace.yml`, `collections` and `environments`, as in Bruno.
+- When a workspace is open, Tern adds each opened or new collection to `workspace.yml`. New collections go into the folder `collections`. **Remove from workspace** removes the entry. The files of the collection stay.
+- `workspace.yml` has the format of Bruno. A path is relative to the workspace when it needs two `..` at most, and absolute if not. Unknown fields stay in the file, for example `specs`, `docs` and `remote`.
+- All collections of a workspace use its global environments, also when their folder is outside the workspace.
+- To close a workspace, to open another one, and to close a collection, there must be no unsaved change in them. Tern shows a message and does nothing if there is one.
+- Tern does not open the last collections after a restart, does not download a collection with `remote`, and does not change the order of the list.
+
+| Test | What it checks |
+|---|---|
+| `a_workspace_file_lists_its_collections` | Reading, adding and removing entries, paths, unknown fields, and a new workspace. |
+| `collections_stay_open` | The list, the state of each collection, and closing. |
+| `a_run_goes_on_in_the_background` | A run and its changes, while another collection is active. |
+| `a_workspace_opens_its_collections` | Open, add, create, remove, a missing folder, and the global environment. |
+| `unsaved_changes_keep_a_workspace_open` | The message, and that nothing closes. |

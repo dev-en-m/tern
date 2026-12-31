@@ -59,6 +59,12 @@ pub struct Runner {
     stop: Arc<AtomicBool>,
 }
 
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Runner {
     pub fn start(title: String, jobs: Vec<Job>, base_dir: PathBuf, ctx: egui::Context) -> Self {
         let (sender, receiver) = mpsc::channel();
@@ -334,5 +340,14 @@ mod tests {
         harness.get_by_label("Close").click();
         harness.run();
         assert!(harness.state().1);
+    }
+
+    #[test]
+    fn a_closed_run_stops() {
+        let runner = run_scripts(&["1"]);
+        let stop = runner.stop.clone();
+        assert!(!stop.load(Ordering::Relaxed));
+        drop(runner);
+        assert!(stop.load(Ordering::Relaxed));
     }
 }
