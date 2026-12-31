@@ -52,7 +52,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
 - Import cURL: in the **New request** dialog or in the menu of a folder. Paste a command, and Tern makes a request from it. Tern never runs the text and never reads a file from it (`-d @file`). The dialog lists the options that Tern ignores.
 - **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command. The proxy, the certificates, a WSSE header, an EdgeGrid or OAuth 1 signature, and the keys of an AWS profile are not in the command.
-- Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
+- Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit, JSON and HTML reports. It can select requests by tag, repeat a run with a data file, and run the iterations in parallel. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Proxy: from `config.proxy` in `opencollection.yml` (HTTP, HTTPS, and SOCKS, with a password and `bypassProxy`), or the system proxy. OAuth 2 token requests use it also.
 - Client certificates: from `config.clientCertificates`, as PEM files or a PKCS 12 file (`.p12`, `.pfx`). `passphrase` opens an encrypted key or a PKCS 12 file. Paths start at the collection folder.
@@ -86,7 +86,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
 - Cookies stay in memory only. They are lost when you close Tern. The "Cookies" button next to "Preferences" shows and deletes them.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
-- Scripts run in an embedded JavaScript engine (QuickJS) with no access to the file system or the network. A script stops after 5 seconds, without the time of `bru.sleep`, and can use at most 64 MB of memory.
+- Scripts run in an embedded JavaScript engine (QuickJS) with no direct access to the file system or the network. Through Tern, a script can load files of the collection, send requests to any address, and read and change the cookies. A script stops after 5 seconds, without the time of `bru.sleep` and of its requests, and can use at most 64 MB of memory.
 - A script can read and change the request, the variables, and the environment. Open only collections that you trust.
 
 ## Build
@@ -156,7 +156,7 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 - The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow or implicit flow fails.
 - The command never writes into the collection. `bru.setEnvVar` and `bru.setCollectionVar` change the value for the run only.
 - The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
-- The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. Tern does not hide other values.
+- The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. In the output, Tern does not hide other values.
 
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 
