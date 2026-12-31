@@ -2,6 +2,27 @@ use std::collections::BTreeSet;
 
 use collection::{Environment, ValueChanges, json_text};
 
+const LOGIN_HEADERS: [&str; 19] = [
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "x-auth-token",
+    "x-csrf-token",
+    "x-xsrf-token",
+    "cookie",
+    "set-cookie",
+    "api-key",
+    "x-access-token",
+    "session-token",
+    "x-session-token",
+    "x-refresh-token",
+    "x-id-token",
+    "x-jwt-assertion",
+    "client-secret",
+    "secret-key",
+    "x-wsse",
+    "www-authenticate",
+];
 const CUT_LENGTH: usize = 40;
 
 pub struct Mask {
@@ -39,12 +60,22 @@ impl Mask {
             value.to_string(),
             json[1..json.len() - 1].to_string(),
             value.replace('\'', "\\'"),
-        ] {
+        ]
+        .into_iter()
+        .chain(engine::encoded_forms(value))
+        {
             if !form.is_empty() && !self.values.contains(&form) {
                 self.values.push(form);
             }
         }
         self.values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    }
+
+    pub fn header(&self, name: &str, value: &str) -> String {
+        if LOGIN_HEADERS.contains(&name.to_lowercase().as_str()) {
+            return "***".into();
+        }
+        self.apply(value)
     }
 
     pub fn apply(&self, text: &str) -> String {

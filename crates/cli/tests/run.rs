@@ -3,8 +3,11 @@ mod tls;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use httpmock::prelude::*;
@@ -696,6 +699,8 @@ fn options_with_a_wrong_value() {
     assert_eq!(run.err, "Use only one data file.\n");
     let run = tern(&["run", root, "--tests-only=1"]);
     assert_eq!(run.err, "--tests-only takes no value.\n");
+    let run = tern(&["run", root, "--reporter-html", "/none/r.html"]);
+    assert!(run.err.contains("Could not write /none/r.html"));
 }
 
 #[test]
@@ -814,4 +819,243 @@ fn an_environment_file_gives_variables() {
         assert_eq!(run.code, 0, "{}{}", run.out, run.err);
         assert!(run.out.contains(expected), "{}", run.out);
     }
+}
+
+fn reported_collection(url: &str) -> TempDir {
+    let secret = "http:\n  method: POST\n  url: \"URL?key={{password}}\"\n  headers:\n    - name: X-Key\n      value: \"{{password}}\"\n    - name: X-Plain\n      value: <b>\n  auth:\n    type: basic\n    username: me\n    password: \"{{password}}\"\n  body:\n    type: form-urlencoded\n    data:\n      - name: p\n        value: \"{{password}}\"\n      - name: shown\n        value: \"1\"\n";
+    collection(&[
+        (
+            "environments/local.yml",
+            "name: local\nvariables:\n  - name: password\n    secret: true\n",
+        ),
+        (
+            "a.yml",
+            &format!(
+                "info:\n  name: A <1>\n  seq: 1\n{}runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n",
+                secret.replace("URL", url)
+            ),
+        ),
+        ("b.yml", &request("B", 2, "http://127.0.0.1:1/", "")),
+        (
+            "c.yml",
+            "info:\n  name: C\n  type: grpc\n  seq: 3\ngrpc:\n  url: x\n",
+        ),
+    ])
+}
+
+fn reports(dir: &TempDir, options: &[&str]) -> (Value, String) {
+    let (page, report) = (dir.path().join("r.html"), dir.path().join("r.json"));
+    let files = [
+        "run",
+        text(dir.path()),
+        "--env=local",
+        "--env-var=password=s3cr et&<pw>",
+        "--reporter-html",
+        text(&page),
+        "--reporter-json",
+        text(&report),
+    ];
+    let run = tern(&[&files, options].concat());
+    assert_eq!(run.code, 1, "{}{}", run.out, run.err);
+    (json(&report), fs::read_to_string(&page).unwrap())
+}
+
+#[test]
+fn reports_contain_the_messages() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.path("/a");
+        then.status(200)
+            .header("Set-Cookie", "session=hidden-session")
+            .header("X-Answer", "yes")
+            .body("got s3cr et&<pw> <i>");
+    });
+    let dir = reported_collection(&server.url("/a"));
+    let (report, page) = reports(&dir, &[]);
+    let first = &report["requests"][0];
+    let request = &first["request"];
+    assert_eq!(request["method"], "POST");
+    assert_eq!(request["url"], server.url("/a?key=***"));
+    assert_eq!(request["body"], "p=***&shown=1");
+    let header = |message: &Value, name: &str| {
+        let headers = message["headers"].as_array().unwrap().iter();
+        let mut found = headers.filter(|h| h["name"] == name);
+        found
+            .next()
+            .map(|h| h["value"].as_str().unwrap().to_string())
+    };
+    assert_eq!(header(request, "authorization").unwrap(), "***");
+    assert_eq!(header(request, "x-key").unwrap(), "***");
+    assert_eq!(header(request, "x-plain").unwrap(), "<b>");
+    let response = &first["response"];
+    assert_eq!(response["status"], 200);
+    assert_eq!(response["statusText"], "OK");
+    assert_eq!(response["sizeBytes"], 20);
+    assert_eq!(response["body"], "got *** <i>");
+    assert_eq!(header(response, "set-cookie").unwrap(), "***");
+    assert_eq!(header(response, "x-answer").unwrap(), "yes");
+    let second = &report["requests"][1];
+    assert_eq!(second["request"]["url"], "http://127.0.0.1:1/");
+    assert_eq!(second["response"], Value::Null);
+    assert_eq!(report["requests"][2]["request"], Value::Null);
+
+    for part in [
+        "<h1>T</h1>",
+        "local",
+        "1 passed, 1 failed, 1 skipped",
+        "A &lt;1&gt;",
+        "x-plain: &lt;b&gt;",
+        "got *** &lt;i&gt;",
+        "p=***&amp;shown=1",
+        "res.status",
+        "gRPC requests are not supported.",
+        "Could not connect",
+    ] {
+        assert!(page.contains(part), "{part}\n{page}");
+    }
+    for text in [report.to_string(), page] {
+        for secret in ["s3cr", "hidden-session", "bWU6"] {
+            assert!(!text.contains(secret), "{secret}\n{text}");
+        }
+        assert!(!text.contains("<script"));
+    }
+
+    server.reset();
+    server.mock(|when, then| {
+        when.path("/a");
+        then.status(500).body([0xff, 0xfe, 0x00]);
+    });
+    let (report, _) = reports(&dir, &[]);
+    let body = &report["requests"][0]["response"]["body"];
+    assert_eq!(body, "(3 bytes of binary data)");
+}
+
+#[test]
+fn reports_leave_out_parts() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.path("/a");
+        then.status(200).header("X-Answer", "yes").body("answer");
+    });
+    let dir = reported_collection(&server.url("/a"));
+    let parts = |options: &[&str]| {
+        let (report, page) = reports(&dir, options);
+        let first = &report["requests"][0];
+        let has = |message: &str, name: &str| {
+            let mut headers = first[message]["headers"].as_array().unwrap().iter();
+            headers.any(|h| h["name"] == name)
+        };
+        let in_report = [
+            has("request", "x-plain"),
+            has("response", "x-answer"),
+            has("request", "x-key"),
+            first["request"]["body"].is_string(),
+            first["response"]["body"].is_string(),
+        ];
+        let in_page = ["x-plain: ", "x-answer: ", "x-key: ", "shown=1", ">answer<"];
+        assert_eq!(in_page.map(|part| page.contains(part)), in_report);
+        in_report
+    };
+    assert_eq!(parts(&[]), [true; 5]);
+    assert_eq!(
+        parts(&["--reporter-skip-all-headers"]),
+        [false, false, false, true, true]
+    );
+    assert_eq!(
+        parts(&["--reporter-skip-headers", "X-Plain, x-ANSWER"]),
+        [false, false, true, true, true]
+    );
+    assert_eq!(
+        parts(&["--reporter-skip-request-body"]),
+        [true, true, true, false, true]
+    );
+    assert_eq!(
+        parts(&["--reporter-skip-response-body"]),
+        [true, true, true, true, false]
+    );
+    assert_eq!(
+        parts(&["--reporter-skip-body"]),
+        [true, true, true, false, false]
+    );
+}
+
+fn pair_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        loop {
+            let pair = [(); 2].map(|()| {
+                let mut lines = BufReader::new(listener.accept().unwrap().0);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    lines.read_line(&mut head).unwrap();
+                }
+                (lines.into_inner(), head)
+            });
+            for (mut stream, head) in pair {
+                let path = head.split(' ').nth(1).unwrap();
+                let cookie = head.lines().find(|l| l.starts_with("cookie"));
+                let body = format!("{path} {}", cookie.unwrap_or("none"));
+                let length = body.len();
+                write!(stream, "HTTP/1.1 200 OK\r\nset-cookie: c={}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}", &path[1..]).unwrap();
+            }
+        }
+    });
+    url
+}
+
+#[test]
+fn parallel_iterations_run_at_the_same_time() {
+    let url = pair_server();
+    let code = "console.log(res.getBody(), bru.getVar('last')); bru.setVar('last', bru.runner.iterationIndex)";
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, &format!("{url}/{{{{n}}}}"), code)),
+        ("b.yml", &request("B", 2, &format!("{url}/{{{{n}}}}"), code)),
+        ("d.csv", "n\nx\ny\n"),
+    ]);
+    let (report, data) = (dir.path().join("r.json"), dir.path().join("d.csv"));
+    let run = tern(&[
+        "run",
+        text(dir.path()),
+        "--parallel",
+        "--csv-file-path",
+        text(&data),
+        "--reporter-json",
+        text(&report),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.out);
+    for block in [
+        "[1/2] A: 200 OK",
+        "  log: /x none \n",
+        "  log: /x cookie: c=x 0\n",
+        "  log: /y none \n",
+        "  log: /y cookie: c=y 1\n",
+    ] {
+        assert!(run.out.contains(block), "{block}\n{}", run.out);
+    }
+    let report = json(&report);
+    let names = report["requests"].as_array().unwrap().iter();
+    let names: Vec<_> = names.map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["[1/2] A", "[1/2] B", "[2/2] A", "[2/2] B"]);
+}
+
+#[test]
+fn a_failure_stops_parallel_iterations() {
+    let server = server();
+    let fail = "test('t', () => expect(1).to.equal(2))";
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, &server.url("/ok"), fail)),
+        ("b.yml", &request("B", 2, &server.url("/ok"), fail)),
+    ]);
+    let run = tern(&[
+        "run",
+        text(dir.path()),
+        "--parallel",
+        "--bail",
+        "--iteration-count=100",
+    ]);
+    assert_eq!(run.code, 1, "{}", run.err);
+    let sent = run.out.lines().filter(|l| l.contains("] A: ")).count();
+    assert!((1..=16).contains(&sent), "{}", run.out);
+    assert!(!run.out.contains("] B: "), "{}", run.out);
 }

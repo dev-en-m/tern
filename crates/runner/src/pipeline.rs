@@ -5,7 +5,7 @@ use collection::{
     Auth, AuthField, Body, BodyField, Changes, GraphqlBody, HttpDetails, KeyValue, ParamKind,
     ScriptLevel,
 };
-use engine::{EngineError, Response, Variables};
+use engine::{EngineError, Response, Sent, SentSlot, Variables};
 use script::{
     Assertion, Check, ConsoleLine, Context, FailHandler, Flow, Level, Outcome as Checked,
     ScriptError,
@@ -21,6 +21,7 @@ pub struct Outcome {
     pub script_error: Option<String>,
     pub changes: Changes,
     pub flow: Flow,
+    pub sent: Option<Sent>,
 }
 
 impl Outcome {
@@ -287,6 +288,8 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
     let before = run_before(&prepared.scripts.before, &mut context);
     let mut http = prepared.http.clone();
     let mut options = prepared.options.clone();
+    let sent = SentSlot::default();
+    options.sent = Some(sent.clone());
     let result = before.and_then(|handler| {
         if matches!(http.auth, Some(AuthField::Known(Auth::Bearer { .. })))
             && authorization(&context.request) != authorization(&to_request(&http))
@@ -329,6 +332,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         script_error: (!errors.is_empty()).then(|| errors.join("\n")),
         changes: context.changes,
         flow: context.flow,
+        sent: sent.lock().unwrap().take(),
     }
 }
 
