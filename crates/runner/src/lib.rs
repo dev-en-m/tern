@@ -1,6 +1,7 @@
 mod keychain;
 mod pipeline;
 mod requests;
+mod select;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -49,6 +50,8 @@ impl Library {
 pub struct Job {
     pub name: String,
     pub label: String,
+    pub tags: Vec<String>,
+    pub has_tests: bool,
     pub prepared: Result<Prepared, String>,
 }
 
@@ -70,6 +73,17 @@ pub struct RunState {
     pub in_command: bool,
     pub changes: Changes,
     pub jumps: usize,
+    pub iteration: usize,
+    pub iterations: usize,
+    pub data: Values,
+}
+
+impl RunState {
+    pub fn start_iteration(&mut self, index: usize, data: Values) {
+        self.iteration = index;
+        self.data = data;
+        self.changes.iteration.clear();
+    }
 }
 
 pub const STACK_SIZE: usize = 16 * 1024 * 1024;
@@ -87,13 +101,6 @@ fn title(info: Option<&RequestInfo>, path: &Path) -> String {
             .to_string_lossy()
             .into()
     })
-}
-
-fn tags(file: &RequestFile) -> Vec<String> {
-    let tags = file.info.as_ref().and_then(|info| info.other.get("tags"));
-    let tags = tags.and_then(Value::as_array).into_iter().flatten();
-    tags.filter_map(|tag| tag.as_str().map(String::from))
-        .collect()
 }
 
 pub fn unsupported_kind(file: &RequestFile) -> Option<&str> {
@@ -228,7 +235,11 @@ pub fn prepare(
         actions: collection.actions(path, file),
         info: script::Info {
             name: title(file.info.as_ref(), path),
-            tags: tags(file),
+            tags: file
+                .info
+                .as_ref()
+                .map(RequestInfo::tags)
+                .unwrap_or_default(),
             mode: "standalone".into(),
             environment: environment
                 .map(|e| e.name.clone())
@@ -256,25 +267,29 @@ pub fn jobs(
     fn walk<'a>(
         items: &'a [Item],
         prefix: &str,
-        out: &mut Vec<(&'a Item, String, &'a RequestFile)>,
+        tags: &[String],
+        out: &mut Vec<(&'a Item, String, Vec<String>, &'a RequestFile)>,
     ) {
         for item in items {
             let label = format!("{prefix}{}", item.name);
+            let tags = [tags, &item.tags].concat();
             match &item.kind {
-                ItemKind::Folder(children, _) => walk(children, &format!("{label}/"), out),
-                ItemKind::Request(file) => out.push((item, label, file)),
+                ItemKind::Folder(children, _) => walk(children, &format!("{label}/"), &tags, out),
+                ItemKind::Request(file) => out.push((item, label, tags, file)),
             }
         }
     }
     let mut requests = Vec::new();
-    walk(&collection.items, "", &mut requests);
+    walk(&collection.items, "", &[], &mut requests);
     let library = Library::new(collection, environment);
     requests
         .into_iter()
         .filter(|(item, ..)| item.path.starts_with(scope))
-        .map(|(item, label, file)| Job {
+        .map(|(item, label, tags, file)| Job {
             name: item.name.clone(),
             label,
+            tags,
+            has_tests: select::has_tests(file),
             prepared: prepare(collection, &item.path, file, environment, runtime).map(|prepared| {
                 Prepared {
                     library: Some(library.clone()),
@@ -324,6 +339,8 @@ fn unanswered(prepared: &Prepared) -> Result<(), String> {
 pub fn run_job(job: &Job, base_dir: &Path, state: &mut RunState) -> Result<Outcome, String> {
     let mut prepared = job.prepared.clone()?;
     unanswered(&prepared)?;
+    prepared.scopes.iteration = state.data.clone();
+    prepared.info.iteration = Some((state.iteration, state.iterations.max(1)));
     state.changes.apply(&mut prepared.scopes);
     prepared.info.mode = if state.in_command { "cli" } else { "runner" }.into();
     let outcome = execute(&prepared, base_dir);
@@ -437,6 +454,8 @@ mod tests {
         let skipped = Job {
             name: String::new(),
             label: String::new(),
+            tags: Vec::new(),
+            has_tests: false,
             prepared: Err("x".into()),
         };
         assert!(skipped.unused().is_empty());
@@ -627,6 +646,8 @@ mod tests {
         let job = |name: &str| Job {
             name: name.into(),
             label: String::new(),
+            tags: Vec::new(),
+            has_tests: false,
             prepared: Err(String::new()),
         };
         let jobs = [job("a"), job("b"), job("b")];
@@ -763,6 +784,8 @@ mod tests {
             &Job {
                 name: "Get current user".into(),
                 label: "Users/Get current user".into(),
+                tags: Vec::new(),
+                has_tests: false,
                 prepared: Ok(prepared),
             },
             &collection.root,

@@ -30,6 +30,7 @@ fn context() -> Context {
             folder: map([("f", json!("1"))]),
             request: map([("over", json!("own"))]),
             runtime: map([("a", json!("1"))]),
+            iteration: Values::new(),
             prompts: [("?Pin".into(), "9".into())].into(),
         },
         info: Info {
@@ -41,6 +42,7 @@ fn context() -> Context {
             environment: Some("local".into()),
             collection: "Shop".into(),
             folder: "/shop".into(),
+            iteration: None,
         },
         ..Default::default()
     }
@@ -1017,4 +1019,32 @@ fn scripts_use_cookies() {
     );
     assert_eq!(c.scopes.runtime["e"], json!(["not valid", null]));
     assert_eq!(c.scopes.runtime["n"], 0);
+}
+
+#[test]
+fn scripts_use_the_iteration() {
+    let mut c = context();
+    let code = "const d = bru.runner.iterationData; bru.runner.iterationIndex, bru.runner.totalIterations, d.get()";
+    let (setup, values) = code.split_once("; ").unwrap();
+    ok(&format!("{setup}; console.log({values})"), &mut c);
+    assert_eq!(c.console.pop().unwrap().text, "  {}");
+    c.info.iteration = Some((1, 3));
+    c.scopes.iteration = map([("a", json!("row")), ("n", json!(2))]);
+    ok(
+        "const d = bru.runner.iterationData;
+        bru.setVar('all', [bru.runner.iterationIndex, bru.runner.totalIterations, d.get('n'), d.has('n'), d.has('z'), d.stringify(), bru.interpolate('{{a}}')]);
+        d.set('new', { x: 1 }); d.set('empty', undefined); d.unset('n');
+        bru.setVar('after', d.get());",
+        &mut c,
+    );
+    let all = json!([1, 3, 2, true, false, r#"{"a":"row","n":2}"#, "row"]);
+    assert_eq!(c.scopes.runtime["all"], all);
+    assert_eq!(
+        c.scopes.runtime["after"],
+        json!({"a": "row", "new": {"x": 1}})
+    );
+    assert_eq!(
+        c.scopes.iteration,
+        map([("a", json!("row")), ("new", json!({"x": 1}))])
+    );
 }

@@ -101,7 +101,9 @@ fn run(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, Str
     next.scopes.runtime = scope("runtime").unwrap_or_default();
     next.scopes.collection = scope("collection").unwrap_or_default();
     next.scopes.environment = scope("environment").ok();
+    next.scopes.iteration = scope("iteration").unwrap_or_default();
     next.info.mode = prepared.info.mode.clone();
+    next.info.iteration = prepared.info.iteration;
     next.library = prepared.library.clone();
     next.depth = prepared.depth + 1;
     next.options.tls = prepared.options.tls.clone();
@@ -136,6 +138,7 @@ fn run(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, Str
             "runtime": changes(outcome.changes.runtime),
             "environment": changes(outcome.changes.environment),
             "collection": changes(outcome.changes.collection),
+            "iteration": changes(outcome.changes.iteration),
         },
         "console": console,
     }))
@@ -191,9 +194,9 @@ mod tests {
             const skipped = await bru.runRequest('skip.yml');
             const failed = await bru.runRequest('wrong');
             bru.setVar('all', [r.status, r.data, bru.getVar('id'), bru.hasVar('gone'), skipped.status, failed.status, failed.error]);
+            bru.setVar('row', bru.runner.iterationData.get());
             bru.runner.skipRequest();";
-        let inner =
-            "bru.setVar('id', bru.getVar('id')); bru.deleteVar('gone'); console.warn('inner');";
+        let inner = "bru.runner.iterationData.set('row', bru.runner.iterationIndex); bru.setVar('id', bru.getVar('id')); bru.deleteVar('gone'); console.warn('inner');";
         let (_dir, outcome) = run_first(&[
             ("a", "x", code),
             ("inner", &server.url("/inner/{{id}}"), inner),
@@ -208,6 +211,7 @@ mod tests {
             Some(json!([201, [1], 5, false, "skipped", "error", error]))
         );
         assert_eq!(outcome.changes.runtime["gone"], None);
+        assert_eq!(outcome.changes.runtime["row"], Some(json!({"row": 0})));
         assert_eq!(outcome.console[0].level, Level::Warn);
     }
 

@@ -1,0 +1,14 @@
+info:
+  name: tested
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{baseUrl}}/data/tested/{{name}}/{{b}}"
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        // a comment
+        test("a", () => {});

@@ -665,3 +665,153 @@ fn a_failed_test_of_a_skipped_request_fails_the_run() {
     let totals = "Requests: 1 passed, 1 failed, 0 skipped";
     assert!(run.out.contains(totals), "{}", run.out);
 }
+
+#[test]
+fn options_with_a_wrong_value() {
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, "http://127.0.0.1:1", "")),
+        ("empty.csv", "a,b\n"),
+        ("wrong.csv", "a,b\n1\n"),
+        ("wrong.json", "{}"),
+        ("wrong.yml.txt", "variables: 5"),
+    ]);
+    let root = text(dir.path());
+    let file = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    for (option, value, message) in [
+        ("--iteration-count", "0".into(), "needs a number above 0"),
+        ("--iteration-count", "x".into(), "needs a number above 0"),
+        ("--csv-file-path", file("none.csv"), "Could not open"),
+        ("--csv-file-path", file("empty.csv"), "has no rows"),
+        ("--csv-file-path", file("wrong.csv"), "is not valid"),
+        ("--json-file-path", file("wrong.json"), "is not valid"),
+        ("--env-file", file("none.yml"), "none.yml"),
+        ("--env-file", file("wrong.yml.txt"), "wrong.yml.txt"),
+        ("--tags", "none".into(), "No requests to run."),
+    ] {
+        let run = tern(&["run", root, option, &value]);
+        assert_eq!(run.code, 2, "{option} {value}");
+        assert!(run.err.contains(message), "{}", run.err);
+    }
+    let run = tern(&["run", root, "--csv-file-path=a", "--json-file-path=b"]);
+    assert_eq!(run.err, "Use only one data file.\n");
+    let run = tern(&["run", root, "--tests-only=1"]);
+    assert_eq!(run.err, "--tests-only takes no value.\n");
+}
+
+#[test]
+fn tags_and_tests_select_the_requests() {
+    let server = server();
+    let ok = server.url("/ok");
+    let tagged = |name: &str, tags: &str, script: &str| {
+        let text = request(name, 1, &ok, script);
+        text.replacen("info:\n", &format!("info:\n  tags: [{tags}]\n"), 1)
+    };
+    let dir = collection(&[
+        ("a.yml", &tagged("A", "one", "test('a', () => {})")),
+        ("b.yml", &tagged("B", "two", "")),
+        ("f/folder.yml", "info:\n  name: F\n  tags: [one]\n"),
+        ("f/g/c.yml", &tagged("C", "", "")),
+        ("f/d.yml", &tagged("D", "slow", "// test('d')")),
+    ]);
+    for (options, expected) in [
+        (vec!["--tags", "one"], vec!["A", "F/D", "F/g/C"]),
+        (
+            vec!["--tags", "one, two", "--exclude-tags=slow"],
+            vec!["A", "B", "F/g/C"],
+        ),
+        (vec!["--tags", "slow", "--tags", "two"], vec!["B", "F/D"]),
+        (vec!["--exclude-tags", "one"], vec!["B"]),
+        (vec!["--tests-only"], vec!["A"]),
+    ] {
+        let run = tern(&[&["run", text(dir.path())], options.as_slice()].concat());
+        assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+        let lines = run.out.lines().filter_map(|l| l.strip_suffix(" ms)"));
+        let mut found: Vec<_> = lines.map(|l| l.split(": ").next().unwrap()).collect();
+        found.sort();
+        assert_eq!(found, expected, "{options:?}");
+    }
+}
+
+#[test]
+fn a_data_file_repeats_the_run() {
+    let server = server();
+    let url = server.url("/ok?{{name}}-{{n}}");
+    let code = "console.log(req.getUrl().split('?')[1], bru.runner.iterationIndex, bru.interpolate('{{name}}-{{n}}'), typeof bru.runner.iterationData.get('n'), bru.getVar('last')); bru.runner.iterationData.set('n', 9); bru.setVar('last', bru.runner.iterationIndex); if (bru.getEnvVar('stop') == bru.runner.iterationIndex) bru.runner.stopExecution(); test('t', () => expect(bru.getEnvVar('bad') == bru.runner.iterationIndex).to.equal(false))";
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, &url, code)),
+        ("d.csv", "\u{feff}name, n\n x , 1\n\n\"y,z\",2\n"),
+        (
+            "d.json",
+            r#"[{"name": "x", "n": 1}, {"name": "y", "n": 2}]"#,
+        ),
+    ]);
+    let run = |options: &[&str]| {
+        let report = dir.path().join("report.json");
+        let root = [
+            &["run", text(dir.path()), "--reporter-json", text(&report)],
+            options,
+        ]
+        .concat();
+        let run = tern(&root);
+        let report = json(&report);
+        let names = report["requests"].as_array().unwrap().iter();
+        let names: Vec<_> = names
+            .map(|r| r["name"].as_str().unwrap().to_string())
+            .collect();
+        let logs = run.out.lines().filter_map(|l| l.strip_prefix("  log: "));
+        let logs: Vec<_> = logs
+            .map(|l| l.split_once(' ').unwrap().1.to_string())
+            .collect();
+        (run.code, names, logs)
+    };
+    let labels = ["[1/2] A", "[2/2] A"].map(String::from).to_vec();
+    let csv = dir.path().join("d.csv");
+    let (code, names, logs) = run(&["--csv-file-path", text(&csv)]);
+    assert_eq!((code, names), (0, labels.clone()));
+    assert_eq!(logs, ["0 x-1 string ", "1 y,z-2 string 0"]);
+    let data = dir.path().join("d.json");
+    let (_, _, logs) = run(&["--json-file-path", text(&data)]);
+    assert_eq!(logs, ["0 x-1 number ", "1 y-2 number 0"]);
+    let (code, names, _) = run(&["--iteration-count", "2"]);
+    assert_eq!((code, names), (0, labels.clone()));
+    let (code, names, _) = run(&["--iteration-count=2", "--env-var=stop=0"]);
+    assert_eq!((code, names), (0, labels[..1].to_vec()));
+    let (code, names, _) = run(&["--iteration-count=2", "--env-var=bad=0", "--bail"]);
+    assert_eq!((code, names), (1, labels[..1].to_vec()));
+    let (code, names, _) = run(&["--iteration-count=2", "--env-var=bad=0"]);
+    assert_eq!((code, names), (1, labels));
+}
+
+#[test]
+fn an_environment_file_gives_variables() {
+    let server = server();
+    let code = "console.log(bru.getEnvName(), bru.getEnvVar('a'), bru.getEnvVar('b'), bru.getEnvVar('key'))";
+    let dir = collection(&[
+        ("a.yml", &request("A", 1, &server.url("/ok"), code)),
+        (
+            "environments/local.yml",
+            "name: local\nvariables:\n  - name: a\n    value: own\n",
+        ),
+        (
+            "more.txt",
+            "name: more\nextends: gone\nvariables:\n  - name: a\n    value: file\n  - name: b\n    value: b1\n  - name: key\n    secret: true\n",
+        ),
+    ]);
+    let file = dir.path().join("more.txt");
+    let base = [
+        "run",
+        text(dir.path()),
+        "--env-file",
+        text(&file),
+        "--env-var",
+        "key=s3cr3t",
+    ];
+    for (options, expected) in [
+        (vec![], "  log: more file b1 ***\n"),
+        (vec!["--env", "local"], "  log: local own b1 ***\n"),
+    ] {
+        let run = tern(&[base.as_slice(), &options].concat());
+        assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+        assert!(run.out.contains(expected), "{}", run.out);
+    }
+}
