@@ -122,7 +122,14 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | Option | Meaning |
 |---|---|
 | `--env <name>` | Use this environment. |
+| `--env-file <file>` | Use the environment in this file. It can be outside the collection. With `--env` also, the variables of `--env` win. |
 | `--env-var <NAME=value>` | Replace one environment variable. Can be used more than once. |
+| `--tags <a,b>` | Run only the requests with one of these tags. A request also has the tags of its folders. |
+| `--exclude-tags <a,b>` | Do not run the requests with one of these tags. |
+| `--tests-only` | Run only the requests with a test or an active assertion. |
+| `--iteration-count <n>` | Run the requests this number of times. |
+| `--csv-file-path <file>` | Run the requests one time for each row. The columns are variables, and `bru.runner.iterationData` gives them to scripts. |
+| `--json-file-path <file>` | The same, with a JSON list of objects. |
 | `--bail` | Stop after the first failure. |
 | `--delay <ms>` | Wait between requests. |
 | `--cacert <file>` | Trust the CA certificates in this PEM file. |

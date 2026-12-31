@@ -1759,7 +1759,7 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 | 3 | `feature/script-flow` | `bru.runner`: skip, stop and next request. `req.onFail`, `getTestResults` and `getAssertionResults`. | Done |
 | 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Done |
 | 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Done |
-| 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and a dotenv file. | Open |
+| 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and an environment file. | Done |
 | 7 | `feature/run-reports` | `tern run`: HTML report, parallel iterations, and options that remove headers and bodies from the reports. | Open |
 
 The owner added one more item, `feature/app-bundle`, between target 1 and target 2 (done): the release build has no debug symbols (`strip = true`), and `crates/app/bundle.sh` makes `Tern.app`. The program is 22.8 MB in place of 28.6 MB. The script uses only macOS tools, and it checks the property list and the signature. A signature from Apple needs a paid developer account, so it is not a part of this item.
@@ -1878,3 +1878,26 @@ Design of target 5, modules in scripts:
 | `scripts_make_tokens`, `keys_sign_and_verify`, `a_secret_signs_and_verifies` | Tokens, and the signature of each algorithm. |
 | `axios_sends_with_the_host`, `scripts_read_the_bytes_of_the_response`, `json_checks` | `axios`, `getDataBuffer`, and the JSON checks. |
 | `modules/*` | Comparison with the Bruno CLI. |
+
+Design of target 6, run options:
+
+- `--tags <a,b>` runs only the requests with one of these tags. `--exclude-tags <a,b>` skips the requests with one of these tags. A request also has the tags of its folders, as in Bruno.
+- `--tests-only` runs only the requests with an active assertion, or with a call of `test()` in a script of the request.
+- `--iteration-count <n>` runs the requests more than one time. `--csv-file-path <file>` and `--json-file-path <file>` run one iteration for each row of the file. The names of the options are the same as in Bruno.
+- The values of a row are variables. They win over all other variables, as in Bruno. Values of a CSV file are text, and values of a JSON file keep their type.
+- `bru.runner.iterationIndex`, `bru.runner.totalIterations` and `bru.runner.iterationData` (`get`, `set`, `has`, `unset`, `stringify`) work in the scripts.
+- `--env-file <file>` uses an environment file that is not in the collection. The Bruno CLI has no option for a dotenv file, so this option replaces the dotenv file of the first plan. Tern already reads `.env` in the collection folder.
+- With `--env` also, the variables of the selected environment win. Tern ignores `extends` in the file. The path of each file option starts at the current folder.
+- Runtime variables and cookies stay between iterations, as in Bruno. Changes of `iterationData` end with the iteration.
+- A failure with `--bail`, `bru.runner.stopExecution()` and the limit of jumps end all iterations. With two or more iterations, each name in the output and in the reports starts with, for example, `[1/2]`.
+- A selection with no requests, a data file with no rows, and two data files are errors (exit code 2).
+- The keys of a row are in alphabetical order. `bru.runner.totalIterations` is always a number. In Bruno the keys have the order of the file, and the number is a text with `--iteration-count`.
+- The run window has one iteration and no data file.
+
+| Test | What it checks |
+|---|---|
+| `tags_and_tests_select_the_requests`, `items_have_their_tags`, `calls_of_test_are_found`, `requests_with_checks_are_found` | The selection of the requests. |
+| `a_data_file_repeats_the_run`, `scripts_use_the_iteration` | Rows, labels, the iteration functions, and the end of a run. |
+| `an_environment_file_gives_variables` | The file alone, with `--env`, and with a secret. |
+| `options_with_a_wrong_value` | The errors. |
+| `data/*` | Comparison with the Bruno CLI, with a data file, tags, and `--tests-only`. |

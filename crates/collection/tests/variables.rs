@@ -293,11 +293,13 @@ fn later_changes_replace_earlier_changes() {
         runtime: one("a", Some(json!(1))),
         environment: one("a", None),
         collection: one("a", Some(json!(1))),
+        iteration: Default::default(),
     };
     changes.extend(Changes {
         runtime: one("a", None),
         environment: one("a", Some(json!(2))),
         collection: one("b", Some(json!(3))),
+        iteration: Default::default(),
     });
     let start = Scopes {
         runtime: [("a".into(), json!(0))].into(),

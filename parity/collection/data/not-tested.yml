@@ -1,0 +1,14 @@
+info:
+  name: not-tested
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{baseUrl}}/data/not-tested/{{name}}/{{b}}"
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        // test("a", () => {});
+        const a = "test(1)"; /x/.test("x");

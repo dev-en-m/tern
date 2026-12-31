@@ -1460,6 +1460,7 @@ pub struct Item {
     pub path: PathBuf,
     pub name: String,
     pub seq: Option<u32>,
+    pub tags: Vec<String>,
     pub kind: ItemKind,
 }
 
@@ -1532,6 +1533,22 @@ fn load_dot_env(path: &Path, errors: &mut Vec<LoadError>) -> BTreeMap<String, St
         })
 }
 
+impl RequestInfo {
+    pub fn tags(&self) -> Vec<String> {
+        let tags = self.other.get("tags").and_then(Value::as_array);
+        let tags = tags.into_iter().flatten();
+        tags.filter_map(|tag| tag.as_str().map(String::from))
+            .collect()
+    }
+}
+
+pub fn load_environment(path: &Path) -> Result<Environment, LoadError> {
+    load_yaml::<Environment>(path).map(|environment| Environment {
+        path: path.to_path_buf(),
+        ..environment
+    })
+}
+
 fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -1540,15 +1557,7 @@ fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "yml"))
-        .filter_map(|p| {
-            load_yaml::<Environment>(&p)
-                .map(|environment| Environment {
-                    path: p,
-                    ..environment
-                })
-                .map_err(|e| errors.push(e))
-                .ok()
-        })
+        .filter_map(|p| load_environment(&p).map_err(|e| errors.push(e)).ok())
         .collect();
     environments.sort_by(|a, b| a.name.cmp(&b.name));
     environments
@@ -1596,6 +1605,7 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
                     .as_ref()
                     .and_then(|i| i.name.clone())
                     .unwrap_or_else(|| file_name.into_owned()),
+                tags: info.as_ref().map(RequestInfo::tags).unwrap_or_default(),
                 seq: info.and_then(|i| i.seq),
                 path,
                 kind: ItemKind::Folder(children, defaults.unwrap_or_default()),
@@ -1608,6 +1618,11 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
                 Ok(file) => items.push(Item {
                     name: name_of(file.info.as_ref(), &path),
                     seq: file.info.as_ref().and_then(|i| i.seq),
+                    tags: file
+                        .info
+                        .as_ref()
+                        .map(RequestInfo::tags)
+                        .unwrap_or_default(),
                     path,
                     kind: ItemKind::Request(Box::new(file)),
                 }),

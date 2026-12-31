@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 collection = { version = "1.7.0", path = "../collection" }
+csv = "1.4.0"
 engine = { version = "1.7.0", path = "../engine" }
 runner = { version = "1.7.0", path = "../runner" }
 script = { version = "1.7.0", path = "../script" }

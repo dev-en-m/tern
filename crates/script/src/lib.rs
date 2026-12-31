@@ -45,6 +45,7 @@ pub struct Info {
     pub environment: Option<String>,
     pub collection: String,
     pub folder: String,
+    pub iteration: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +306,7 @@ fn input(context: &Context) -> String {
             "environment": info.environment,
             "collection": info.collection,
             "folder": info.folder,
+            "iteration": info.iteration,
         },
         "req": {
             "method": context.request.method,
@@ -323,9 +325,10 @@ fn input(context: &Context) -> String {
             "folder": scopes.folder,
             "request": scopes.request,
             "runtime": scopes.runtime,
+            "iteration": scopes.iteration,
             "prompts": scopes.prompts,
         },
-        "changes": { "runtime": {}, "environment": {}, "collection": {} },
+        "changes": { "runtime": {}, "environment": {}, "collection": {}, "iteration": {} },
         "console": [],
         "tests": [],
         "earlier": earlier,
@@ -372,6 +375,7 @@ fn apply(state: &Value, context: &mut Context) {
         runtime: value_changes(&state["changes"]["runtime"]),
         environment: value_changes(&state["changes"]["environment"]),
         collection: value_changes(&state["changes"]["collection"]),
+        iteration: value_changes(&state["changes"]["iteration"]),
     };
     changes.apply(&mut context.scopes);
     context.changes.extend(changes);

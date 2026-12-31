@@ -20,7 +20,7 @@
   const variables = () => {
     const all = {};
     for (const name in scopes.process) all[`process.env.${name}`] = scopes.process[name];
-    for (const level of ["collection", "environment", "folder", "request", "runtime", "prompts"]) {
+    for (const level of ["collection", "environment", "folder", "request", "runtime", "iteration", "prompts"]) {
       Object.assign(all, scopes[level]);
     }
     for (const name in all) all[name] = __text(all[name]);
@@ -104,7 +104,21 @@
     skipRequest: () => { flow.skip = true; },
     stopExecution: () => { flow.stop = true; },
     setNextRequest: bru.setNextRequest,
+    iterationIndex: info.iteration?.[0],
+    totalIterations: info.iteration?.[1],
+    iterationData: {
+      get: (n) => copy(n ? own(scopes.iteration, n) : scopes.iteration),
+      has: (n) => Object.hasOwn(scopes.iteration, n),
+      set: (n, value) => {
+        const next = copy(value);
+        scopes.iteration[n] = next;
+        __s.changes.iteration[n] = next === undefined ? [] : [next];
+      },
+      unset: (n) => { delete scopes.iteration[n]; __s.changes.iteration[n] = []; },
+      stringify: () => JSON.stringify(scopes.iteration),
+    },
   };
+  writers.iteration = { set: bru.runner.iterationData.set, remove: bru.runner.iterationData.unset };
 
   const results = (rows) => {
     const count = (status) => rows.filter((row) => row.status === status).length;
@@ -418,8 +432,8 @@
     return response;
   };
   bru.runRequest = async (path) => {
-    const { runtime, environment, collection } = scopes;
-    const { response: r, changes, console } = host("run", { path: String(path), scopes: { runtime, environment, collection } });
+    const { runtime, environment, collection, iteration } = scopes;
+    const { response: r, changes, console } = host("run", { path: String(path), scopes: { runtime, environment, collection, iteration } });
     for (const scope in changes) {
       for (const [name, value] of Object.entries(changes[scope])) {
         if (value.length) writers[scope].set(name, value[0]);

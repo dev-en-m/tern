@@ -15,6 +15,7 @@ pub struct Scopes {
     pub folder: Values,
     pub request: Values,
     pub runtime: Values,
+    pub iteration: Values,
     pub prompts: BTreeMap<String, String>,
 }
 
@@ -27,6 +28,7 @@ impl Scopes {
             Some(&self.folder),
             Some(&self.request),
             Some(&self.runtime),
+            Some(&self.iteration),
         ];
         process_env
             .map(|(name, value)| (format!("process.env.{name}"), value.clone()))
@@ -47,12 +49,14 @@ pub struct Changes {
     pub runtime: ValueChanges,
     pub environment: ValueChanges,
     pub collection: ValueChanges,
+    pub iteration: ValueChanges,
 }
 
 impl Changes {
     pub fn apply(&self, scopes: &mut Scopes) {
         change_values(&mut scopes.runtime, &self.runtime);
         change_values(&mut scopes.collection, &self.collection);
+        change_values(&mut scopes.iteration, &self.iteration);
         if let Some(environment) = &mut scopes.environment {
             change_values(environment, &self.environment);
         }
@@ -62,6 +66,7 @@ impl Changes {
         self.runtime.extend(later.runtime);
         self.environment.extend(later.environment);
         self.collection.extend(later.collection);
+        self.iteration.extend(later.iteration);
     }
 }
 
