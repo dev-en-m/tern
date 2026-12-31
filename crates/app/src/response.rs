@@ -152,7 +152,14 @@ pub enum Tab {
     Timeline,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Save,
+    Example,
+}
+
 pub struct ResponseView {
+    pub can_be_example: bool,
     pub result: Result<Response, EngineError>,
     pub tests: Vec<Check>,
     pretty: Option<String>,
@@ -175,6 +182,7 @@ impl ResponseView {
             Err(_) => (None, String::new(), String::new()),
         };
         Self {
+            can_be_example: false,
             result,
             tests,
             pretty,
@@ -210,8 +218,9 @@ pub fn show_live(ui: &mut egui::Ui, response: &Response) -> bool {
     stop
 }
 
-pub fn show(ui: &mut egui::Ui, view: &mut ResponseView, timeline: &[&Entry]) -> bool {
+pub fn show(ui: &mut egui::Ui, view: &mut ResponseView, timeline: &[&Entry]) -> Option<Action> {
     let ResponseView {
+        can_be_example,
         result,
         tests,
         pretty,
@@ -236,11 +245,11 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView, timeline: &[&Entry]) -> 
                     history::list(ui, timeline.iter().copied(), false);
                 }
             });
-            return false;
+            return None;
         }
     };
     let large = response.body.len() > FORMAT_LIMIT;
-    let mut save_clicked = false;
+    let mut action = None;
     ui.colored_label(status_color(response.status), status_line(response));
     if let Some(error) = script_error {
         ui.colored_label(ui.visuals().error_fg_color, error.as_str());
@@ -249,7 +258,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView, timeline: &[&Entry]) -> 
     if find && *tab != Tab::Raw {
         *tab = Tab::Body;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.selectable_value(tab, Tab::Body, "Body");
         ui.selectable_value(tab, Tab::Headers, "Headers");
         ui.selectable_value(tab, Tab::Cookies, "Cookies");
@@ -257,7 +266,12 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView, timeline: &[&Entry]) -> 
         ui.selectable_value(tab, Tab::Tests, "Tests");
         ui.selectable_value(tab, Tab::Console, "Console");
         ui.selectable_value(tab, Tab::Timeline, "Timeline");
-        save_clicked = ui.button("Save response").clicked();
+        if ui.button("Save response").clicked() {
+            action = Some(Action::Save);
+        }
+        if *can_be_example && ui.button("Save as example").clicked() {
+            action = Some(Action::Example);
+        }
     });
     let has_text = !response.body.is_empty() && !large;
     if *tab == Tab::Raw || (*tab == Tab::Body && has_text) {
@@ -331,7 +345,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView, timeline: &[&Entry]) -> 
                 search.text(ui, 1, |ui| plain_job(ui, raw));
             }
         });
-    save_clicked
+    action
 }
 
 #[cfg(test)]
@@ -477,7 +491,9 @@ mod tests {
 
     fn harness(view: ResponseView) -> Harness<'static, (ResponseView, bool)> {
         Harness::new_ui_state(
-            |ui, (view, saved): &mut (ResponseView, bool)| *saved |= show(ui, view, &[]),
+            |ui, (view, saved): &mut (ResponseView, bool)| {
+                *saved |= show(ui, view, &[]) == Some(Action::Save);
+            },
             (view, false),
         )
     }
