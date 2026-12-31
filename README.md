@@ -130,13 +130,19 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | `--iteration-count <n>` | Run the requests this number of times. |
 | `--csv-file-path <file>` | Run the requests one time for each row. The columns are variables, and `bru.runner.iterationData` gives them to scripts. |
 | `--json-file-path <file>` | The same, with a JSON list of objects. |
+| `--parallel` | Run the iterations at the same time, 16 at most. Each iteration has its own variables and cookies. |
 | `--bail` | Stop after the first failure. |
 | `--delay <ms>` | Wait between requests. |
 | `--cacert <file>` | Trust the CA certificates in this PEM file. |
 | `--insecure` | Do not check TLS certificates. |
 | `--disable-cookies` | Do not store and send cookies between the requests of the run. |
 | `--reporter-junit <file>` | Write a JUnit report. |
-| `--reporter-json <file>` | Write a JSON report. |
+| `--reporter-json <file>` | Write a JSON report, with the requests and the responses. |
+| `--reporter-html <file>` | Write an HTML report, with the requests and the responses. |
+| `--reporter-skip-all-headers` | Leave the headers out of the JSON and HTML reports. |
+| `--reporter-skip-headers <a,b>` | Leave these headers out. |
+| `--reporter-skip-request-body`, `--reporter-skip-response-body` | Leave the request bodies or the response bodies out. |
+| `--reporter-skip-body` | Leave all bodies out. |
 
 | Exit code | Meaning |
 |---|---|
@@ -144,6 +150,7 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | 1 | One of them fails, or Tern supports none of the requests. |
 | 2 | The arguments or the collection are not valid. |
 
+- The reports hide the values of secret variables and of login headers, for example `Authorization` and `Cookie`. Other secret data in a body or a URL, for example a new token in a response, stays visible. Use the `--reporter-skip` options for such requests.
 - An HTTP status such as 404 is not a failure. Add an assertion to check the status.
 - Tern skips the requests that it does not support, for example gRPC. They do not fail the run.
 - The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow or implicit flow fails.

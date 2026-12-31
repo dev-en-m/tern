@@ -26,6 +26,7 @@ mod live;
 mod ntlm;
 mod oauth1;
 mod oauth2;
+mod sent;
 mod signed;
 
 pub use authorization::{Authorization, code_challenge, start_authorization};
@@ -36,6 +37,7 @@ pub use dynamic::iso_timestamp;
 pub use keys::{random_bytes, sign, verify};
 pub use live::Live;
 pub use oauth2::{TokenState, clear_token, get_token, token_state};
+pub use sent::{Sent, SentSlot, encoded_forms};
 pub use signed::aws_files;
 
 pub type Variables = BTreeMap<String, String>;
@@ -56,6 +58,7 @@ pub struct Options {
     pub cookies: Option<Cookies>,
     pub aws_files: Vec<PathBuf>,
     pub live: Option<Live>,
+    pub sent: Option<SentSlot>,
 }
 
 impl Default for Options {
@@ -71,6 +74,7 @@ impl Default for Options {
             cookies: None,
             aws_files: Vec::new(),
             live: None,
+            sent: None,
         }
     }
 }
@@ -431,14 +435,17 @@ fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> 
     })
 }
 
+fn part_values(entry: &MultipartEntry) -> &[String] {
+    match &entry.value {
+        MultipartValue::One(value) => std::slice::from_ref(value),
+        MultipartValue::Many(values) => values,
+    }
+}
+
 fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, EngineError> {
     let mut form = Form::new();
     for entry in entries.iter().filter(|e| enabled(e.disabled)) {
-        let values = match &entry.value {
-            MultipartValue::One(value) => std::slice::from_ref(value),
-            MultipartValue::Many(values) => values.as_slice(),
-        };
-        for value in values {
+        for value in part_values(entry) {
             let mut part = match entry.kind {
                 MultipartKind::Text => Part::text(value.clone()),
                 MultipartKind::File => {
@@ -598,11 +605,11 @@ pub fn send(
     let client = builder.redirect(redirect).build().map_err(request_error)?;
     let start = Instant::now();
     let first = client.request(method.clone(), url.clone());
-    let mut response = exchange(first, &http, base_dir, &options.aws_files)?;
+    let mut response = exchange(first, &http, base_dir, options)?;
     if let Some(answer) = digest::answer(&http, &method_text, &url, &response)? {
         http.headers.push(header("Authorization", answer));
         let request = client.request(method, response.url().clone());
-        response = exchange(request, &http, base_dir, &options.aws_files)?;
+        response = exchange(request, &http, base_dir, options)?;
     } else if ntlm {
         http.headers
             .retain(|h| !h.name.eq_ignore_ascii_case("authorization"));
@@ -610,20 +617,11 @@ pub fn send(
             let mut signed = http.clone();
             signed.headers.push(header("Authorization", message));
             let request = client.request(method.clone(), target.clone());
-            exchange(request, &signed, base_dir, &options.aws_files)
+            exchange(request, &signed, base_dir, options)
         })?;
     }
     let status = response.status();
-    let headers: Vec<(String, String)> = response
-        .headers()
-        .iter()
-        .map(|(k, v)| {
-            (
-                k.to_string(),
-                String::from_utf8_lossy(v.as_bytes()).into_owned(),
-            )
-        })
-        .collect();
+    let headers = sent::texts(response.headers());
     let mut result = Response {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or_default().to_string(),
@@ -652,7 +650,7 @@ fn exchange(
     request: RequestBuilder,
     http: &HttpDetails,
     base_dir: &Path,
-    aws_files: &[PathBuf],
+    options: &Options,
 ) -> Result<reqwest::blocking::Response, EngineError> {
     let has_content_type = http
         .headers
@@ -668,7 +666,10 @@ fn exchange(
     };
     let (client, request) = request.build_split();
     let mut request = request.map_err(request_error)?;
-    signed::sign(http, &mut request, base_dir, aws_files)?;
+    signed::sign(http, &mut request, base_dir, &options.aws_files)?;
+    if let Some(slot) = &options.sent {
+        *slot.lock().unwrap() = Some(Sent::new(&request, http));
+    }
     client.execute(request).map_err(request_error)
 }
 

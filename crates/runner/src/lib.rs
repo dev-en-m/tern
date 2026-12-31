@@ -47,6 +47,7 @@ impl Library {
     }
 }
 
+#[derive(Clone)]
 pub struct Job {
     pub name: String,
     pub label: String,

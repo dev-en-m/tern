@@ -1,19 +1,27 @@
 mod data;
+mod html;
 mod mask;
 mod report;
 
 use std::io::Write;
+use std::iter::Enumerate;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::vec::IntoIter;
 use std::{env, fs, io, thread};
 
 use collection::{Environment, Values, Variable, load_collection, load_environment};
 use engine::{Cookies, Tls};
 use runner::{JUMP_LIMIT, Job, Keychain, RunState};
 
+use html::Head;
 use mask::Mask;
-use report::{Entry, Totals};
+use report::{Entry, Skip, Totals};
+
+const PARALLEL_LIMIT: usize = 16;
 
 const USAGE: &str = "Usage: tern run <collection> [folder or request] [options]
 
@@ -27,6 +35,7 @@ Options:
   --iteration-count <n>    Run the requests this number of times.
   --csv-file-path <file>   Run the requests one time for each row of this file.
   --json-file-path <file>  Run the requests one time for each item of this file.
+  --parallel               Run the iterations at the same time.
   --bail                   Stop after the first failure.
   --delay <ms>             Wait between requests.
   --cacert <file>          Trust the CA certificates in this PEM file.
@@ -34,6 +43,13 @@ Options:
   --disable-cookies        Do not store and send cookies.
   --reporter-junit <file>  Write a JUnit report.
   --reporter-json <file>   Write a JSON report.
+  --reporter-html <file>   Write an HTML report.
+  --reporter-skip-all-headers
+                           Leave the headers out of the JSON and HTML reports.
+  --reporter-skip-headers <a,b>
+                           Leave these headers out.
+  --reporter-skip-request-body, --reporter-skip-response-body, --reporter-skip-body
+                           Leave the request bodies, the response bodies or both out.
   -h, --help               Show this text.
   --version                Show the version.
 
@@ -52,12 +68,15 @@ struct Args {
     iterations: Option<usize>,
     data: Option<(String, bool)>,
     env_vars: Vec<(String, String)>,
+    parallel: bool,
     bail: bool,
     delay: Duration,
     tls: Tls,
     disable_cookies: bool,
     junit: Option<String>,
     json: Option<String>,
+    html: Option<String>,
+    skip: Skip,
 }
 
 fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -75,14 +94,23 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             Some((flag, value)) => (flag.to_string(), Some(value.to_string())),
             None => (word, None),
         };
-        if ["--bail", "--insecure", "--disable-cookies", "--tests-only"].contains(&flag.as_str()) {
+        let switch = match flag.as_str() {
+            "--bail" => Some(&mut args.bail),
+            "--parallel" => Some(&mut args.parallel),
+            "--insecure" => Some(&mut args.tls.insecure),
+            "--disable-cookies" => Some(&mut args.disable_cookies),
+            "--tests-only" => Some(&mut args.tests_only),
+            "--reporter-skip-all-headers" => Some(&mut args.skip.all_headers),
+            "--reporter-skip-request-body" => Some(&mut args.skip.request_body),
+            "--reporter-skip-response-body" => Some(&mut args.skip.response_body),
+            "--reporter-skip-body" => Some(&mut args.skip.body),
+            _ => None,
+        };
+        if let Some(switch) = switch {
             if inline.is_some() {
                 return Err(format!("{flag} takes no value."));
             }
-            args.bail |= flag == "--bail";
-            args.tls.insecure |= flag == "--insecure";
-            args.disable_cookies |= flag == "--disable-cookies";
-            args.tests_only |= flag == "--tests-only";
+            *switch = true;
             continue;
         }
         if ![
@@ -98,6 +126,8 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--cacert",
             "--reporter-junit",
             "--reporter-json",
+            "--reporter-html",
+            "--reporter-skip-headers",
         ]
         .contains(&flag.as_str())
         {
@@ -133,7 +163,9 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--cacert" => args.tls.ca_certificate = Some(value.into()),
             "--reporter-junit" => args.junit = Some(value),
-            _ => args.json = Some(value),
+            "--reporter-json" => args.json = Some(value),
+            "--reporter-html" => args.html = Some(value),
+            _ => args.skip.headers.extend(tags(&value)),
         }
     }
     let mut places = places.into_iter();
@@ -239,26 +271,28 @@ fn say(text: &str) {
     let _ = writeln!(io::stdout(), "{text}");
 }
 
-fn show(entry: &Entry) {
+fn show(entry: &Entry, warnings: &[String]) {
     let time = entry
         .duration
         .map(|d| format!(" ({} ms)", d.as_millis()))
         .unwrap_or_default();
-    say(&format!("{}: {}{time}", entry.label, entry.status));
+    let mut lines = vec![format!("{}: {}{time}", entry.label, entry.status)];
     for line in &entry.console {
-        say(&format!("  {}: {}", line.level.word(), line.text));
+        lines.push(format!("  {}: {}", line.level.word(), line.text));
     }
     for test in &entry.tests {
-        match &test.failure {
-            None => say(&format!("  ✓ {}", test.name)),
-            Some(message) => say(&format!("  ✗ {}. {message}", test.name)),
-        }
+        lines.push(match &test.failure {
+            None => format!("  ✓ {}", test.name),
+            Some(message) => format!("  ✗ {}. {message}", test.name),
+        });
     }
+    lines.extend(warnings.iter().map(|text| format!("  warning: {text}")));
+    say(&lines.join("\n"));
 }
 
-fn write(path: Option<String>, text: impl Fn() -> String) -> Result<(), String> {
+fn write(path: &Option<String>, text: impl Fn() -> String) -> Result<(), String> {
     match path {
-        Some(path) => fs::write(&path, text()).map_err(|e| format!("Could not write {path}: {e}")),
+        Some(path) => fs::write(path, text()).map_err(|e| format!("Could not write {path}: {e}")),
         None => Ok(()),
     }
 }
@@ -282,59 +316,136 @@ fn run(args: Args) -> Result<bool, String> {
     if let Some(warning) = warning {
         say(&format!("warning: {warning}"));
     }
-    let mut mask = Mask::new(&environment);
     let mut jobs = runner::jobs(&collection, &scope, Some(&environment), &Default::default());
     jobs.retain(|job| args.selects(job));
     if jobs.is_empty() {
         return Err("No requests to run.".into());
     }
-    let cookies = (!args.disable_cookies).then(Cookies::default);
-    jobs.iter_mut()
-        .for_each(|job| job.set_network(&args.tls, cookies.as_ref()));
-    let mut state = RunState {
-        in_command: true,
-        iterations: rows.len(),
-        ..Default::default()
+    let run = Run {
+        args: &args,
+        root: &root,
+        jobs: &jobs,
+        total: rows.len(),
+        rows: Mutex::new(rows.into_iter().enumerate()),
+        mask: Mutex::new(Mask::new(&environment)),
+        stopped: AtomicBool::new(false),
+        endless: AtomicBool::new(false),
     };
-    let mut entries: Vec<Entry> = Vec::new();
-    let total = rows.len();
-    for (iteration, row) in rows.into_iter().enumerate() {
-        state.start_iteration(iteration, row);
-        let mut next = Some(0);
-        let mut stop = false;
-        while let Some(index) = next {
-            let job = &jobs[index];
-            if !entries.is_empty() {
-                thread::sleep(args.delay);
-            }
-            let label = match total {
-                1 => job.label.clone(),
-                _ => format!("[{}/{total}] {}", iteration + 1, job.label),
-            };
-            let warning = runner::unused_message(job.unused());
-            let result = runner::run_job(job, &root, &mut state);
-            mask.add_changes(&state.changes.environment);
-            let flow = result.as_ref().map(|outcome| outcome.flow.clone());
-            let flow = flow.unwrap_or_default();
-            let step = runner::next_job(&jobs, index, &flow, &mut state);
-            let entry = Entry::new(label, result, &mask);
-            show(&entry);
-            for warning in [warning, step.warning].into_iter().flatten() {
-                say(&format!("  warning: {}", mask.apply(&warning)));
-            }
-            stop = flow.stop || (args.bail && entry.failed()) || state.jumps > JUMP_LIMIT;
-            next = step.index.filter(|_| !stop);
-            entries.push(entry);
-        }
-        if stop {
-            break;
-        }
-    }
+    let entries = run.all()?;
     let totals = Totals::new(&entries);
     say(&totals.to_string());
-    write(args.junit, || report::junit(&entries))?;
-    write(args.json, || report::json(&entries, &totals))?;
-    Ok(totals.failed == 0 && totals.passed > 0 && state.jumps <= JUMP_LIMIT)
+    let info = collection.root_file.info.as_ref();
+    let head = Head {
+        collection: info.and_then(|i| i.name.as_deref()).unwrap_or("Tern"),
+        environment: &environment.name,
+        time: &now(),
+    };
+    write(&args.junit, || report::junit(&entries))?;
+    write(&args.json, || report::json(&entries, &totals))?;
+    write(&args.html, || html::html(&entries, &totals, &head))?;
+    Ok(totals.failed == 0 && totals.passed > 0 && !run.endless.into_inner())
+}
+
+fn now() -> String {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    engine::iso_timestamp(time.unwrap_or_default().as_millis() as u64)
+}
+
+struct Run<'a> {
+    args: &'a Args,
+    root: &'a Path,
+    jobs: &'a [Job],
+    total: usize,
+    rows: Mutex<Enumerate<IntoIter<Values>>>,
+    mask: Mutex<Mask>,
+    stopped: AtomicBool,
+    endless: AtomicBool,
+}
+
+impl Run<'_> {
+    fn all(&self) -> Result<Vec<Entry>, String> {
+        let workers = if self.args.parallel {
+            self.total.min(PARALLEL_LIMIT)
+        } else {
+            1
+        };
+        let mut done = thread::scope(|scope| {
+            let mut threads = Vec::new();
+            for _ in 0..workers {
+                let builder = thread::Builder::new().stack_size(runner::STACK_SIZE);
+                let thread = builder.spawn_scoped(scope, || self.work());
+                threads.push(thread.map_err(|e| e.to_string())?);
+            }
+            let done = threads.into_iter().flat_map(|t| t.join().unwrap());
+            Ok::<Vec<_>, String>(done.collect())
+        })?;
+        done.sort_by_key(|(iteration, _)| *iteration);
+        Ok(done.into_iter().map(|(_, entry)| entry).collect())
+    }
+
+    fn start(&self) -> (Vec<Job>, RunState) {
+        let cookies = (!self.args.disable_cookies).then(Cookies::default);
+        let mut jobs = self.jobs.to_vec();
+        for job in &mut jobs {
+            job.set_network(&self.args.tls, cookies.as_ref());
+        }
+        let state = RunState {
+            in_command: true,
+            iterations: self.total,
+            ..Default::default()
+        };
+        (jobs, state)
+    }
+
+    fn work(&self) -> Vec<(usize, Entry)> {
+        let mut entries = Vec::new();
+        let (mut jobs, mut state) = self.start();
+        while !self.stopped.load(Ordering::Relaxed) {
+            let Some((iteration, row)) = self.rows.lock().unwrap().next() else {
+                break;
+            };
+            if self.args.parallel {
+                (jobs, state) = self.start();
+            }
+            state.start_iteration(iteration, row);
+            let mut next = Some(0);
+            while let Some(index) = next {
+                if !entries.is_empty() {
+                    thread::sleep(self.args.delay);
+                }
+                let (entry, following) = self.request(&jobs, index, &mut state);
+                entries.push((iteration, entry));
+                next = following.filter(|_| !self.stopped.load(Ordering::Relaxed));
+            }
+        }
+        entries
+    }
+
+    fn request(&self, jobs: &[Job], index: usize, state: &mut RunState) -> (Entry, Option<usize>) {
+        let job = &jobs[index];
+        let label = match self.total {
+            1 => job.label.clone(),
+            total => format!("[{}/{total}] {}", state.iteration + 1, job.label),
+        };
+        let result = runner::run_job(job, self.root, state);
+        let flow = result.as_ref().map(|outcome| outcome.flow.clone());
+        let flow = flow.unwrap_or_default();
+        let step = runner::next_job(jobs, index, &flow, state);
+        let mut mask = self.mask.lock().unwrap();
+        mask.add_changes(&state.changes.environment);
+        let entry = Entry::new(label, result, &self.args.skip, &mask);
+        let warnings = [runner::unused_message(job.unused()), step.warning];
+        let warnings = warnings.into_iter().flatten();
+        show(
+            &entry,
+            &warnings.map(|w| mask.apply(&w)).collect::<Vec<_>>(),
+        );
+        let endless = state.jumps > JUMP_LIMIT;
+        self.endless.fetch_or(endless, Ordering::Relaxed);
+        let stop = flow.stop || endless || (self.args.bail && entry.failed());
+        self.stopped.fetch_or(stop, Ordering::Relaxed);
+        (entry, step.index)
+    }
 }
 
 fn main() -> ExitCode {

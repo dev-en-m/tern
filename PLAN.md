@@ -1760,7 +1760,7 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 | 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Done |
 | 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Done |
 | 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and an environment file. | Done |
-| 7 | `feature/run-reports` | `tern run`: HTML report, parallel iterations, and options that remove headers and bodies from the reports. | Open |
+| 7 | `feature/run-reports` | `tern run`: HTML report, parallel iterations, and options that remove headers and bodies from the reports. | Done |
 
 The owner added one more item, `feature/app-bundle`, between target 1 and target 2 (done): the release build has no debug symbols (`strip = true`), and `crates/app/bundle.sh` makes `Tern.app`. The program is 22.8 MB in place of 28.6 MB. The script uses only macOS tools, and it checks the property list and the signature. A signature from Apple needs a paid developer account, so it is not a part of this item.
 
@@ -1901,3 +1901,24 @@ Design of target 6, run options:
 | `an_environment_file_gives_variables` | The file alone, with `--env`, and with a secret. |
 | `options_with_a_wrong_value` | The errors. |
 | `data/*` | Comparison with the Bruno CLI, with a data file, tags, and `--tests-only`. |
+
+Design of target 7, run reports:
+
+- `--reporter-html <file>` writes one HTML file with no script and no link to other files. It shows the totals, and for each request the tests, the error, the sent request and the response. A switch shows only the failed requests.
+- The JSON report gets `request` (method, URL, headers, body) and `response` (status, headers, body, size) for each request. The JUnit report does not change.
+- `engine` records the request that it sends, after variables, scripts and auth. After a login with Digest or NTLM, this is the last request. Cookies that the HTTP library adds are not in it.
+- A multipart body is a list of its fields. A body that is not UTF-8 text is replaced by its size.
+- `Mask` hides the values of secret variables, also in their URL-encoded form. The values of login headers, for example `Authorization` and `Cookie`, are always hidden. The list is the same as in Bruno.
+- `--reporter-skip-all-headers`, `--reporter-skip-headers <a,b>`, `--reporter-skip-request-body`, `--reporter-skip-response-body` and `--reporter-skip-body` remove these parts from the JSON and HTML reports. The names are the same as in Bruno. In Bruno the header names have spaces between them, not commas.
+- `--parallel` runs the iterations at the same time, 16 at most. Bruno has no limit.
+- Each parallel iteration has its own runtime variables, changed variables and cookies. In Bruno the iterations share them, so one iteration can change the values of another one.
+- The output of a request is written in one piece. The reports have the order of the iterations.
+- A failure with `--bail`, `bru.runner.stopExecution()` and the limit of jumps stop all parallel iterations. A request that is already sent finishes. Bruno aborts it.
+
+| Test | What it checks |
+|---|---|
+| `the_sent_request_is_recorded` | The recorded request, with auth, with a multipart body, and without an answer. |
+| `reports_contain_the_messages` | Both reports, the hidden values, and a body that is not text. |
+| `reports_leave_out_parts` | Each option that removes headers or bodies. |
+| `parallel_iterations_run_at_the_same_time` | Two requests that wait for each other, separate variables and cookies, and the order. |
+| `a_failure_stops_parallel_iterations` | `--bail`, and the limit of 16. |
