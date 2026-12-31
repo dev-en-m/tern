@@ -10,8 +10,13 @@ pub type Other = BTreeMap<String, Value>;
 
 mod curl;
 mod graphql;
+mod scopes;
 
 pub use curl::from_curl;
+use scopes::typed_value;
+pub use scopes::{
+    Changes, Scopes, ValueChanges, Values, change_values, change_variables, json_text,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {
@@ -213,16 +218,19 @@ pub fn is_supported_action(action: &Value) -> bool {
     action["type"] == "set-variable" && action["phase"] == "after-response"
 }
 
+fn chosen(variants: &[Value]) -> Option<&Value> {
+    variants
+        .iter()
+        .find(|v| v.get("selected") == Some(&Value::Bool(true)))
+        .or(variants.first())
+        .and_then(|v| v.get("value"))
+}
+
 fn value_text(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
         Value::String(text) => Some(text.clone()),
-        Value::Array(variants) => variants
-            .iter()
-            .find(|v| v.get("selected") == Some(&Value::Bool(true)))
-            .or(variants.first())
-            .and_then(|v| v.get("value"))
-            .and_then(value_text),
+        Value::Array(variants) => chosen(variants).and_then(value_text),
         Value::Object(typed) => typed.get("data").and_then(value_text),
         other => Some(other.to_string()),
     }
@@ -1023,6 +1031,13 @@ fn merge_headers(
     }
 }
 
+pub fn variable_values(list: &[Variable]) -> Values {
+    list.iter()
+        .filter(|v| v.disabled != Some(true))
+        .filter_map(|v| Some((v.name.clone()?, v.value.as_ref().and_then(typed_value)?)))
+        .collect()
+}
+
 impl Collection {
     pub fn snapshot(&self) -> Collection {
         Collection {
@@ -1327,31 +1342,37 @@ impl Collection {
         environment: Option<&Environment>,
         request: &RequestFile,
     ) -> BTreeMap<String, String> {
-        let mut variables: BTreeMap<String, String> = self
-            .process_env
-            .iter()
-            .map(|(name, value)| (format!("process.env.{name}"), value.clone()))
-            .collect();
-        let mut add = |list: &[Variable]| {
-            for v in list.iter().filter(|v| v.disabled != Some(true)) {
-                if let (Some(name), Some(text)) = (&v.name, v.text()) {
-                    variables.insert(name.clone(), text);
-                }
-            }
-        };
-        if let Some(defaults) = &self.root_file.request {
-            add(&defaults.variables);
+        self.scopes(path, environment, request).texts()
+    }
+
+    pub fn scopes(
+        &self,
+        path: &Path,
+        environment: Option<&Environment>,
+        request: &RequestFile,
+    ) -> Scopes {
+        let collection = self.root_file.request.as_ref();
+        Scopes {
+            process_env: self.process_env.clone(),
+            collection: variable_values(collection.map_or(&[], |defaults| &defaults.variables)),
+            environment: environment.map(|e| variable_values(&e.variables)),
+            folder: self
+                .folders(path)
+                .into_iter()
+                .flat_map(|(_, defaults)| variable_values(&defaults.variables))
+                .collect(),
+            request: variable_values(request.runtime.as_ref().map_or(&[], |r| &r.variables)),
+            ..Default::default()
         }
-        if let Some(environment) = environment {
-            add(&environment.variables);
+    }
+
+    pub fn change_variables(&mut self, changes: &ValueChanges) -> Result<(), SaveError> {
+        if changes.is_empty() {
+            return Ok(());
         }
-        for (_, defaults) in self.folders(path) {
-            add(&defaults.variables);
-        }
-        if let Some(runtime) = &request.runtime {
-            add(&runtime.variables);
-        }
-        variables
+        let defaults = self.root_file.request.get_or_insert_default();
+        change_variables(&mut defaults.variables, changes, &Default::default());
+        save_info(&self.root.join("opencollection.yml"), &self.root_file)
     }
 
     pub fn find(&self, path: &Path) -> Option<&RequestFile> {
@@ -1439,6 +1460,7 @@ pub struct Item {
     pub path: PathBuf,
     pub name: String,
     pub seq: Option<u32>,
+    pub tags: Vec<String>,
     pub kind: ItemKind,
 }
 
@@ -1511,6 +1533,22 @@ fn load_dot_env(path: &Path, errors: &mut Vec<LoadError>) -> BTreeMap<String, St
         })
 }
 
+impl RequestInfo {
+    pub fn tags(&self) -> Vec<String> {
+        let tags = self.other.get("tags").and_then(Value::as_array);
+        let tags = tags.into_iter().flatten();
+        tags.filter_map(|tag| tag.as_str().map(String::from))
+            .collect()
+    }
+}
+
+pub fn load_environment(path: &Path) -> Result<Environment, LoadError> {
+    load_yaml::<Environment>(path).map(|environment| Environment {
+        path: path.to_path_buf(),
+        ..environment
+    })
+}
+
 fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -1519,15 +1557,7 @@ fn load_environments(dir: &Path, errors: &mut Vec<LoadError>) -> Vec<Environment
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "yml"))
-        .filter_map(|p| {
-            load_yaml::<Environment>(&p)
-                .map(|environment| Environment {
-                    path: p,
-                    ..environment
-                })
-                .map_err(|e| errors.push(e))
-                .ok()
-        })
+        .filter_map(|p| load_environment(&p).map_err(|e| errors.push(e)).ok())
         .collect();
     environments.sort_by(|a, b| a.name.cmp(&b.name));
     environments
@@ -1575,6 +1605,7 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
                     .as_ref()
                     .and_then(|i| i.name.clone())
                     .unwrap_or_else(|| file_name.into_owned()),
+                tags: info.as_ref().map(RequestInfo::tags).unwrap_or_default(),
                 seq: info.and_then(|i| i.seq),
                 path,
                 kind: ItemKind::Folder(children, defaults.unwrap_or_default()),
@@ -1587,6 +1618,11 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
                 Ok(file) => items.push(Item {
                     name: name_of(file.info.as_ref(), &path),
                     seq: file.info.as_ref().and_then(|i| i.seq),
+                    tags: file
+                        .info
+                        .as_ref()
+                        .map(RequestInfo::tags)
+                        .unwrap_or_default(),
                     path,
                     kind: ItemKind::Request(Box::new(file)),
                 }),

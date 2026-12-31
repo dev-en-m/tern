@@ -190,3 +190,19 @@ fn find_returns_request_by_path() {
     assert!(collection.find(&fixture("sample/auth")).is_none());
     assert!(collection.find(&fixture("sample/missing.yml")).is_none());
 }
+
+#[test]
+fn items_have_their_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("opencollection.yml"), "info: {name: T}\n").unwrap();
+    let folder = dir.path().join("f");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("folder.yml"), "info: {name: f, tags: [a, 5]}\n").unwrap();
+    fs::write(folder.join("r.yml"), "info: {name: r, tags: [b]}\n").unwrap();
+    fs::write(folder.join("s.yml"), "http: {url: x}\n").unwrap();
+    let collection = load_collection(dir.path()).unwrap();
+    assert_eq!(collection.items[0].tags, ["a"]);
+    let requests = children(&collection.items, "f");
+    assert_eq!(requests[0].tags, ["b"]);
+    assert!(requests[1].tags.is_empty());
+}

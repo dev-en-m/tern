@@ -3,6 +3,7 @@ use std::path::Path;
 use collection::HttpDetails;
 use engine::{Cookies, Options, send};
 use httpmock::prelude::*;
+use serde_json::json;
 
 fn options(cookies: &Cookies) -> Options {
     Options {
@@ -113,4 +114,60 @@ fn stored_cookies_are_listed_and_deleted() {
     assert!(cookies.rows()[2].expires.ends_with(" UTC"));
     cookies.clear();
     assert!(cookies.rows().is_empty());
+}
+
+#[test]
+fn scripts_change_cookies() {
+    let cookies = Cookies::default();
+    let call = |name: &str, input: serde_json::Value| cookies.from_script(name, &input);
+    let names = |url: &str| -> Vec<String> {
+        let found = call("cookies.get", json!({ "url": url })).unwrap();
+        let found = found.as_array().unwrap().iter();
+        found
+            .map(|c| {
+                format!(
+                    "{}={}",
+                    c["key"].as_str().unwrap(),
+                    c["value"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    let set = json!({"url": "api.example.com/a/b", "cookies": [
+        {"key": "a", "value": "1"},
+        {"key": "a", "value": "2", "path": "/"},
+        {"key": "a", "value": "3", "path": "/a/b"},
+        {"key": "__Host-h", "value": "4", "path": "/"},
+        {"key": "wide", "value": "5", "domain": "example.com", "path": "/", "expires": 1900000000000i64},
+        {"key": "wrong", "value": "6", "domain": "other.com"},
+        {"key": "old", "value": "7", "maxAge": -1},
+        {"key": "safe", "value": "8", "path": "/", "secure": true, "httpOnly": true},
+    ]});
+    call("cookies.set", set).unwrap();
+    let all = ["a=3", "a=1", "a=2", "__Host-h=4", "wide=5"];
+    assert_eq!(names("http://api.example.com/a/b"), all);
+    assert_eq!(names("http://www.example.com"), ["wide=5"]);
+    assert_eq!(names("http://sub.api.example.com"), ["a=2", "wide=5"]);
+    let safe = call("cookies.get", json!({"url": "https://api.example.com"})).unwrap();
+    let safe = safe.as_array().unwrap();
+    let safe = safe.iter().find(|c| c["key"] == "safe").unwrap();
+    let expected = json!({"key": "safe", "value": "8", "domain": "api.example.com", "path": "/", "secure": true, "httpOnly": true, "expires": null});
+    assert_eq!(*safe, expected);
+    let wide = call("cookies.get", json!({"url": "http://example.com"})).unwrap();
+    assert_eq!(wide[0]["expires"], 1900000000000i64);
+    let url = "http://api.example.com/a/b";
+    call("cookies.delete", json!({"url": url, "name": "a"})).unwrap();
+    assert_eq!(names(url), ["a=1", "a=2", "__Host-h=4", "wide=5"]);
+    call("cookies.delete", json!({ "url": url })).unwrap();
+    assert!(names(url).is_empty());
+    call("cookies.clear", json!({})).unwrap();
+    assert!(names("https://api.example.com").is_empty());
+    call(
+        "cookies.set",
+        json!({"url": "http://127.0.0.1", "cookies": [{"key": "ip"}]}),
+    )
+    .unwrap();
+    assert_eq!(names("http://127.0.0.1/x"), ["ip="]);
+    let error = call("cookies.get", json!({"url": "http://"})).unwrap_err();
+    assert!(error.starts_with("The URL is not valid"), "{error}");
 }

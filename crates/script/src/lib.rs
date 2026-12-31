@@ -1,11 +1,16 @@
-use std::collections::BTreeMap;
+mod native;
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::thread;
 use std::time::{Duration, Instant};
 
+use collection::{Changes, Scopes, ValueChanges};
 use rquickjs::context::EvalOptions;
-use rquickjs::{CatchResultExt, CaughtError, Coerced, Context as JsContext, Ctx, Promise, Runtime};
+use rquickjs::{
+    CatchResultExt, CaughtError, Coerced, Context as JsContext, Ctx, Function, Promise, Runtime,
+};
 use serde_json::{Value, json};
-
-pub type Map = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Request {
@@ -13,14 +18,34 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    pub timeout_ms: u64,
+    pub max_redirects: Option<u64>,
+    pub raw_response: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Response {
     pub status: u16,
+    pub status_text: String,
+    pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    pub bytes: Rc<[u8]>,
     pub time_ms: u64,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Info {
+    pub name: String,
+    pub tags: Vec<String>,
+    pub auth: String,
+    pub mode: String,
+    pub path_params: Vec<(String, String)>,
+    pub environment: Option<String>,
+    pub collection: String,
+    pub folder: String,
+    pub iteration: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,22 +55,44 @@ pub enum Level {
     Error,
 }
 
+impl Level {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Log => "log",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsoleLine {
     pub level: Level,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Flow {
+    pub skip: bool,
+    pub stop: bool,
+    pub next: Option<Option<String>>,
+}
+
+pub type Host = Rc<dyn Fn(&str, &Value) -> Result<Value, String>>;
+
+#[derive(Clone, Default)]
 pub struct Context {
+    pub host: Option<Host>,
+    pub info: Info,
     pub request: Request,
     pub response: Option<Response>,
-    pub runtime: Map,
-    pub environment: Option<Map>,
-    pub env_changes: Map,
-    pub process_env: Map,
+    pub scopes: Scopes,
+    pub changes: Changes,
     pub console: Vec<ConsoleLine>,
     pub tests: Vec<Check>,
+    pub phase_start: usize,
+    pub assertions: Vec<Value>,
+    pub flow: Flow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +109,16 @@ pub enum Outcome {
     Unsupported,
 }
 
+impl Outcome {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     pub name: String,
@@ -76,10 +133,17 @@ pub struct ScriptError {
 }
 
 pub const TIME_LIMIT: Duration = Duration::from_secs(5);
+const SLEEP_LIMIT: Duration = Duration::from_secs(60);
 
 const SHOWN: usize = 200;
 
 const CHAI: &str = include_str!("../vendor/chai.js");
+
+const LIBRARIES: &str = include_str!("../vendor/libraries.js");
+
+const STATE: &str = "JSON.stringify(__s, (_, v) => (typeof v === 'string' ? v.toWellFormed() : v))";
+
+const FUNCTIONS: &str = include_str!("functions.js");
 
 const CHECKS: &str = r#"
 const literal = (t) => {
@@ -153,7 +217,7 @@ pub fn check(assertions: &[Assertion], context: &Context) -> Result<Vec<Check>, 
         tests: Vec::new(),
         ..context.clone()
     };
-    execute(CHECKS, &json!(list).to_string(), &mut context, TIME_LIMIT)?;
+    Machine::new(&context, &json!(list).to_string(), TIME_LIMIT).run(CHECKS, &mut context)?;
     Ok(context.tests)
 }
 
@@ -166,19 +230,15 @@ const __s = JSON.parse(__input);
 const __text = (v) => (typeof v === "string" ? v : JSON.stringify(v));
 const __parse = (t) => { try { return JSON.parse(t); } catch (e) { return t; } };
 const __short = (t) => { const c = [...t]; return c.length > __shown ? c.slice(0, __shown).join("") + "…" : t; };
+const __name = (n) => {
+  if (!n) throw new Error("A variable needs a name.");
+  if (!/^[\w-.]*$/.test(n)) {
+    throw new Error(`Variable name: "${n}" contains invalid characters! Names must only contain alpha-numeric characters, "-", "_", "."`);
+  }
+};
 const __print = (level) => (...a) => { __s.console.push([level, a.map(__text).join(" ")]); };
 globalThis.console = { log: __print("log"), info: __print("log"), warn: __print("warn"), error: __print("error") };
-globalThis.bru = {
-  getVar: (n) => __s.vars[n],
-  setVar: (n, v) => { __s.vars[n] = __text(v); },
-  getEnvVar: (n) => (__s.env ? __s.env[n] : undefined),
-  setEnvVar: (n, v) => {
-    if (!__s.env) throw new Error("No environment is selected.");
-    __s.env[n] = __text(v);
-    __s.envChanges[n] = __text(v);
-  },
-  getProcessEnv: (n) => __s.process[n],
-};
+globalThis.bru = {};
 const __find = (n) => __s.req.headers.findIndex((h) => h[0].toLowerCase() === String(n).toLowerCase());
 globalThis.req = {
   getUrl: () => __s.req.url,
@@ -199,6 +259,7 @@ const __chai = () => {
   (0, eval)(__chaiSource);
   globalThis.expect = chai.expect;
   globalThis.assert = chai.assert;
+  chai.use(__checks);
 };
 for (const name of ["expect", "assert"]) {
   Object.defineProperty(globalThis, name, { configurable: true, get: () => { __chai(); return globalThis[name]; } });
@@ -211,17 +272,6 @@ globalThis.test = async (name, fn) => {
     __s.tests.push([String(name), String(e && e.message !== undefined ? e.message : e), "failed"]);
   }
 };
-if (__s.res) {
-  const r = __s.res;
-  globalThis.res = {
-    status: r.status, headers: r.headers, body: __parse(r.body), responseTime: r.time,
-    getStatus: () => r.status,
-    getHeader: (n) => r.headers[String(n).toLowerCase()],
-    getHeaders: () => r.headers,
-    getBody: () => __parse(r.body),
-    getResponseTime: () => r.time,
-  };
-}
 "#;
 
 fn pairs(list: &[(String, String)]) -> Value {
@@ -230,37 +280,72 @@ fn pairs(list: &[(String, String)]) -> Value {
 
 fn input(context: &Context) -> String {
     let response = context.response.as_ref().map(|r| {
-        let headers: serde_json::Map<String, Value> = r
-            .headers
-            .iter()
-            .map(|(k, v)| (k.to_lowercase(), Value::String(v.clone())))
-            .collect();
-        json!({"status": r.status, "headers": headers, "body": r.body, "time": r.time_ms})
+        json!({
+            "status": r.status,
+            "statusText": r.status_text,
+            "url": r.url,
+            "headers": pairs(&r.headers),
+            "body": r.body,
+            "time": r.time_ms,
+            "size": r.size,
+        })
     });
+    let info = &context.info;
+    let scopes = &context.scopes;
+    let earlier = context.tests.iter().skip(context.phase_start);
+    let earlier: Vec<_> = earlier
+        .map(|test| json!([test.name, test.detail, test.outcome.word()]))
+        .collect();
     json!({
+        "info": {
+            "name": info.name,
+            "tags": info.tags,
+            "auth": info.auth,
+            "mode": info.mode,
+            "pathParams": pairs(&info.path_params),
+            "environment": info.environment,
+            "collection": info.collection,
+            "folder": info.folder,
+            "iteration": info.iteration,
+        },
         "req": {
             "method": context.request.method,
             "url": context.request.url,
             "headers": pairs(&context.request.headers),
             "body": context.request.body,
+            "timeout": context.request.timeout_ms,
+            "maxRedirects": context.request.max_redirects,
+            "raw": context.request.raw_response,
         },
         "res": response,
-        "vars": context.runtime,
-        "env": context.environment,
-        "envChanges": context.env_changes,
-        "process": context.process_env,
+        "scopes": {
+            "process": scopes.process_env,
+            "collection": scopes.collection,
+            "environment": scopes.environment,
+            "folder": scopes.folder,
+            "request": scopes.request,
+            "runtime": scopes.runtime,
+            "iteration": scopes.iteration,
+            "prompts": scopes.prompts,
+        },
+        "changes": { "runtime": {}, "environment": {}, "collection": {}, "iteration": {} },
         "console": [],
         "tests": [],
+        "earlier": earlier,
+        "assertions": context.assertions,
+        "flow": {
+            "skip": context.flow.skip,
+            "stop": context.flow.stop,
+            "next": context.flow.next.as_ref().map(|name| [name]),
+        },
     })
     .to_string()
 }
 
-fn strings(value: &Value) -> Map {
-    value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+fn value_changes(changes: &Value) -> ValueChanges {
+    let changes = changes.as_object().into_iter().flatten();
+    changes
+        .map(|(name, value)| (name.clone(), value.get(0).cloned()))
         .collect()
 }
 
@@ -280,9 +365,28 @@ fn apply(state: &Value, context: &mut Context) {
         })
         .collect();
     context.request.body = request["body"].as_str().map(String::from);
-    context.runtime = strings(&state["vars"]);
-    context.environment = state["env"].is_object().then(|| strings(&state["env"]));
-    context.env_changes = strings(&state["envChanges"]);
+    context.request.timeout_ms = request["timeout"].as_u64().unwrap_or_default();
+    context.request.max_redirects = request["maxRedirects"].as_u64();
+    context.request.raw_response = request["raw"] == Value::Bool(true);
+    if let Some(response) = &mut context.response {
+        response.body = state["res"]["body"].as_str().unwrap_or_default().into();
+    }
+    let changes = Changes {
+        runtime: value_changes(&state["changes"]["runtime"]),
+        environment: value_changes(&state["changes"]["environment"]),
+        collection: value_changes(&state["changes"]["collection"]),
+        iteration: value_changes(&state["changes"]["iteration"]),
+    };
+    changes.apply(&mut context.scopes);
+    context.changes.extend(changes);
+    let flow = &state["flow"];
+    context.flow = Flow {
+        skip: flow["skip"] == true,
+        stop: flow["stop"] == true,
+        next: flow["next"]
+            .as_array()
+            .map(|name| name[0].as_str().map(String::from)),
+    };
     context.console.extend(
         state["console"]
             .as_array()
@@ -315,7 +419,8 @@ fn apply(state: &Value, context: &mut Context) {
 }
 
 fn line_of(stack: &str) -> Option<u32> {
-    let rest = &stack[stack.find("script:")? + 7..];
+    let place = stack.split_once("(script:");
+    let (_, rest) = place.or_else(|| stack.split_once(" script:"))?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
@@ -374,57 +479,162 @@ pub fn run_with_limit(
     context: &mut Context,
     limit: Duration,
 ) -> Result<(), ScriptError> {
-    execute(code, "[]", context, limit)
+    Machine::new(context, "[]", limit).run(code, context)
 }
 
-fn execute(
-    code: &str,
-    assertions: &str,
-    context: &mut Context,
+pub struct FailHandler(Machine);
+
+pub fn run_before(code: &str, context: &mut Context) -> Result<Option<FailHandler>, ScriptError> {
+    let machine = Machine::new(context, "[]", TIME_LIMIT);
+    machine.run(code, context)?;
+    let is_set: bool = machine
+        .js
+        .with(|ctx| ctx.eval("typeof __s.fail === 'function'"))
+        .expect("the handler is checked");
+    Ok(is_set.then_some(FailHandler(machine)))
+}
+
+impl FailHandler {
+    pub fn call(&self, message: &str, context: &mut Context) -> Result<(), ScriptError> {
+        let machine = &self.0;
+        machine.js.with(|ctx| {
+            ctx.globals()
+                .set("__input", input(context))
+                .expect("input is set");
+            ctx.eval::<(), _>("__s.refresh(__input)")
+                .expect("the state is new");
+        });
+        let code = format!("await __s.fail(new Error({}));", Value::from(message));
+        machine.deadline.set(Instant::now() + machine.limit);
+        machine.run(&code, context)
+    }
+}
+
+fn reply(answer: Result<Value, String>) -> String {
+    match answer {
+        Ok(value) => json!({ "value": value }),
+        Err(error) => json!({ "error": error }),
+    }
+    .to_string()
+}
+
+struct Machine {
+    js: JsContext,
+    runtime: Runtime,
+    deadline: Rc<Cell<Instant>>,
     limit: Duration,
-) -> Result<(), ScriptError> {
-    let runtime = Runtime::new().expect("QuickJS starts");
-    runtime.set_memory_limit(64 * 1024 * 1024);
-    let deadline = Instant::now() + limit;
-    let late = move || Instant::now() > deadline;
-    runtime.set_interrupt_handler(Some(Box::new(late)));
-    let js = JsContext::full(&runtime).expect("QuickJS context starts");
-    let started = js.with(|ctx| {
-        let globals = ctx.globals();
-        globals
-            .set("__input", input(context))
-            .expect("input is set");
-        globals.set("__shown", SHOWN).expect("limit is set");
-        globals.set("__chaiSource", CHAI).expect("Chai is set");
-        globals
-            .set("__assertions", assertions)
-            .expect("assertions are set");
-        ctx.eval::<(), _>(PRELUDE).expect("prelude runs");
-        evaluate(&ctx, code)
-            .and_then(|promise| globals.set("__promise", promise))
-            .catch(&ctx)
-            .map_err(|e| error_of(e, limit, late()))
-    });
-    js.with(|ctx| drop(ctx.drain_jobs()));
-    let timed_out = late();
-    runtime.set_interrupt_handler(None);
-    js.with(|ctx| {
-        let state: String = ctx.eval("JSON.stringify(__s)").expect("state is JSON");
-        apply(
-            &serde_json::from_str(&state).expect("state is JSON"),
-            context,
-        );
-        started?;
-        if timed_out {
-            return Err(too_long(limit));
+}
+
+impl Machine {
+    fn new(context: &Context, assertions: &str, limit: Duration) -> Self {
+        let runtime = Runtime::new().expect("QuickJS starts");
+        runtime.set_memory_limit(64 * 1024 * 1024);
+        runtime.set_max_stack_size(1024 * 1024);
+        let deadline = Rc::new(Cell::new(Instant::now() + limit));
+        let clock = deadline.clone();
+        let host_clock = deadline.clone();
+        let host = context.host.clone();
+        let ask = move |call: String, input: String| {
+            let start = Instant::now();
+            let input = serde_json::from_str(&input).unwrap_or_default();
+            let answer = match &host {
+                Some(host) => host(&call, &input),
+                None => Err("This function is not available here.".into()),
+            };
+            host_clock.set(host_clock.get() + start.elapsed());
+            reply(answer)
+        };
+        let root = context.info.folder.clone();
+        let response = context.response.clone();
+        let native = move |call: String, input: String| {
+            let input = serde_json::from_str(&input).unwrap_or_default();
+            reply(native::call(&call, &input, &root, response.as_ref()))
+        };
+        let left = Cell::new(SLEEP_LIMIT);
+        let sleep = move |ms: f64| {
+            let wanted = Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default();
+            let allowed = wanted <= left.get();
+            if allowed {
+                thread::sleep(wanted);
+                left.set(left.get() - wanted);
+                clock.set(clock.get() + wanted);
+            }
+            allowed
+        };
+        let fill = |text: String, variables: String| {
+            let variables = serde_json::from_str(&variables).unwrap_or_default();
+            engine::interpolate_text(&text, &variables)
+        };
+        let js = JsContext::full(&runtime).expect("QuickJS context starts");
+        js.with(|ctx| {
+            let globals = ctx.globals();
+            globals
+                .set("__input", input(context))
+                .expect("input is set");
+            globals.set("__shown", SHOWN).expect("limit is set");
+            globals.set("__chaiSource", CHAI).expect("Chai is set");
+            globals
+                .set("__assertions", assertions)
+                .expect("assertions are set");
+            globals
+                .set("__sleep", Function::new(ctx.clone(), sleep))
+                .expect("sleep is set");
+            globals
+                .set("__ask", Function::new(ctx.clone(), ask))
+                .expect("the host is set");
+            globals
+                .set("__native", Function::new(ctx.clone(), native))
+                .expect("the functions are set");
+            globals
+                .set("__libraries", LIBRARIES)
+                .expect("the libraries are set");
+            globals
+                .set("__fill", Function::new(ctx.clone(), fill))
+                .expect("fill is set");
+            ctx.eval::<(), _>(PRELUDE).expect("prelude runs");
+            ctx.eval::<(), _>(FUNCTIONS).expect("functions run");
+        });
+        Self {
+            js,
+            runtime,
+            deadline,
+            limit,
         }
-        let promise: Promise = ctx.globals().get("__promise").expect("promise is set");
-        promise
-            .result::<()>()
-            .unwrap_or(Err(rquickjs::Error::WouldBlock))
-            .catch(&ctx)
-            .map_err(|e| error_of(e, limit, timed_out))
-    })
+    }
+
+    fn run(&self, code: &str, context: &mut Context) -> Result<(), ScriptError> {
+        let limit = self.limit;
+        let clock = self.deadline.clone();
+        let late = move || Instant::now() > clock.get();
+        self.runtime
+            .set_interrupt_handler(Some(Box::new(late.clone())));
+        let started = self.js.with(|ctx| {
+            evaluate(&ctx, code)
+                .and_then(|promise| ctx.globals().set("__promise", promise))
+                .catch(&ctx)
+                .map_err(|e| error_of(e, limit, late()))
+        });
+        self.js.with(|ctx| drop(ctx.drain_jobs()));
+        let timed_out = late();
+        self.runtime.set_interrupt_handler(None);
+        self.js.with(|ctx| {
+            let state: String = ctx.eval(STATE).expect("state is JSON");
+            apply(
+                &serde_json::from_str(&state).expect("state is JSON"),
+                context,
+            );
+            started?;
+            if timed_out {
+                return Err(too_long(limit));
+            }
+            let promise: Promise = ctx.globals().get("__promise").expect("promise is set");
+            promise
+                .result::<()>()
+                .unwrap_or(Err(rquickjs::Error::WouldBlock))
+                .catch(&ctx)
+                .map_err(|e| error_of(e, limit, timed_out))
+        })
+    }
 }
 
 #[cfg(test)]

@@ -335,6 +335,7 @@ mod tests {
             headers: Vec::new(),
             body: Vec::new(),
             content_type: None,
+            url: String::new(),
             cookies: Vec::new(),
         }
     }

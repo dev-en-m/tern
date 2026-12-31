@@ -15,6 +15,11 @@ import tempfile
 import threading
 import urllib.parse
 
+RUNS = (
+    [],
+    ["--tags", "data", "--exclude-tags", "off", "--csv-file-path", "data.csv"],
+    ["--tags", "data", "--tests-only", "--iteration-count", "2"],
+)
 HERE = pathlib.Path(__file__).resolve().parent
 CLIENT_HEADERS = {
     "accept-encoding",
@@ -261,15 +266,23 @@ def main(words):
         key = pathlib.Path(folder, "key.pem")
         subprocess.run(["openssl", "genrsa", "-out", key, "2048"], check=True, capture_output=True)
         base = ["--env", "local", "--env-var", f"baseUrl=http://127.0.0.1:{server.port}", "--env-var", f"keyFile={key}"]
+        base += ["--env-var", f"localUrl=http://localhost:{server.port}"]
         for name, command in (
             ("tern", [*shlex.split(args.tern), "run", ".", *base]),
             ("bruno", [*shlex.split(args.bru), "run", "-r", *base]),
         ):
-            copy = pathlib.Path(folder, name)
-            shutil.copytree(HERE / "collection", copy)
-            done = subprocess.run(
-                command, cwd=copy, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120
-            )
+            for index, options in enumerate(RUNS):
+                copy = pathlib.Path(folder, f"{name}-{index}")
+                shutil.copytree(HERE / "collection", copy)
+                shutil.copy(HERE / "data.csv", copy)
+                done = subprocess.run(
+                    [*command, *options],
+                    cwd=copy,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=120,
+                )
             logs.append(server.take())
             if not logs[-1]:
                 print(f"{command[0]} sent nothing, code {done.returncode}:\n{done.stdout}")

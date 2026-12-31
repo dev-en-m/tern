@@ -1,21 +1,27 @@
 use std::path::Path;
+use std::time::Duration;
 
 use collection::{
-    Auth, AuthField, Body, BodyField, GraphqlBody, HttpDetails, KeyValue, ScriptLevel,
+    Auth, AuthField, Body, BodyField, Changes, GraphqlBody, HttpDetails, KeyValue, ParamKind,
+    ScriptLevel,
 };
-use engine::{EngineError, Response, Variables};
-use script::{Assertion, Check, ConsoleLine, Context, ScriptError};
+use engine::{EngineError, Response, Sent, SentSlot, Variables};
+use script::{
+    Assertion, Check, ConsoleLine, Context, FailHandler, Flow, Level, Outcome as Checked,
+    ScriptError,
+};
 use serde_json::Value;
 
-use crate::Prepared;
+use crate::{Prepared, requests};
 
 pub struct Outcome {
     pub result: Result<Response, EngineError>,
     pub tests: Vec<Check>,
     pub console: Vec<ConsoleLine>,
     pub script_error: Option<String>,
-    pub runtime: Variables,
-    pub env_changes: Variables,
+    pub changes: Changes,
+    pub flow: Flow,
+    pub sent: Option<Sent>,
 }
 
 impl Outcome {
@@ -79,6 +85,24 @@ fn apply_body(http: &mut HttpDetails, before: Option<String>, after: Option<Stri
     }
 }
 
+fn auth_mode(auth: Option<&AuthField>) -> &'static str {
+    match auth {
+        Some(AuthField::Known(auth)) => match auth {
+            Auth::Basic { .. } => "basic",
+            Auth::Bearer { .. } => "bearer",
+            Auth::Digest { .. } => "digest",
+            Auth::Wsse { .. } => "wsse",
+            Auth::Apikey { .. } => "apikey",
+            Auth::Ntlm { .. } => "ntlm",
+            Auth::Oauth1(_) => "oauth1",
+            Auth::Oauth2(_) => "oauth2",
+            Auth::Awsv4(_) => "awsv4",
+            Auth::EdgeGrid(_) => "edgegrid",
+        },
+        _ => "none",
+    }
+}
+
 fn to_request(http: &HttpDetails) -> script::Request {
     script::Request {
         method: http.method.clone().unwrap_or_else(|| "GET".into()),
@@ -90,6 +114,7 @@ fn to_request(http: &HttpDetails) -> script::Request {
             .map(|h| (h.name.clone(), h.value.clone()))
             .collect(),
         body: text_body(http),
+        ..Default::default()
     }
 }
 
@@ -105,6 +130,12 @@ fn apply_request(http: &mut HttpDetails, request: script::Request) {
     let before = text_body(http);
     http.method = Some(request.method);
     http.url = Some(request.url);
+    let kept = |name: &str| {
+        let mut names = request.headers.iter().map(|(name, _)| name);
+        names.any(|other| other.eq_ignore_ascii_case(name))
+    };
+    http.headers
+        .retain(|h| h.disabled == Some(true) || kept(&h.name));
     for (name, value) in request.headers {
         match http
             .headers
@@ -126,9 +157,13 @@ fn apply_request(http: &mut HttpDetails, request: script::Request) {
 fn to_response(response: &engine::Response) -> script::Response {
     script::Response {
         status: response.status,
+        status_text: response.status_text.clone(),
+        url: response.url.clone(),
         headers: response.headers.clone(),
         body: String::from_utf8_lossy(&response.body).into_owned(),
+        bytes: response.body.as_slice().into(),
         time_ms: response.duration.as_millis() as u64,
+        size: response.size_bytes,
     }
 }
 
@@ -140,11 +175,59 @@ fn describe(level: &ScriptLevel, kind: &str, error: ScriptError) -> String {
     format!("Script error ({level}, {kind}{line}): {}", error.message)
 }
 
+fn run_before(
+    scripts: &[(ScriptLevel, String)],
+    context: &mut Context,
+) -> Result<Option<FailHandler>, EngineError> {
+    let mut handler = None;
+    for (level, code) in scripts {
+        let new = script::run_before(code, context)
+            .map_err(|e| EngineError::Script(describe(level, "before-request", e)))?;
+        handler = new.or(handler);
+    }
+    if context.flow.skip {
+        context.flow.next = None;
+        return Err(EngineError::Skipped);
+    }
+    Ok(handler)
+}
+
+fn on_fail(handler: Option<FailHandler>, error: &EngineError, context: &mut Context) {
+    let Some(handler) = handler else { return };
+    if let Err(problem) = handler.call(&error.to_string(), context) {
+        context.console.push(ConsoleLine {
+            level: Level::Error,
+            text: format!("The function of req.onFail failed. {}", problem.message),
+        });
+    }
+}
+
+fn assertion_results(assertions: &[Assertion], checks: &[Check]) -> Vec<Value> {
+    let rows = assertions.iter().zip(checks);
+    rows.map(|(assertion, check)| {
+        let (operator, operand) = (&assertion.operator, &assertion.expected);
+        let mut row = serde_json::json!({
+            "status": "pass",
+            "lhsExpr": assertion.expression,
+            "rhsExpr": format!("{operator} {operand}").trim(),
+            "operator": operator,
+            "rhsOperand": operand,
+        });
+        if check.outcome != Checked::Passed {
+            row["status"] = "fail".into();
+            row["error"] = check.detail.clone().into();
+        }
+        row
+    })
+    .collect()
+}
+
 fn run_all(
     scripts: &[(ScriptLevel, String)],
     kind: &str,
     context: &mut Context,
 ) -> Result<(), String> {
+    context.phase_start = context.tests.len();
     for (level, code) in scripts {
         script::run(code, context).map_err(|e| describe(level, kind, e))?;
     }
@@ -166,16 +249,6 @@ fn run_actions(actions: &[(String, String)], context: &mut Context) -> Vec<Strin
         .collect()
 }
 
-fn merge_variables(variables: &mut Variables, prepared: &Prepared, context: &Context) {
-    for (name, value) in &context.env_changes {
-        let original = prepared.environment.as_ref().and_then(|e| e.get(name));
-        if variables.get(name) == original {
-            variables.insert(name.clone(), value.clone());
-        }
-    }
-    variables.extend(context.runtime.clone());
-}
-
 fn assertions(prepared: &Prepared, variables: &Variables) -> Vec<Assertion> {
     prepared
         .assertions
@@ -194,25 +267,46 @@ fn assertions(prepared: &Prepared, variables: &Variables) -> Vec<Assertion> {
 }
 
 pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
+    let path_params = prepared.http.params.iter();
+    let path_params = path_params.filter(|p| p.kind == ParamKind::Path && p.disabled != Some(true));
     let mut context = Context {
-        request: to_request(&prepared.http),
-        runtime: prepared.runtime.clone(),
-        environment: prepared.environment.clone(),
-        process_env: prepared.process_env.clone(),
+        info: script::Info {
+            auth: auth_mode(prepared.http.auth.as_ref()).into(),
+            path_params: path_params
+                .map(|p| (p.name.clone(), p.value.clone()))
+                .collect(),
+            ..prepared.info.clone()
+        },
+        request: script::Request {
+            timeout_ms: prepared.options.timeout.as_millis() as u64,
+            ..to_request(&prepared.http)
+        },
+        scopes: prepared.scopes.clone(),
+        host: Some(requests::host(prepared, base_dir)),
         ..Default::default()
     };
-    let before = run_all(&prepared.scripts.before, "before-request", &mut context);
+    let before = run_before(&prepared.scripts.before, &mut context);
     let mut http = prepared.http.clone();
     let mut options = prepared.options.clone();
-    let result = before.map_err(EngineError::Script).and_then(|()| {
+    let sent = SentSlot::default();
+    options.sent = Some(sent.clone());
+    let result = before.and_then(|handler| {
         if matches!(http.auth, Some(AuthField::Known(Auth::Bearer { .. })))
             && authorization(&context.request) != authorization(&to_request(&http))
         {
             http.auth = None;
         }
         apply_request(&mut http, context.request.clone());
-        merge_variables(&mut options.variables, prepared, &context);
+        options.variables = context.scopes.texts();
+        if context.request.timeout_ms > 0 {
+            options.timeout = Duration::from_millis(context.request.timeout_ms);
+        }
+        if let Some(count) = context.request.max_redirects {
+            options.follow_redirects = true;
+            options.max_redirects = count as usize;
+        }
         engine::send(&http, base_dir, &options)
+            .inspect_err(|error| on_fail(handler, error, &mut context))
     });
     let mut tests = Vec::new();
     let mut errors = Vec::new();
@@ -220,9 +314,12 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         context.response = Some(to_response(response));
         errors.extend(run_actions(&prepared.actions, &mut context));
         errors.extend(run_all(&prepared.scripts.after, "after-response", &mut context).err());
-        merge_variables(&mut options.variables, prepared, &context);
-        match script::check(&assertions(prepared, &options.variables), &context) {
-            Ok(checks) => tests = checks,
+        let assertions = assertions(prepared, &context.scopes.texts());
+        match script::check(&assertions, &context) {
+            Ok(checks) => {
+                context.assertions = assertion_results(&assertions, &checks);
+                tests = checks;
+            }
             Err(error) => errors.push(describe(&ScriptLevel::Request, "assertions", error)),
         }
         errors.extend(run_all(&prepared.scripts.tests, "tests", &mut context).err());
@@ -233,8 +330,9 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         tests,
         console: context.console,
         script_error: (!errors.is_empty()).then(|| errors.join("\n")),
-        runtime: context.runtime,
-        env_changes: context.env_changes,
+        changes: context.changes,
+        flow: context.flow,
+        sent: sent.lock().unwrap().take(),
     }
 }
 
@@ -242,8 +340,9 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
 mod tests {
     use super::*;
     use crate::prepare;
-    use collection::load_collection;
+    use collection::{Values, load_collection};
     use httpmock::prelude::*;
+    use serde_json::json;
     use std::fs;
 
     fn collection(request: &str, root_scripts: &str) -> tempfile::TempDir {
@@ -263,7 +362,7 @@ mod tests {
         dir
     }
 
-    fn run(dir: &tempfile::TempDir, runtime: &Variables) -> Outcome {
+    fn run(dir: &tempfile::TempDir, runtime: &Values) -> Outcome {
         let collection = load_collection(dir.path()).unwrap();
         let path = dir.path().join("r.yml");
         let prepared = prepare(
@@ -317,13 +416,80 @@ mod tests {
             action("id", "res.body.id")
         );
         let dir = collection(&text, "");
-        let outcome = run(&dir, &Variables::new());
-        assert_eq!(outcome.runtime["token"], "t\"1");
-        assert_eq!(outcome.runtime["id"], "7!");
-        assert!(!outcome.runtime.contains_key("bad"));
+        let outcome = run(&dir, &Values::new());
+        assert_eq!(outcome.changes.runtime["token"], Some(json!("t\"1")));
+        assert_eq!(outcome.changes.runtime["id"], Some(json!("7!")));
+        assert!(!outcome.changes.runtime.contains_key("bad"));
         let error = outcome.script_error.unwrap();
         assert!(error.contains("Action error (variable bad): "), "{error}");
         assert!(error.contains("Action error (variable worse): "), "{error}");
+    }
+
+    #[test]
+    fn scripts_change_headers_timeout_and_redirects() {
+        let server = MockServer::start();
+        let slow = server.mock(|when, then| {
+            when.path("/slow").header_missing("x-old");
+            then.status(200).delay(Duration::from_secs(2));
+        });
+        server.mock(|when, then| {
+            when.path("/start");
+            then.status(302).header("location", "/end");
+        });
+        server.mock(|when, then| {
+            when.path("/end");
+            then.status(200);
+        });
+        let code = "req.deleteHeader('x-old'); req.setTimeout(100);";
+        let dir = collection(
+            &request(&server.url("/slow"), &[("before-request", code)]),
+            "",
+        );
+        let outcome = run(&dir, &Values::new());
+        assert!(matches!(outcome.result, Err(EngineError::Timeout)));
+        slow.assert();
+        for (count, status, url) in [(0, 302, "/start"), (3, 200, "/end")] {
+            let code = format!("req.setMaxRedirects({count}); req.setTimeout(0);");
+            let text = request(&server.url("/start"), &[("before-request", &code)]);
+            let dir = collection(&format!("{text}settings:\n  followRedirects: false\n"), "");
+            let response = run(&dir, &Values::new()).result.unwrap();
+            assert_eq!((response.status, response.url), (status, server.url(url)));
+        }
+    }
+
+    #[test]
+    fn scripts_know_the_request_and_the_collection() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let code = "console.log(bru.getCollectionName(), bru.getEnvName(), bru.cwd(), req.getTags(), req.getPath(), req.getAuthMode(), req.getExecutionMode(), bru.getRequestVar('own'));";
+        for (auth, mode) in [
+            ("{type: basic}", "basic"),
+            ("{type: bearer}", "bearer"),
+            ("{type: digest}", "digest"),
+            ("{type: wsse}", "wsse"),
+            ("{type: apikey}", "apikey"),
+            ("{type: ntlm}", "ntlm"),
+            ("{type: oauth1}", "oauth1"),
+            ("{type: oauth2, flow: client_credentials}", "oauth2"),
+            ("{type: awsv4}", "awsv4"),
+            ("{type: akamai-edgegrid}", "edgegrid"),
+            ("{type: new}", "none"),
+        ] {
+            let text = format!(
+                "info: {{tags: [a, 5]}}\nhttp:\n  url: \"{}/:id\"\n  params: [{{name: id, value: \"7\", type: path}}, {{name: q, value: q, type: query}}]\n  auth: {auth}\nruntime:\n  variables: [{{name: own, value: o}}]\n  scripts:\n    - type: before-request\n      code: {code:?}\n",
+                server.base_url()
+            );
+            let dir = collection(&text, "");
+            let outcome = run(&dir, &Values::new());
+            let root = load_collection(dir.path()).unwrap().root;
+            assert_eq!(
+                outcome.console[0].text,
+                format!("T local {} [\"a\"] /7 {mode} standalone o", root.display())
+            );
+        }
     }
 
     #[test]
@@ -347,10 +513,10 @@ mod tests {
             ),
             "",
         );
-        let outcome = run(&dir, &Variables::new());
+        let outcome = run(&dir, &Values::new());
         mock.assert();
         assert!(outcome.result.is_ok());
-        assert_eq!(outcome.runtime.get("userId").map(String::as_str), Some("7"));
+        assert_eq!(outcome.changes.runtime["userId"], Some(json!("7")));
         assert_eq!(outcome.tests.len(), 1);
     }
 
@@ -373,9 +539,9 @@ mod tests {
             ),
             "request:\n  scripts:\n    - type: after-response\n      code: console.warn(\"collection\")\n",
         );
-        let outcome = run(&dir, &Variables::new());
-        assert_eq!(outcome.runtime.get("token").map(String::as_str), Some("t1"));
-        assert_eq!(outcome.env_changes.get("id").map(String::as_str), Some("2"));
+        let outcome = run(&dir, &Values::new());
+        assert_eq!(outcome.changes.runtime["token"], Some(json!("t1")));
+        assert_eq!(outcome.changes.environment["id"], Some(json!("2")));
         let lines: Vec<&str> = outcome.console.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(lines, ["request", "collection"]);
         assert_eq!(outcome.script_error, None);
@@ -398,10 +564,85 @@ mod tests {
             ),
             "",
         );
-        let runtime = Variables::from([("old".to_string(), String::new())]);
+        let runtime = Values::from([("old".to_string(), "".into())]);
         let outcome = run(&dir, &runtime);
         mock.assert();
         assert!(outcome.result.is_ok(), "{:?}", outcome.result.err());
+    }
+
+    #[test]
+    fn a_skipped_request_is_not_sent() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.any_request();
+            then.status(200);
+        });
+        let skip = "bru.runner.skipRequest(); bru.setNextRequest('x'); test('t', () => {}); bru.setVar('a', 1)";
+        let dir = collection(&request(&server.url("/"), &[("before-request", skip)]), "");
+        let outcome = run(&dir, &Values::new());
+        assert_eq!(outcome.status(), "A script skipped the request.");
+        assert_eq!(outcome.tests.len(), 1);
+        assert_eq!(outcome.changes.runtime["a"], Some(json!(1)));
+        assert_eq!(outcome.flow.next, None);
+        assert_eq!(mock.calls(), 0);
+    }
+
+    #[test]
+    fn a_failed_send_calls_the_last_fail_function() {
+        let code = "let sent = 'closure'; req.onFail((e) => { bru.setVar('seen', sent + ': ' + e.message); bru.runner.stopExecution(); })";
+        let dir = collection(
+            &request("http://127.0.0.1:1", &[("before-request", code)]),
+            "request:\n  scripts:\n    - type: before-request\n      code: req.onFail(() => bru.setVar('low', 1))\n",
+        );
+        let outcome = run(&dir, &Values::new());
+        let seen = outcome.changes.runtime["seen"].clone().unwrap();
+        let expected = format!("closure: {}", outcome.status());
+        assert_eq!(seen, expected);
+        assert!(!outcome.changes.runtime.contains_key("low"));
+        assert!(outcome.flow.stop);
+        let code = "req.onFail(() => { throw new Error('bad') })";
+        let dir = collection(
+            &request("http://127.0.0.1:1", &[("before-request", code)]),
+            "",
+        );
+        let outcome = run(&dir, &Values::new());
+        assert_eq!(
+            outcome.console[0].text,
+            "The function of req.onFail failed. Error: bad"
+        );
+    }
+
+    #[test]
+    fn tests_read_the_assertion_results() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(201);
+        });
+        let dir = collection(
+            &request(
+                &server.url("/"),
+                &[(
+                    "tests",
+                    "bru.setVar('all', await bru.getAssertionResults())",
+                )],
+            ),
+            "",
+        );
+        let outcome = run(&dir, &Values::new());
+        let all = outcome.changes.runtime["all"].clone().unwrap();
+        assert_eq!(all["summary"]["failed"], 1);
+        assert_eq!(
+            all["results"],
+            json!([{
+                "status": "fail",
+                "lhsExpr": "res.status",
+                "rhsExpr": "eq 200",
+                "operator": "eq",
+                "rhsOperand": "200",
+                "error": "Actual: 201",
+            }])
+        );
     }
 
     #[test]
@@ -418,12 +659,9 @@ mod tests {
             ),
             "",
         );
-        let outcome = run(
-            &dir,
-            &Variables::from([("id".to_string(), "r".to_string())]),
-        );
+        let outcome = run(&dir, &Values::from([("id".to_string(), "r".into())]));
         mock.assert();
-        assert_eq!(outcome.env_changes.get("id").map(String::as_str), Some("9"));
+        assert_eq!(outcome.changes.environment["id"], Some(json!("9")));
     }
 
     #[test]
@@ -443,7 +681,7 @@ mod tests {
             ),
             "",
         );
-        let outcome = run(&dir, &Variables::new());
+        let outcome = run(&dir, &Values::new());
         mock.assert_calls(0);
         assert_eq!(
             outcome.result.unwrap_err().to_string(),
@@ -463,7 +701,7 @@ mod tests {
             &request(&server.url("/x"), &[("after-response", "throw 'stop'")]),
             "",
         );
-        let outcome = run(&dir, &Variables::new());
+        let outcome = run(&dir, &Values::new());
         assert!(outcome.result.is_ok());
         assert_eq!(
             outcome.script_error.as_deref(),
@@ -504,7 +742,7 @@ mod tests {
             ),
             "request:\n  scripts:\n    - type: tests\n      code: test('collection', () => {});\n",
         );
-        let outcome = run(&dir, &Variables::new());
+        let outcome = run(&dir, &Values::new());
         assert_eq!(
             rows(&outcome),
             [
@@ -529,7 +767,7 @@ mod tests {
             "",
         );
         assert_eq!(
-            rows(&run(&dir, &Variables::new())),
+            rows(&run(&dir, &Values::new())),
             [
                 ("res.body.id eq 7", script::Outcome::Passed),
                 ("res.status eq 200", script::Outcome::Passed),
@@ -549,7 +787,7 @@ mod tests {
             "",
         );
         assert_eq!(
-            run(&dir, &Variables::new()).script_error.unwrap(),
+            run(&dir, &Values::new()).script_error.unwrap(),
             "Script error (request, after-response): a\nScript error (request, assertions): The script ran longer than 5 seconds.\nScript error (request, tests): b"
         );
     }
@@ -581,7 +819,7 @@ mod tests {
                 ),
                 "request:\n  headers:\n    - name: Authorization\n      value: static\n",
             );
-            assert_eq!(run(&dir, &Variables::new()).status(), "200 OK");
+            assert_eq!(run(&dir, &Values::new()).status(), "200 OK");
             mock.assert();
         }
     }
@@ -595,7 +833,7 @@ mod tests {
             ),
             "",
         );
-        let outcome = run(&dir, &Variables::new());
+        let outcome = run(&dir, &Values::new());
         assert!(outcome.result.is_err());
         assert!(outcome.console.is_empty());
     }
@@ -641,7 +879,7 @@ mod tests {
             std::fs::write(dir.path().join("opencollection.yml"), "info:\n  name: T\n").unwrap();
             std::fs::write(dir.path().join("q.yml"), text).unwrap();
             let collection = collection::load_collection(dir.path()).unwrap();
-            let job = crate::jobs(&collection, dir.path(), None, &Variables::new()).remove(0);
+            let job = crate::jobs(&collection, dir.path(), None, &Values::new()).remove(0);
             let outcome = execute(&job.prepared.unwrap(), dir.path());
             assert!(outcome.result.is_ok(), "{}", outcome.status());
             mock.assert();

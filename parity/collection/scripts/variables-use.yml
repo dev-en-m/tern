@@ -1,0 +1,21 @@
+info:
+  name: variables-use
+  type: http
+  seq: 10
+
+http:
+  method: GET
+  url: "{{baseUrl}}/scripts/variables-use"
+  headers:
+    - name: X-Values
+      value: "{{n}} {{object}} {{yes}} {{scriptEnv}} {{scriptCollection}}"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const all = [bru.getVar("n") + 1, bru.getEnvVar("scriptEnv") + 1, bru.getCollectionVar("scriptCollection")[1] + 1];
+        bru.deleteEnvVar("scriptEnv");
+        bru.deleteCollectionVar("scriptCollection");
+        ["n", "object", "yes", "nothing"].forEach((name) => bru.deleteVar(name));
+        all.push(bru.hasEnvVar("scriptEnv"), bru.hasCollectionVar("scriptCollection"), bru.hasVar("n"));
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

@@ -1,0 +1,20 @@
+info:
+  name: row
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/data/row/{{name}}/{{b}}"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const d = bru.runner.iterationData;
+        const all = [bru.runner.iterationIndex, Number(bru.runner.totalIterations), d.get(), d.get("b"), d.has("b"), d.has("z"), d.stringify(), bru.getVar("rounds") ?? null];
+        bru.setVar("rounds", (bru.getVar("rounds") || 0) + 1);
+        bru.setVar("name", "runtime");
+        d.set("z", 5);
+        d.unset("b");
+        all.push(d.get());
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));

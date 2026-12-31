@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.6 is done. 1.7 is complete and waits for its release. 1.8 to 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.7 is done. 1.8 is complete and waits for its release. 1.9 and 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1488,10 +1488,12 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | 1.5 | All four are complete. The comparison test sends 56 requests with each program and finds no new difference. |
 | 1.6 | All four are complete. The comparison test finds no new difference. |
 | 1.7 | All four are complete. The comparison test sends 90 requests with each program and finds no new difference. |
+| 1.8 | All four are complete. The comparison test sends 139 requests with each program and finds no new difference. |
 
 - [x] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.
 - [x] `release/1.6.0` is merged into `main` (by the owner) and `develop`. Tag `v1.6.0` is on `main`.
-- [ ] `release/1.7.0` is merged into `main` (by the owner) and `develop`. Tag `v1.7.0` is on `main`.
+- [x] `release/1.7.0` is merged into `main` (by the owner) and `develop`. Tag `v1.7.0` is on `main`.
+- [ ] `release/1.8.0` is merged into `main` (by the owner) and `develop`. Tag `v1.8.0` is on `main`.
 
 ### 15.7 Version 1.6: edit all in the window
 
@@ -1749,3 +1751,176 @@ Design of target 7, event streams and the OAuth 2 implicit flow:
 | `an_event_stream_shows_its_text_and_can_be_stopped`, `a_closed_tab_stops_its_event_stream` | The response panel and the closed tab. |
 | `implicit_flow`, `implicit_flow_expires_and_fails` | The address, both callback requests, an expired token, and errors. |
 | `auth_oauth2_implicit_fields`, `get_token_with_the_implicit_flow` | The Auth tab and **Get token**. |
+
+### 15.9 Version 1.8: all scripts and runs
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/script-functions` | The other functions of `req` and `res`, `res('path')`, `headerList`, `bru.interpolate`, `bru.sleep`, and information about the request and the collection. | Done |
+| 2 | `feature/script-variables` | Variables keep their type. Check, list and delete variables of each level. Collection variables. | Done |
+| 3 | `feature/script-flow` | `bru.runner`: skip, stop and next request. `req.onFail`, `getTestResults` and `getAssertionResults`. | Done |
+| 4 | `feature/script-requests` | `bru.sendRequest`, `bru.runRequest`, and the cookie functions. | Done |
+| 5 | `feature/script-modules` | `require` with the libraries of Bruno and with local files, `Buffer`, `jsonSchema` and `jsonBody`. | Done |
+| 6 | `feature/run-options` | `tern run`: tags, only requests with tests, data files, iterations, and an environment file. | Done |
+| 7 | `feature/run-reports` | `tern run`: HTML report, parallel iterations, and options that remove headers and bodies from the reports. | Done |
+
+The owner added one more item, `feature/app-bundle`, between target 1 and target 2 (done): the release build has no debug symbols (`strip = true`), and `crates/app/bundle.sh` makes `Tern.app`. The program is 22.8 MB in place of 28.6 MB. The script uses only macOS tools, and it checks the property list and the signature. A signature from Apple needs a paid developer account, so it is not a part of this item.
+
+The functions come first, because the next targets use them. The design of each target is written before its code starts. The Bruno CLI 4.4.0 with its safe sandbox is the reference.
+
+These functions are not in 1.8: global environments (1.9), `bru.visualize` (1.9, with the previews), and `bru.grpc` (2.0).
+
+Design of target 1, script functions:
+
+- `script`: the file `functions.js` contains the new functions. `Context.info` gives them the names, the tags, the auth type and the variables of each level.
+- `req`: host, path, query, auth type, all headers, delete a header, timeout, maximum number of redirects, name, tags, path parameters, and `disableParsingResponseJson`. A header name has no letter case in Tern. In Bruno it has one.
+- `res`: status text, URL, size, `setBody`, and `res('path')` with the query rules of Bruno: `a.b`, `..name`, `[0]`, and `[?]` with a filter.
+- `res.setBody` changes the body for the later scripts and tests. The window shows the body of the server. `res('path')` reads the new body. In Bruno it reads the old one.
+- `..name` ignores `null` in a list. Bruno stops with an error.
+- `req.getAuthMode()` gives `basic` for Basic auth. The Bruno CLI gives `none`.
+- `res.getHeader("set-cookie")` is a list, as in Bruno.
+- `headerList` has the functions of Bruno. It contains only enabled headers.
+- `bru.getVar` and the similar functions replace `{{name}}` in the value, as Bruno does. `engine` does this, so dynamic variables work.
+- The name of a variable can contain only letters, digits, `-`, `_` and `.`. Another name gives an error, as in Bruno.
+- `bru.sleep` does not count for the time limit of 5 seconds. All waits of one script together can take 60 seconds at most.
+- `req.setTimeout(0)` keeps the timeout of the request. In Bruno it turns the timeout off.
+- `req.getExecutionMode()` gives `standalone` for a send in the window, `runner` in the run window, and `cli` in `tern run`.
+- `req.deleteHeader` removes only headers of the collection, the folders and the request. It does not remove a header that the HTTP library adds.
+- `res.getDataBuffer` needs `Buffer`, so it comes with target 5.
+
+| Test | What it checks |
+|---|---|
+| `request_functions`, `request_header_functions` | Each new function of `req`, and the changes in the request. |
+| `response_functions`, `the_body_query_of_bruno` | Each new function of `res`, and the query rules. |
+| `header_lists` | Read and write functions, and the read-only list of the response. |
+| `information_and_variable_levels`, `interpolation`, `variable_names_are_checked` | The new functions of `bru`. |
+| `sleep_does_not_count_for_the_time_limit` | The wait, the time limit after it, and the limit for all waits. |
+| `a_broken_character_does_not_stop_the_script` | A half Unicode character in a variable. Before, it stopped the thread with a crash. |
+| `scripts_change_headers_timeout_and_redirects` | The sent request, the timeout and the redirects. |
+
+Design of target 2, script variables:
+
+- `collection`: `Scopes` holds the variables of each level with their type. `Scopes::texts` is the only place that merges the levels. `Changes` holds what a script sets and deletes, for runtime, environment and collection variables.
+- A variable of a file with `type: number`, `boolean` or `object` has this type in a script. If the data does not fit the type, the value is text, as in Bruno. In a request, an object is JSON without spaces.
+- `bru.getVar("n") + 1` gives 6 for the number 5. Before, it gave `"51"`. A script that compares such a value with text can need a change.
+- `has`, `set`, `delete`, `getAll` and `deleteAll` exist for runtime, environment and collection variables. Folder and request variables are read-only, as in Bruno.
+- A deleted variable uncovers the variable with the same name at a lower level.
+- A set with the same value is not a change, so it does not write a file.
+- The window writes changes of environment and collection variables into their files, with the type. `tern run` keeps them for the run only. The Bruno CLI writes them into the files.
+- A disabled variable stays in the file. A script adds a new variable next to it, as in Bruno.
+- A secret variable keeps its value in the keychain as text, so its type is lost after a restart.
+- A delete of a variable of the parent environment is not saved, because only the selected environment changes.
+
+| Test | What it checks |
+|---|---|
+| `bru_variables`, `variables_are_checked_listed_and_deleted` | The type of each value, and the new functions of each level. |
+| `typed_values_have_their_type`, `changes_go_into_the_list_of_variables` | Reading and writing of typed values in the files. |
+| `collection_variables_are_saved`, `later_changes_replace_earlier_changes` | The collection file, and the order of changes. |
+| `changed_and_deleted_variables_carry_to_the_next_request` | A run of two requests. |
+| `scripts_change_and_delete_variables_of_each_level` | The window: both files, the list of runtime variables, and an error on save. |
+| `scripts/variables`, `variables-use`, `variables-gone` | Comparison with the Bruno CLI. |
+
+Design of target 3, script flow:
+
+- `bru.runner.skipRequest()` in a `before-request` script: Tern does not send the request. The scripts of the other levels still run, as in Bruno. The run counts the request as skipped, but a failed test in it still fails the run.
+- `bru.runner.stopExecution()` ends the run after the request.
+- `bru.runner.setNextRequest(name)` and `bru.setNextRequest(name)` select the next request of the run by its name. `null` ends the run. An unknown name gives a warning, and the run goes on with the request after it.
+- After 10,000 jumps the run stops with a warning, and `tern run` fails.
+- One function in `runner` selects the next request, for the run window and for `tern run`. A send in the window ignores the next request and the stop.
+- `req.onFail(callback)`: the callback gets the error when the server gives no response. The callback can use the variables of its script, so Tern keeps this script open until the response arrives. In Bruno, `onFail` works only in the sandbox that is not safe.
+- `bru.getTestResults()` gives a summary and the results of the tests of the same phase. `bru.getAssertionResults()` gives the assertions, in a `tests` script. Test results do not contain `actual` and `expected`.
+- `bru.runner.iterationIndex`, `totalIterations` and `iterationData` come with target 6.
+
+| Test | What it checks |
+|---|---|
+| `scripts_control_the_run` (script and command) | The new functions, and the order of the requests in a run. |
+| `a_script_selects_the_next_request` | The next request, an unknown name, the end of the run, and the limit of jumps. |
+| `a_skipped_request_is_not_sent`, `a_failed_test_of_a_skipped_request_fails_the_run` | A skipped request and its tests. |
+| `a_fail_function_keeps_its_script`, `a_failed_send_calls_the_last_fail_function` | `req.onFail`, its variables, and an error in the function. |
+| `scripts_read_test_and_assertion_results`, `tests_read_the_assertion_results` | The results in a script. |
+| `scripts_select_the_next_request` | The run window. |
+| `flow/*` | Comparison with the Bruno CLI. |
+
+Design of target 4, requests from scripts:
+
+- `script` has one host function. `runner` answers it: it sends the request, runs the request of the collection, or changes the cookies. The time of these calls does not count for the time limit of the script.
+- `bru.sendRequest(options, callback)` takes the options of Axios that Bruno documents: `url`, `baseURL`, `method`, `params`, `headers`, `data`, `auth`, `timeout`, `maxRedirects` and `validateStatus`. A status outside 200 to 299 is an error. The request uses the proxy, the certificates and the timeout of the current request, but not the stored cookies.
+- `bru.runRequest(path)` runs the saved request with its scripts. The variables of both requests are the same. An unknown path is an error. In Bruno the promise gives an empty object.
+- The tests and the assertions of such a request are not in the results of the run, as in Bruno.
+- Scripts can run a request inside a request at most 5 levels deep. This stops a request that runs itself.
+- `bru.cookies` and `bru.cookies.jar()` have the functions of Bruno. They use the cookies of the window or of the run. With cookies off, the changes apply only to the scripts of one request.
+- Tern stores a cookie for an IP address. Bruno ignores it. The cookies of `jar()` do not have the internal fields of Bruno, for example `creation`.
+
+| Test | What it checks |
+|---|---|
+| `scripts_send_requests`, `a_script_sends_its_own_requests` | The options, the answer, the errors, redirects, and the callback. |
+| `scripts_run_other_requests`, `a_script_runs_requests_of_the_collection` | The answer, the variables, and the console lines. |
+| `a_request_that_cannot_run_is_an_error`, `a_request_that_runs_itself_stops` | An unknown path, a prompt variable, and the limit of 5 levels. |
+| `scripts_use_cookies`, `scripts_change_cookies`, `a_cookie_of_a_script_is_sent` | Each cookie function, the rules for domain and path, and the sent request. |
+| `a_request_does_not_count_for_the_time_limit` | The time limit of the script. |
+| `requests/*` | Comparison with the Bruno CLI. |
+
+Design of target 5, modules in scripts:
+
+- `require(name)` gives the libraries of the safe sandbox of Bruno, in the same versions: `ajv`, `ajv-formats`, `atob`, `axios`, `btoa`, `buffer`, `chai`, `crypto-js`, `jsonwebtoken`, `moment`, `nanoid`, `path`, `tv4` and `uuid`. The global names are also the same, for example `Buffer`, `moment`, `jwt` and `crypto`.
+- The libraries are one file in the program, `crates/script/vendor/libraries.js`. `crates/script/libraries` has the build script (`bun install && bun run build`). A script loads the file only when it uses a library.
+- `require("./file")` loads a JavaScript or JSON file of the collection. In a script the path starts at the collection folder, and in a file it starts at the folder of that file. A file outside the collection is an error, also through a link.
+- Each file runs one time in a script. Two files can load each other. In Bruno this does not end.
+- `jsonwebtoken` signs with HMAC, RSA, RSA-PSS and ECDSA. `engine` makes the signatures. An encrypted key, and a certificate or a private key as the key for `verify`, are not supported.
+- `axios` sends in the same way as `bru.sendRequest`, with the proxy and the certificates of the collection.
+- `expect` has `json`, `jsonBody` and `jsonSchema` (Draft-07), as in Bruno.
+- `res.getDataBuffer()` gives the bytes of the response. In Bruno it works only in the sandbox that is not safe.
+- `ajv` needs a stack of 1 MB. The threads that run scripts have a stack of 16 MB, because a script can run a request in a request.
+- The line number of an error is now the line in the script when a function of Tern gives the error.
+
+| Test | What it checks |
+|---|---|
+| `scripts_load_libraries` | Each library and each global name. |
+| `scripts_load_files_of_the_collection` | Paths, JSON, files that load each other, links, and errors. |
+| `scripts_make_tokens`, `keys_sign_and_verify`, `a_secret_signs_and_verifies` | Tokens, and the signature of each algorithm. |
+| `axios_sends_with_the_host`, `scripts_read_the_bytes_of_the_response`, `json_checks` | `axios`, `getDataBuffer`, and the JSON checks. |
+| `modules/*` | Comparison with the Bruno CLI. |
+
+Design of target 6, run options:
+
+- `--tags <a,b>` runs only the requests with one of these tags. `--exclude-tags <a,b>` skips the requests with one of these tags. A request also has the tags of its folders, as in Bruno.
+- `--tests-only` runs only the requests with an active assertion, or with a call of `test()` in a script of the request.
+- `--iteration-count <n>` runs the requests more than one time. `--csv-file-path <file>` and `--json-file-path <file>` run one iteration for each row of the file. The names of the options are the same as in Bruno.
+- The values of a row are variables. They win over all other variables, as in Bruno. Values of a CSV file are text, and values of a JSON file keep their type.
+- `bru.runner.iterationIndex`, `bru.runner.totalIterations` and `bru.runner.iterationData` (`get`, `set`, `has`, `unset`, `stringify`) work in the scripts.
+- `--env-file <file>` uses an environment file that is not in the collection. The Bruno CLI has no option for a dotenv file, so this option replaces the dotenv file of the first plan. Tern already reads `.env` in the collection folder.
+- With `--env` also, the variables of the selected environment win. Tern ignores `extends` in the file. The path of each file option starts at the current folder.
+- Runtime variables and cookies stay between iterations, as in Bruno. Changes of `iterationData` end with the iteration.
+- A failure with `--bail`, `bru.runner.stopExecution()` and the limit of jumps end all iterations. With two or more iterations, each name in the output and in the reports starts with, for example, `[1/2]`.
+- A selection with no requests, a data file with no rows, and two data files are errors (exit code 2).
+- The keys of a row are in alphabetical order. `bru.runner.totalIterations` is always a number. In Bruno the keys have the order of the file, and the number is a text with `--iteration-count`.
+- The run window has one iteration and no data file.
+
+| Test | What it checks |
+|---|---|
+| `tags_and_tests_select_the_requests`, `items_have_their_tags`, `calls_of_test_are_found`, `requests_with_checks_are_found` | The selection of the requests. |
+| `a_data_file_repeats_the_run`, `scripts_use_the_iteration` | Rows, labels, the iteration functions, and the end of a run. |
+| `an_environment_file_gives_variables` | The file alone, with `--env`, and with a secret. |
+| `options_with_a_wrong_value` | The errors. |
+| `data/*` | Comparison with the Bruno CLI, with a data file, tags, and `--tests-only`. |
+
+Design of target 7, run reports:
+
+- `--reporter-html <file>` writes one HTML file with no script and no link to other files. It shows the totals, and for each request the tests, the error, the sent request and the response. A switch shows only the failed requests.
+- The JSON report gets `request` (method, URL, headers, body) and `response` (status, headers, body, size) for each request. The JUnit report does not change.
+- `engine` records the request that it sends, after variables, scripts and auth. After a login with Digest or NTLM, this is the last request. Cookies that the HTTP library adds are not in it.
+- A multipart body is a list of its fields. A body that is not UTF-8 text is replaced by its size.
+- `Mask` hides the values of secret variables, also in their URL-encoded form. The values of login headers, for example `Authorization` and `Cookie`, are always hidden. The list is the same as in Bruno.
+- `--reporter-skip-all-headers`, `--reporter-skip-headers <a,b>`, `--reporter-skip-request-body`, `--reporter-skip-response-body` and `--reporter-skip-body` remove these parts from the JSON and HTML reports. The names are the same as in Bruno. In Bruno the header names have spaces between them, not commas.
+- `--parallel` runs the iterations at the same time, 16 at most. Bruno has no limit.
+- Each parallel iteration has its own runtime variables, changed variables and cookies. In Bruno the iterations share them, so one iteration can change the values of another one.
+- The output of a request is written in one piece. The reports have the order of the iterations.
+- A failure with `--bail`, `bru.runner.stopExecution()` and the limit of jumps stop all parallel iterations. A request that is already sent finishes. Bruno aborts it.
+
+| Test | What it checks |
+|---|---|
+| `the_sent_request_is_recorded` | The recorded request, with auth, with a multipart body, and without an answer. |
+| `reports_contain_the_messages` | Both reports, the hidden values, and a body that is not text. |
+| `reports_leave_out_parts` | Each option that removes headers or bodies. |
+| `parallel_iterations_run_at_the_same_time` | Two requests that wait for each other, separate variables and cookies, and the order. |
+| `a_failure_stops_parallel_iterations` | `--bail`, and the limit of 16. |

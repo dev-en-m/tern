@@ -1,0 +1,11 @@
+info:
+  name: functions-use
+  type: http
+  seq: 8
+
+http:
+  method: GET
+  url: "{{baseUrl}}/scripts/functions-use"
+  headers:
+    - name: X-Functions
+      value: "{{functions}}"

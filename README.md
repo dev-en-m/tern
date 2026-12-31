@@ -32,7 +32,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
 - Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomFirstName}}`. All variables of Bruno have a value. The word lists come from [Faker](https://fakerjs.dev/) (MIT license).
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
-- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.getProcessEnv`, `req`, `res`, and `console`. The output shows in the Console tab of the response.
+- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.setCollectionVar`, `bru.getProcessEnv`, `bru.interpolate`, `bru.sleep`, `req`, `res`, and `console`. `req` and `res` have the functions of Bruno, for example `req.getPath()`, `req.deleteHeader()`, `req.setTimeout()`, `res.getSize()`, and `res('orders.items.id')`. Variables keep their type, for example a number. Scripts can also check, list, and delete them, for example with `bru.hasVar()`, `bru.getAllEnvVars()`, and `bru.deleteCollectionVar()`. In a run, `bru.runner.skipRequest()`, `bru.runner.stopExecution()`, and `bru.runner.setNextRequest()` control the order of the requests. `req.onFail()` runs a function when the server gives no response. `bru.sendRequest()` sends a request, `bru.runRequest()` runs a request of the collection, and `bru.cookies` reads and changes the cookies. The output shows in the Console tab of the response.
 - Editors for all parts of a request: variables, "after the response" variables, scripts, assertions, tests, docs (Markdown text), and tags.
 - Settings of a collection and of a folder: headers, auth, variables, scripts, tests, docs, and request settings. Use the **Settings** button next to the name of the collection, or **Settings** in the menu of a folder.
 - Proxy and client certificates: change them in the settings of the collection.
@@ -47,11 +47,12 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Actions from Bruno ("Post response" variables): each `set-variable` action writes a runtime variable from an expression, for example `res.body.token`. An error in an action shows in the response.
 - Assertions from `runtime.assertions`, with all operators of Bruno. The left side is a JavaScript expression, for example `res.status`, `res.responseTime`, `res.body.items[0].id`, `res.body.items.length`, or `res.headers.content-type`.
 - Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
+- Modules in scripts: `require()` loads a file of the collection, or `ajv`, `ajv-formats`, `atob`, `axios`, `btoa`, `buffer`, `chai`, `crypto-js`, `jsonwebtoken`, `moment`, `nanoid`, `path`, `tv4` and `uuid`. `expect` also has `json`, `jsonBody` and `jsonSchema`.
 - The Tests tab of the response shows the results of the assertions and the tests.
 - Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
 - Import cURL: in the **New request** dialog or in the menu of a folder. Paste a command, and Tern makes a request from it. Tern never runs the text and never reads a file from it (`-d @file`). The dialog lists the options that Tern ignores.
 - **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command. The proxy, the certificates, a WSSE header, an EdgeGrid or OAuth 1 signature, and the keys of an AWS profile are not in the command.
-- Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit and JSON reports. See [Command line](#command-line).
+- Command line: `tern run` sends the saved requests in the terminal or in CI, with JUnit, JSON and HTML reports. It can select requests by tag, repeat a run with a data file, and run the iterations in parallel. See [Command line](#command-line).
 - Keyboard: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>Enter</kbd> sends.
 - Proxy: from `config.proxy` in `opencollection.yml` (HTTP, HTTPS, and SOCKS, with a password and `bypassProxy`), or the system proxy. OAuth 2 token requests use it also.
 - Client certificates: from `config.clientCertificates`, as PEM files or a PKCS 12 file (`.p12`, `.pfx`). `passphrase` opens an encrypted key or a PKCS 12 file. Paths start at the collection folder.
@@ -59,7 +60,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Saves are atomic, and fields that Tern does not know stay in the file.
 - Requests run on a background thread, so the window does not freeze.
 
-## Not supported in v1.7
+## Not supported
 
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
@@ -69,7 +70,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - NTLM with extended protection (channel binding), and Kerberos.
 - AWS profiles that use a role, SSO, or another program for the keys.
-- `bru.runRequest`, `bru.sendRequest`, `bru.getTestResults`, `require`, the `res('path')` query, and the Chai additions `jsonBody` and `jsonSchema`. A script that uses them shows an error.
+- The Node.js modules, for example `require("fs")`, and npm packages that are not in the list above. A script that uses them shows an error.
 - The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
 - gRPC and WebSocket requests, and the schema of a GraphQL server.
 - `.bru` collections.
@@ -81,10 +82,11 @@ Tern opens files with these items without an error and keeps them when it saves.
 > Tern keeps the values of variables that are not secret, the auth fields, the password of the proxy, and the passphrases of certificates, as plain text in the `.yml` files, as Bruno does. Do not commit real secrets to Git.
 
 - Mark a variable as **Secret** in the environment editor. Tern keeps its value in the macOS keychain (service `Tern`) and removes the value from the file.
+- In the window, `bru.setCollectionVar` and `bru.deleteCollectionVar` change `opencollection.yml`.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
 - Cookies stay in memory only. They are lost when you close Tern. The "Cookies" button next to "Preferences" shows and deletes them.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
-- Scripts run in an embedded JavaScript engine (QuickJS) with no access to the file system or the network. A script stops after 5 seconds and can use at most 64 MB of memory.
+- Scripts run in an embedded JavaScript engine (QuickJS) with no direct access to the file system or the network. Through Tern, a script can load files of the collection, send requests to any address, and read and change the cookies. A script stops after 5 seconds, without the time of `bru.sleep` and of its requests, and can use at most 64 MB of memory.
 - A script can read and change the request, the variables, and the environment. Open only collections that you trust.
 
 ## Build
@@ -94,6 +96,14 @@ You need [Rust](https://rustup.rs/) (stable) on macOS.
 ```sh
 cargo run -p app --release
 ```
+
+To make an app for the Applications folder:
+
+```sh
+crates/app/bundle.sh
+```
+
+The script writes `target/release/Tern.app` (about 23 MB). Move it into **Applications**. The app has a local signature only, not one from Apple. It opens on the Mac that built it, but macOS blocks a downloaded copy on another Mac.
 
 To try it, click **Open collection** and select the folder `examples/demo`. Then select the environment **httpbin** in the toolbar. The demo has 17 ready requests to [httpbin.org](https://httpbin.org): query and path params, headers, five body types, Basic, Bearer, and API key auth, cookies, a 404, and an HTML page.
 
@@ -112,14 +122,27 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | Option | Meaning |
 |---|---|
 | `--env <name>` | Use this environment. |
+| `--env-file <file>` | Use the environment in this file. It can be outside the collection. With `--env` also, the variables of `--env` win. |
 | `--env-var <NAME=value>` | Replace one environment variable. Can be used more than once. |
+| `--tags <a,b>` | Run only the requests with one of these tags. A request also has the tags of its folders. |
+| `--exclude-tags <a,b>` | Do not run the requests with one of these tags. |
+| `--tests-only` | Run only the requests with a test or an active assertion. |
+| `--iteration-count <n>` | Run the requests this number of times. |
+| `--csv-file-path <file>` | Run the requests one time for each row. The columns are variables, and `bru.runner.iterationData` gives them to scripts. |
+| `--json-file-path <file>` | The same, with a JSON list of objects. |
+| `--parallel` | Run the iterations at the same time, 16 at most. Each iteration has its own variables and cookies. |
 | `--bail` | Stop after the first failure. |
 | `--delay <ms>` | Wait between requests. |
 | `--cacert <file>` | Trust the CA certificates in this PEM file. |
 | `--insecure` | Do not check TLS certificates. |
 | `--disable-cookies` | Do not store and send cookies between the requests of the run. |
 | `--reporter-junit <file>` | Write a JUnit report. |
-| `--reporter-json <file>` | Write a JSON report. |
+| `--reporter-json <file>` | Write a JSON report, with the requests and the responses. |
+| `--reporter-html <file>` | Write an HTML report, with the requests and the responses. |
+| `--reporter-skip-all-headers` | Leave the headers out of the JSON and HTML reports. |
+| `--reporter-skip-headers <a,b>` | Leave these headers out. |
+| `--reporter-skip-request-body`, `--reporter-skip-response-body` | Leave the request bodies or the response bodies out. |
+| `--reporter-skip-body` | Leave all bodies out. |
 
 | Exit code | Meaning |
 |---|---|
@@ -127,12 +150,13 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | 1 | One of them fails, or Tern supports none of the requests. |
 | 2 | The arguments or the collection are not valid. |
 
+- The reports hide the values of secret variables and of login headers, for example `Authorization` and `Cookie`. Other secret data in a body or a URL, for example a new token in a response, stays visible. Use the `--reporter-skip` options for such requests.
 - An HTTP status such as 404 is not a failure. Add an assertion to check the status.
 - Tern skips the requests that it does not support, for example gRPC. They do not fail the run.
 - The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow or implicit flow fails.
-- The command never writes into the collection. `bru.setEnvVar` changes the value for the run only.
+- The command never writes into the collection. `bru.setEnvVar` and `bru.setCollectionVar` change the value for the run only.
 - The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
-- The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. Tern does not hide other values.
+- The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. In the output, Tern does not hide other values.
 
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.
 

@@ -1,0 +1,14 @@
+info:
+  name: variables-gone
+  type: http
+  seq: 11
+
+http:
+  method: GET
+  url: "{{baseUrl}}/scripts/variables-gone"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const all = [bru.hasEnvVar("scriptEnv"), bru.hasCollectionVar("scriptCollection"), bru.hasVar("n")];
+        req.setHeader("X-All", encodeURIComponent(JSON.stringify(all)));
