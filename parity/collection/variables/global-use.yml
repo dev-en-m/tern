@@ -1,0 +1,13 @@
+info:
+  name: global-use
+  type: http
+  seq: 21
+  tags:
+    - global
+
+http:
+  method: GET
+  url: "{{baseUrl}}/variables/global-use"
+  headers:
+    - name: X-Values
+      value: "{{both}} {{replaced}}"

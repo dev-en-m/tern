@@ -1,0 +1,6 @@
+name: common
+variables:
+  - name: fromCommon
+    value: common
+  - name: both
+    value: common

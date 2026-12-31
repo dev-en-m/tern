@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use collection::{Environment, ValueChanges, json_text};
+use collection::{ValueChanges, Variable, json_text};
 
 const LOGIN_HEADERS: [&str; 19] = [
     "authorization",
@@ -31,11 +31,8 @@ pub struct Mask {
 }
 
 impl Mask {
-    pub fn new(environment: &Environment) -> Self {
-        let secrets = environment
-            .variables
-            .iter()
-            .filter(|v| v.secret == Some(true));
+    pub fn new<'a>(variables: impl Iterator<Item = &'a Variable> + Clone) -> Self {
+        let secrets = variables.filter(|v| v.secret == Some(true));
         let mut mask = Self {
             names: secrets.clone().filter_map(|v| v.name.clone()).collect(),
             values: Vec::new(),

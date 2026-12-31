@@ -1059,3 +1059,70 @@ fn a_failure_stops_parallel_iterations() {
     assert!((1..=16).contains(&sent), "{}", run.out);
     assert!(!run.out.contains("] B: "), "{}", run.out);
 }
+
+#[test]
+fn global_environments_in_a_run() {
+    let server = server();
+    let code = "console.log(bru.getGlobalEnvVar('a'), bru.getVar('last'), bru.getGlobalEnvVar('key')); bru.setGlobalEnvVar('a', 'changed'); bru.setVar('last', bru.interpolate('{{a}}-{{b}}'))";
+    let dir = collection(&[
+        (
+            "c/opencollection.yml",
+            "info:\n  name: C\nrequest:\n  variables:\n    - name: b\n      value: own\n",
+        ),
+        ("c/a.yml", &request("A", 1, &server.url("/ok"), code)),
+        ("c/b.yml", &request("B", 2, &server.url("/ok"), code)),
+        ("workspace.yml", "info:\n  name: W\n"),
+        (
+            "environments/base.yml",
+            "name: base\nvariables:\n  - name: b\n    value: hidden\n",
+        ),
+        (
+            "environments/shared.yml",
+            "name: shared\nextends: base\nvariables:\n  - name: a\n    value: one\n  - name: key\n    secret: true\n",
+        ),
+    ]);
+    let place = dir.path();
+    let root = place.join("c");
+    let logs = |options: &[&str]| {
+        let run = tern(&[&["run", text(&root)], options].concat());
+        assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+        let logs = run.out.lines().filter_map(|l| l.strip_prefix("  log: "));
+        logs.map(String::from).collect::<Vec<_>>()
+    };
+    let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+    files(place, &mut before);
+    let shared = ["--global-env", "shared", "--global-env-var", "key=s3cret"];
+    assert_eq!(logs(&shared), ["one  ***", "changed changed-own ***"]);
+    let replaced = [&shared[..], &["--global-env-var=a=two"]].concat();
+    assert_eq!(logs(&replaced)[0], "two  ***");
+    assert_eq!(logs(&["--global-env-var", "a=x"])[0], "x  ");
+    files(place, &mut after);
+    assert_eq!(before, after);
+
+    fs::remove_file(place.join("workspace.yml")).unwrap();
+    let fails = |options: &[&str], message: &str| {
+        let run = tern(&[&["run", text(&root)], options].concat());
+        assert_eq!(run.code, 2, "{}", run.out);
+        assert!(run.err.contains(message), "{}", run.err);
+    };
+    fails(&shared, "Use --workspace-path");
+    fails(&["--workspace-path", text(place)], "has no workspace.yml");
+    let other = tempfile::tempdir().unwrap();
+    fs::create_dir(other.path().join("environments")).unwrap();
+    fs::write(other.path().join("workspace.yml"), "").unwrap();
+    let file = other.path().join("environments/shared.yml");
+    fs::write(&file, "name: shared\nextends: gone\nvariables: []\n").unwrap();
+    let path = ["--workspace-path", text(other.path())];
+    let run = tern(&[&["run", text(&root), "--global-env=shared"], &path[..]].concat());
+    assert_eq!(run.code, 0, "{}", run.out);
+    assert!(run.out.contains("\"gone\" was not found"), "{}", run.out);
+    fails(
+        &[&path[..], &["--global-env=none"]].concat(),
+        "The workspace has no environment \"none\".",
+    );
+    fs::write(&file, "name: [").unwrap();
+    fails(
+        &[&path[..], &["--global-env=shared"]].concat(),
+        "shared.yml",
+    );
+}

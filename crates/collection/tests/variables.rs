@@ -290,12 +290,14 @@ fn collection_variables_are_saved() {
 fn later_changes_replace_earlier_changes() {
     let one = |name: &str, value: Option<Value>| [(name.to_string(), value)].into();
     let mut changes = Changes {
+        global: Default::default(),
         runtime: one("a", Some(json!(1))),
         environment: one("a", None),
         collection: one("a", Some(json!(1))),
         iteration: Default::default(),
     };
     changes.extend(Changes {
+        global: Default::default(),
         runtime: one("a", None),
         environment: one("a", Some(json!(2))),
         collection: one("b", Some(json!(3))),

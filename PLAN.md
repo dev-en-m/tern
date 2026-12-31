@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.8 is done. 1.9 and 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.8 is done. 1.9 is in work. 2.0 is planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1924,3 +1924,38 @@ Design of target 7, run reports:
 | `reports_leave_out_parts` | Each option that removes headers or bodies. |
 | `parallel_iterations_run_at_the_same_time` | Two requests that wait for each other, separate variables and cookies, and the order. |
 | `a_failure_stops_parallel_iterations` | `--bail`, and the limit of 16. |
+
+### 15.10 Version 1.9: daily work
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/global-environments` | Global environments of a workspace: in the window, in `tern run` and in scripts. | Done |
+| 2 | `feature/workspaces` | Workspaces: create and open a `workspace.yml`, and more than one collection in the window. | Open |
+| 3 | `feature/history` | Request history, and a timeline with the sent request of each response. | Open |
+| 4 | `feature/examples` | Response examples: show, save and delete them. | Open |
+| 5 | `feature/code-generator` | Code for a request in other languages. | Open |
+| 6 | `feature/preview` | Preview of images and HTML. This target also decides about `bru.visualize`, because section 15.3 excludes it and section 15.9 plans it. | Open |
+| 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Open |
+| 8 | `feature/import-specifications` | Import of OpenAPI and WSDL. | Open |
+| 9 | `feature/export` | Export to one OpenCollection file and to Postman. | Open |
+
+The design of each target is written before its code starts. The Bruno CLI 4.4.0 and the packages in it are the reference.
+
+Design of target 1, global environments:
+
+- A workspace is a folder with the file `workspace.yml`. Its global environments are in `environments/*.yml`, in the same format as the environments of a collection, with `extends` and secret variables.
+- `collection`: `load_collection` finds the workspace in the collection folder or in the nearest parent folder, as the Bruno CLI does. `Collection.workspace` holds the environments and the name of the selected one. `Collection::scopes` adds its variables, so the window, the runner, `tern run` and "Copy as cURL" get them with no other change.
+- Global variables have the lowest precedence. A collection variable with the same name wins, as in Bruno.
+- Scripts: `bru.getGlobalEnvVar`, `setGlobalEnvVar`, `hasGlobalEnvVar`, `deleteGlobalEnvVar`, `getAllGlobalEnvVars` and `deleteAllGlobalEnvVars`. A set with no selected global environment is an error, as for `bru.setEnvVar`. Bruno keeps the value for the run.
+- `getAllGlobalEnvVars` in the Bruno CLI also gives its internal name `__name__`. Tern does not.
+- The window has a second selector for the global environment when the collection is in a workspace. The environment manager switches between the two lists. Changes of scripts go into the file of the global environment.
+- `tern run`: `--global-env <name>`, `--global-env-var <NAME=value>` and `--workspace-path <folder>`, with the names of Bruno. The values of secret variables are hidden in the output and in the reports. The command does not write files. Bruno writes the changes of scripts into them.
+- A broken file in the workspace shows in the window. It stops `tern run` only together with `--global-env`.
+
+| Test | What it checks |
+|---|---|
+| `a_collection_finds_its_workspace` | The nearest parent folder, precedence, `extends`, secret values, and broken files. |
+| `scripts_use_global_variables` | Each function, and the error without a global environment. |
+| `global_environments_in_a_run` | The three options, hidden values, and the errors. |
+| `global_environments_in_the_window` | The selector, the manager, and a change by a script. |
+| `variables/global` | Comparison with the Bruno CLI. |

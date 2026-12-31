@@ -10,9 +10,10 @@ use std::time::Duration;
 use collection::OAuth2;
 use collection::{
     Auth, AuthField, AuthSource, BodyField, Changes, Collection, Environment, HttpDetails,
-    LoadError, MemoryStore, RequestFile, Scopes, SecretStore, Values, change_values,
-    change_variables, copy_environment, create_environment, delete_environment, json_text,
-    load_collection, rename_environment, save_environment,
+    LoadError, MemoryStore, RequestFile, SaveError, Scopes, SecretStore, ValueChanges, Values,
+    Workspace, change_values, change_variables, copy_environment, create_environment,
+    delete_environment, environment_chain, json_text, load_collection, rename_environment,
+    resolve_environment, save_environment,
 };
 use eframe::egui;
 use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
@@ -174,6 +175,7 @@ impl Default for Store {
 pub struct App {
     secrets: Store,
     env_manager: Option<EnvManager>,
+    manages_global: bool,
     logo: Option<egui::TextureHandle>,
     collection: Option<Collection>,
     error: Option<String>,
@@ -237,6 +239,7 @@ impl App {
         match load_collection(dir) {
             Ok(mut collection) => {
                 collection.load_secrets(self.secrets.0.as_ref());
+                self.keep_global(&mut collection);
                 self.env_manager = None;
                 self.filter.clear();
                 self.runtime.clear();
@@ -262,9 +265,25 @@ impl App {
         match load_collection(&root) {
             Ok(mut collection) => {
                 collection.load_secrets(self.secrets.0.as_ref());
+                self.keep_global(&mut collection);
                 self.collection = Some(collection);
             }
             Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn global_environment(&self) -> Option<Environment> {
+        let workspace = self.collection.as_ref()?.workspace.as_ref()?;
+        workspace.environment()
+    }
+
+    fn keep_global(&self, collection: &mut Collection) {
+        if let Some(workspace) = &mut collection.workspace {
+            let environments = &workspace.environments;
+            workspace.selected = self
+                .global_environment()
+                .map(|environment| environment.name)
+                .filter(|name| environments.iter().any(|e| e.name == *name));
         }
     }
 
@@ -714,44 +733,86 @@ impl App {
         if let Err(e) = collection.change_variables(&changes.collection) {
             self.error = Some(e.to_string());
         }
-        let secrets = self
-            .environment
-            .as_deref()
-            .and_then(|name| collection.resolved_environment(name))
-            .map(|environment| secret_names(&environment))
-            .unwrap_or_default();
-        let Some(environment) = self
-            .environment
-            .as_deref()
-            .and_then(|name| collection.environments.iter_mut().find(|e| e.name == name))
-            .filter(|_| !changes.environment.is_empty())
-        else {
-            return;
-        };
-        change_variables(&mut environment.variables, &changes.environment, &secrets);
-        if let Err(e) = save_environment(&collection.root, environment, self.secrets.0.as_ref()) {
-            self.error = Some(e.to_string());
+        let store = self.secrets.0.as_ref();
+        let mut results = vec![save_changes(
+            &collection.root,
+            &mut collection.environments,
+            self.environment.as_deref(),
+            &changes.environment,
+            store,
+        )];
+        if let Some(workspace) = &mut collection.workspace {
+            results.push(save_changes(
+                &workspace.root,
+                &mut workspace.environments,
+                workspace.selected.as_deref(),
+                &changes.global,
+                store,
+            ));
         }
+        for error in results.into_iter().filter_map(Result::err) {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    fn open_manager(&mut self, global: bool) {
+        self.env_manager = self.collection.as_ref().map(|collection| {
+            let (environments, selected) = match &collection.workspace {
+                Some(workspace) if global => (&workspace.environments, &workspace.selected),
+                _ => (&collection.environments, &self.environment),
+            };
+            let mut all = environments.iter();
+            let path = all.find(|e| Some(&e.name) == selected.as_ref());
+            EnvManager::new(environments, path.map(|e| e.path.as_path()))
+        });
+        self.manages_global = global;
     }
 
     fn env_manager_window(&mut self, ctx: &egui::Context) {
         let (Some(manager), Some(collection)) = (&mut self.env_manager, &self.collection) else {
             return;
         };
-        let Some(action) = egui::Window::new("Environment manager")
+        let workspace = collection.workspace.as_ref();
+        let (root, environments, selected) = match workspace.filter(|_| self.manages_global) {
+            Some(workspace) => (
+                &workspace.root,
+                &workspace.environments,
+                workspace.selected.as_deref(),
+            ),
+            None => (
+                &collection.root,
+                &collection.environments,
+                self.environment.as_deref(),
+            ),
+        };
+        let mut global = self.manages_global;
+        let action = egui::Window::new("Environment manager")
             .collapsible(false)
-            .show(ctx, |ui| manager.show(ui, &collection.environments))
+            .show(ctx, |ui| {
+                if workspace.is_some() {
+                    ui.add_enabled_ui(manager.idle(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut global, false, "Collection environments");
+                            ui.selectable_value(&mut global, true, "Global environments");
+                        });
+                    });
+                    ui.separator();
+                }
+                manager.show(ui, environments)
+            })
             .and_then(|r| r.inner)
-            .flatten()
-        else {
+            .flatten();
+        if global != self.manages_global {
+            self.open_manager(global);
+            return;
+        }
+        let Some(action) = action else {
             return;
         };
-        let root = &collection.root;
         let store = self.secrets.0.as_ref();
-        let mut active = self
-            .environment
-            .as_deref()
-            .and_then(|name| collection.environment(name))
+        let mut active = environments
+            .iter()
+            .find(|e| Some(e.name.as_str()) == selected)
             .map(|e| e.path.clone());
         let result = match action {
             env_manager::Action::Close => {
@@ -785,15 +846,19 @@ impl App {
         match result {
             Ok(path) => {
                 self.reload();
-                let environments = self
-                    .collection
-                    .as_ref()
-                    .map_or(&[][..], |c| &c.environments);
-                self.environment = environments
-                    .iter()
-                    .find(|e| Some(&e.path) == active.as_ref())
-                    .map(|e| e.name.clone());
-                self.env_manager = Some(EnvManager::new(environments, path.as_deref()));
+                self.env_manager = self.collection.as_mut().map(|collection| {
+                    let (environments, selected) = match &mut collection.workspace {
+                        Some(workspace) if self.manages_global => {
+                            (&workspace.environments, &mut workspace.selected)
+                        }
+                        _ => (&collection.environments, &mut self.environment),
+                    };
+                    *selected = environments
+                        .iter()
+                        .find(|e| Some(&e.path) == active.as_ref())
+                        .map(|e| e.name.clone());
+                    EnvManager::new(environments, path.as_deref())
+                });
             }
             Err(e) => manager.error = Some(e.to_string()),
         }
@@ -921,16 +986,15 @@ impl App {
                         name: String::new(),
                     });
                 }
-                if let Some(collection) = &self.collection {
-                    environment_selector(ui, collection, &mut self.environment);
+                if let Some(collection) = &mut self.collection {
+                    environment_selector(
+                        ui,
+                        ("Environment", "No environment"),
+                        &collection.environments,
+                        &mut self.environment,
+                    );
                     if ui.button("Environments").clicked() {
-                        let selected = self
-                            .environment
-                            .as_deref()
-                            .and_then(|name| collection.environment(name))
-                            .map(|e| e.path.as_path());
-                        self.env_manager =
-                            Some(EnvManager::new(&collection.environments, selected));
+                        self.open_manager(false);
                     }
                 }
                 if ui
@@ -944,6 +1008,18 @@ impl App {
                     ));
                 }
             });
+            let collection = self.collection.as_mut();
+            if let Some(workspace) = collection.and_then(|c| c.workspace.as_mut()) {
+                ui.horizontal(|ui| {
+                    ui.label("Global environment");
+                    environment_selector(
+                        ui,
+                        ("Select the global environment", "No global environment"),
+                        &workspace.environments,
+                        &mut workspace.selected,
+                    );
+                });
+            }
         });
         if let Some((scope, title)) = run {
             self.start_run(scope, title, ui.ctx());
@@ -1018,14 +1094,18 @@ impl App {
                         );
                         ui.separator();
                         runtime_panel(ui, &mut runtime);
-                        if !collection.errors.is_empty() {
+                        let errors = collection.errors.iter().map(ToString::to_string);
+                        let workspace = collection.workspace.as_ref();
+                        let global = workspace.map(|w| w.errors.clone()).unwrap_or_default();
+                        let errors: Vec<String> = errors.chain(global).collect();
+                        if !errors.is_empty() {
                             ui.separator();
                             ui.colored_label(
                                 ui.visuals().error_fg_color,
-                                format!("{} files could not load", collection.errors.len()),
+                                format!("{} files could not load", errors.len()),
                             );
-                            for error in &collection.errors {
-                                ui.small(error.to_string());
+                            for error in &errors {
+                                ui.small(error);
                             }
                         }
                     });
@@ -1181,15 +1261,21 @@ impl App {
                 .as_deref()
                 .map(|name| collection.environment_chain(name))
                 .unwrap_or_default();
-            if let Some(message) = broken {
+            let workspace = collection.workspace.as_ref();
+            let (global_chain, broken_global) = workspace
+                .and_then(|w| Some(environment_chain(&w.environments, w.selected.as_deref()?)))
+                .unwrap_or_default();
+            for message in broken.into_iter().chain(broken_global) {
                 ui.colored_label(ui.visuals().warn_fg_color, message);
             }
             let missing = engine::missing_variables(&sent, &variables);
             if !missing.is_empty() {
-                let secret = chain.iter().rev().find(|e| {
+                let has_missing = |e: &&&Environment| {
                     let names = secret_names(e);
                     missing.iter().any(|name| names.contains(name))
-                });
+                };
+                let secret = chain.iter().rev().find(has_missing);
+                let global_secret = global_chain.iter().rev().find(has_missing);
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
@@ -1198,13 +1284,15 @@ impl App {
                             missing.join(", ")
                         ),
                     );
-                    if let Some(environment) = secret
+                    let environments = match (secret, workspace) {
+                        (None, Some(workspace)) => &workspace.environments,
+                        _ => &collection.environments,
+                    };
+                    if let Some(environment) = secret.or(global_secret)
                         && ui.button("Edit secrets").clicked()
                     {
-                        open_manager = Some(EnvManager::new(
-                            &collection.environments,
-                            Some(&environment.path),
-                        ));
+                        let manager = EnvManager::new(environments, Some(&environment.path));
+                        open_manager = Some((manager, secret.is_none()));
                     }
                 });
             }
@@ -1259,7 +1347,9 @@ impl App {
                 });
                 tab.notice = None;
                 if let (true, Ok(prepared)) = (copy_clicked, &prepared) {
-                    let secrets = environment.as_ref().map(secret_names).unwrap_or_default();
+                    let global = workspace.and_then(Workspace::environment);
+                    let secrets = environment.iter().chain(&global);
+                    let secrets = secrets.flat_map(secret_names).collect();
                     let notice = copy_curl(ui.ctx(), prepared, &collection.root, &secrets);
                     tab.notice = Some(notice);
                 }
@@ -1292,8 +1382,9 @@ impl App {
                 self.save(self.active);
             }
         });
-        if open_manager.is_some() {
-            self.env_manager = open_manager;
+        if let Some((manager, global)) = open_manager {
+            self.env_manager = Some(manager);
+            self.manages_global = global;
         }
         if asking.is_some() {
             self.asking = asking;
@@ -1522,16 +1613,21 @@ fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Values) {
 
 const ENVIRONMENT_WIDTH: f32 = 128.0;
 
-fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &mut Option<String>) {
+fn environment_selector(
+    ui: &mut egui::Ui,
+    (label, none): (&str, &str),
+    environments: &[Environment],
+    selected: &mut Option<String>,
+) {
     ui.scope(|ui| {
         ui.set_max_width(ENVIRONMENT_WIDTH);
-        egui::ComboBox::from_id_salt("environment")
+        egui::ComboBox::from_id_salt(label)
             .width(ENVIRONMENT_WIDTH)
             .truncate()
-            .selected_text(selected.as_deref().unwrap_or("No environment"))
+            .selected_text(selected.as_deref().unwrap_or(none))
             .show_ui(ui, |ui| {
-                ui.selectable_value(selected, None, "No environment");
-                for environment in &collection.environments {
+                ui.selectable_value(selected, None, none);
+                for environment in environments {
                     ui.selectable_value(
                         selected,
                         Some(environment.name.clone()),
@@ -1540,8 +1636,29 @@ fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &m
                 }
             })
             .response
-            .accessible_name("Environment");
+            .accessible_name(label);
     });
+}
+
+fn save_changes(
+    root: &Path,
+    environments: &mut [Environment],
+    selected: Option<&str>,
+    changes: &ValueChanges,
+    store: &dyn SecretStore,
+) -> Result<(), SaveError> {
+    let secrets = selected
+        .and_then(|name| resolve_environment(environments, name))
+        .map(|environment| secret_names(&environment))
+        .unwrap_or_default();
+    let mut environments = environments.iter_mut();
+    match environments.find(|e| Some(e.name.as_str()) == selected) {
+        Some(environment) if !changes.is_empty() => {
+            change_variables(&mut environment.variables, changes, &secrets);
+            save_environment(root, environment, store)
+        }
+        _ => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3830,5 +3947,86 @@ mod tests {
             ));
             assert!(harness.query_by_label("Send").is_none());
         }
+    }
+
+    #[test]
+    fn global_environments_in_the_window() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/one/s3cret");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path();
+        let root = place.join("shop");
+        for folder in [&root, &place.join("environments")] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::write(place.join("workspace.yml"), "info:\n  name: W\n").unwrap();
+        let file = place.join("environments/shared.yml");
+        fs::write(&file, "name: shared\nextends: gone\nvariables:\n  - name: a\n    value: one\n  - name: key\n    secret: true\n").unwrap();
+        fs::write(place.join("environments/bad.yml"), "name: [").unwrap();
+        fs::write(root.join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        fs::write(
+            root.join("r.yml"),
+            format!("info:\n  name: r\nhttp:\n  url: \"{}/{{{{a}}}}/{{{{key}}}}\"\nruntime:\n  scripts:\n    - type: after-response\n      code: bru.setGlobalEnvVar(\"a\", \"two\"); bru.setGlobalEnvVar(\"key\", \"new\");\n", server.base_url()),
+        )
+        .unwrap();
+        let store = MemoryStore::default();
+        let mut app = App::with_store(Box::new(store.clone()));
+        app.open(&root);
+        app.select(root.join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("1 files could not load");
+        harness.get_by_label("Missing variables: a, key. Tern sends them as {{name}}.");
+        pick(&mut harness, "Select the global environment", "shared");
+        harness.get_by_label("Missing variables: key. Tern sends them as {{name}}.");
+        harness.get_by_label("The parent environment \"gone\" was not found.");
+        let copied = copy_curl(&mut harness).unwrap();
+        assert!(copied.contains("/one/{{key}}"), "{copied}");
+        harness.get_by_label("Edit secrets").click();
+        harness.run();
+        harness.get_by_label("Environment: shared");
+        harness.get_by_label("Collection environments").click();
+        harness.run();
+        harness.get_by_label("There is no environment yet.");
+        harness.get_by_label("Global environments").click();
+        harness.run();
+        harness.get_by_label("Rename").click();
+        harness.run();
+        let name = harness
+            .get_all_by_label("Environment name")
+            .find(|n| n.accesskit_node().role() == Role::TextInput)
+            .unwrap();
+        name.type_text("2");
+        harness.run();
+        harness.get_by_label("Rename environment").click();
+        harness.run();
+        let selected = |harness: &Harness<'static, (App, Clicked)>| {
+            let environment = harness.state().0.global_environment();
+            environment.map(|e| (e.name.clone(), e.path.clone()))
+        };
+        let (name, file) = selected(&harness).unwrap();
+        assert!(name != "shared" && file.exists(), "{name}");
+        harness.get_by_label("Close").click();
+        harness.run();
+
+        store
+            .set(&secret_key(place, &name, "key"), "s3cret")
+            .unwrap();
+        harness.state_mut().0.reload();
+        assert_eq!(selected(&harness).unwrap().0, name);
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        assert!(harness.state().0.error.is_none());
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("two") && !text.contains("new"), "{text}");
+        let saved = store.get(&secret_key(place, &name, "key"));
+        assert_eq!(saved.as_deref(), Some("new"));
+
+        fs::remove_file(&file).unwrap();
+        harness.state_mut().0.reload();
+        assert_eq!(selected(&harness), None);
     }
 }

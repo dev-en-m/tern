@@ -20,7 +20,7 @@
   const variables = () => {
     const all = {};
     for (const name in scopes.process) all[`process.env.${name}`] = scopes.process[name];
-    for (const level of ["collection", "environment", "folder", "request", "runtime", "iteration", "prompts"]) {
+    for (const level of ["global", "collection", "environment", "folder", "request", "runtime", "iteration", "prompts"]) {
       Object.assign(all, scopes[level]);
     }
     for (const name in all) all[name] = __text(all[name]);
@@ -64,14 +64,14 @@
       minifyXml: minify("XML", (v) => v.trim().replace(/>\s+</g, "><")),
     },
   });
-  const readable = { Env: "environment", Collection: "collection", Folder: "folder", Request: "request" };
+  const readable = { GlobalEnv: "global", Env: "environment", Collection: "collection", Folder: "folder", Request: "request" };
   for (const level in readable) {
     bru[`get${level}Var`] = (n) => interpolate(own(scopes[readable[level]], n));
   }
   bru.getVar = (n) => { __name(n); return interpolate(own(scopes.runtime, n)); };
 
   const writers = {};
-  const writable = { "": "runtime", Env: "environment", Collection: "collection" };
+  const writable = { "": "runtime", GlobalEnv: "global", Env: "environment", Collection: "collection" };
   for (const level in writable) {
     const values = scopes[writable[level]];
     const changes = __s.changes[writable[level]];
@@ -84,7 +84,7 @@
     bru[`has${level}Var`] = has;
     bru[`set${level}Var`] = (n, value) => {
       __name(n);
-      if (!values) throw new Error("No environment is selected.");
+      if (!values) throw new Error(`No ${level === "Env" ? "" : "global "}environment is selected.`);
       const next = copy(value);
       if (has(n) && JSON.stringify(values[n]) === JSON.stringify(next)) return;
       values[n] = next;
@@ -432,8 +432,8 @@
     return response;
   };
   bru.runRequest = async (path) => {
-    const { runtime, environment, collection, iteration } = scopes;
-    const { response: r, changes, console } = host("run", { path: String(path), scopes: { runtime, environment, collection, iteration } });
+    const { runtime, global, environment, collection, iteration } = scopes;
+    const { response: r, changes, console } = host("run", { path: String(path), scopes: { runtime, global, environment, collection, iteration } });
     for (const scope in changes) {
       for (const [name, value] of Object.entries(changes[scope])) {
         if (value.length) writers[scope].set(name, value[0]);

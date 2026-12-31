@@ -320,6 +320,7 @@ fn input(context: &Context) -> String {
         "res": response,
         "scopes": {
             "process": scopes.process_env,
+            "global": scopes.global,
             "collection": scopes.collection,
             "environment": scopes.environment,
             "folder": scopes.folder,
@@ -328,7 +329,7 @@ fn input(context: &Context) -> String {
             "iteration": scopes.iteration,
             "prompts": scopes.prompts,
         },
-        "changes": { "runtime": {}, "environment": {}, "collection": {}, "iteration": {} },
+        "changes": { "runtime": {}, "global": {}, "environment": {}, "collection": {}, "iteration": {} },
         "console": [],
         "tests": [],
         "earlier": earlier,
@@ -373,6 +374,7 @@ fn apply(state: &Value, context: &mut Context) {
     }
     let changes = Changes {
         runtime: value_changes(&state["changes"]["runtime"]),
+        global: value_changes(&state["changes"]["global"]),
         environment: value_changes(&state["changes"]["environment"]),
         collection: value_changes(&state["changes"]["collection"]),
         iteration: value_changes(&state["changes"]["iteration"]),
