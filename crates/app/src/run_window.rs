@@ -6,28 +6,31 @@ use std::thread;
 
 use collection::Changes;
 use eframe::egui;
-use runner::{Job, RunState};
+use runner::{Exchange, Job, RunState};
 use script::{Check, Flow, Outcome};
 
 use crate::response;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Row {
+    pub path: PathBuf,
     pub name: String,
     pub status: String,
     pub time: String,
     pub tests: Vec<Check>,
     pub changes: Changes,
+    pub exchanges: Vec<Exchange>,
 }
 
 fn run_row(job: &Job, base_dir: &Path, state: &mut RunState) -> (Row, Flow) {
-    let name = job.name.clone();
+    let (name, path) = (job.name.clone(), job.path.clone());
     let mut flow = Flow::default();
     let row = match runner::run_job(job, base_dir, state) {
         Ok(outcome) => {
             flow = outcome.flow.clone();
             Row {
                 name,
+                path,
                 status: outcome.status(),
                 time: outcome
                     .result
@@ -36,14 +39,17 @@ fn run_row(job: &Job, base_dir: &Path, state: &mut RunState) -> (Row, Flow) {
                     .unwrap_or_default(),
                 tests: outcome.tests,
                 changes: outcome.changes,
+                exchanges: outcome.exchanges,
             }
         }
         Err(reason) => Row {
             name,
+            path,
             status: format!("Skipped: {reason}"),
             time: String::new(),
             tests: Vec::new(),
             changes: Changes::default(),
+            exchanges: Vec::new(),
         },
     };
     (row, flow)
@@ -55,6 +61,7 @@ pub struct Runner {
     pub rows: Vec<Row>,
     pub running: bool,
     pub changes: Vec<Changes>,
+    pub exchanges: Vec<(PathBuf, String, Vec<Exchange>)>,
     receiver: Receiver<Row>,
     stop: Arc<AtomicBool>,
 }
@@ -93,6 +100,7 @@ impl Runner {
             rows: Vec::new(),
             running: true,
             changes: Vec::new(),
+            exchanges: Vec::new(),
             receiver,
             stop,
         }
@@ -101,7 +109,10 @@ impl Runner {
     pub fn poll(&mut self) {
         loop {
             match self.receiver.try_recv() {
-                Ok(row) => {
+                Ok(mut row) => {
+                    let exchanges = std::mem::take(&mut row.exchanges);
+                    self.exchanges
+                        .push((row.path.clone(), row.name.clone(), exchanges));
                     self.changes.push(row.changes.clone());
                     self.rows.push(row);
                 }

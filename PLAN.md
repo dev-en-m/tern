@@ -1931,7 +1931,7 @@ Design of target 7, run reports:
 |---|---|---|---|
 | 1 | `feature/global-environments` | Global environments of a workspace: in the window, in `tern run` and in scripts. | Done |
 | 2 | `feature/workspaces` | Workspaces: create and open a `workspace.yml`, and more than one collection in the window. | Done |
-| 3 | `feature/history` | Request history, and a timeline with the sent request of each response. | Open |
+| 3 | `feature/history` | Request history, a timeline with the sent request of each response, and the last collections after a restart. | Done |
 | 4 | `feature/examples` | Response examples: show, save and delete them. | Open |
 | 5 | `feature/code-generator` | Code for a request in other languages. | Open |
 | 6 | `feature/preview` | Preview of images and HTML. This target also decides about `bru.visualize`, because section 15.3 excludes it and section 15.9 plans it. | Open |
@@ -1970,7 +1970,7 @@ Design of target 2, workspaces:
 - `workspace.yml` has the format of Bruno. A path is relative to the workspace when it needs two `..` at most, and absolute if not. Unknown fields stay in the file, for example `specs`, `docs` and `remote`.
 - All collections of a workspace use its global environments, also when their folder is outside the workspace.
 - To close a workspace, to open another one, and to close a collection, there must be no unsaved change in them. Tern shows a message and does nothing if there is one.
-- Tern does not open the last collections after a restart, does not download a collection with `remote`, and does not change the order of the list.
+- Tern does not download a collection with `remote`, and does not change the order of the list.
 
 | Test | What it checks |
 |---|---|
@@ -1979,3 +1979,19 @@ Design of target 2, workspaces:
 | `a_run_goes_on_in_the_background` | A run and its changes, while another collection is active. |
 | `a_workspace_opens_its_collections` | Open, add, create, remove, a missing folder, and the global environment. |
 | `unsaved_changes_keep_a_workspace_open` | The message, and that nothing closes. |
+
+Design of target 3, history and timeline:
+
+- An exchange is one request that Tern sent, together with its response or its error. `runner::Outcome.exchanges` holds the exchanges of one send: the request, and each `bru.sendRequest` and `bru.runRequest` of its scripts. The source of an exchange is the request, a script before it, or a script after it.
+- The **Timeline** tab of the response shows the exchanges of the request, the newest first. Each one shows the sent method, URL, headers and body, and the status, time, size, headers and body of the response. When a send fails, the timeline shows below the error.
+- **History** opens a window with the exchanges of the active collection, also those of a run. A button opens the request in a tab. **Clear history** removes all entries, and the timeline with them.
+- Each collection keeps its last 200 exchanges, with 64 KB of each body at most. They stay in memory only, because headers and bodies hold secret values. Bruno does not document if its history stays after a restart.
+- A request that Tern did not send has no entry. Token requests of OAuth 2, single redirects, and the times of DNS and TLS are not in the timeline.
+- After a restart, Tern opens the last workspace or the last collections, with the selected environments. The list is in `session.json`, next to `preferences.json`. Open request tabs do not come back. A folder that does not exist shows a message, and Tern removes it from the list.
+
+| Test | What it checks |
+|---|---|
+| `exchanges_hold_the_requests_of_scripts` | The order, the source, a failed send, and the limit of the body. |
+| `the_timeline_shows_each_send` | The tab, the sent request, a failed send, and a rename. |
+| `the_history_shows_all_requests_of_a_collection` | A run, the button for the request, clearing, and the limit. |
+| `the_last_collections_open_again` | Collections, environments, a workspace, a missing folder, and errors. |

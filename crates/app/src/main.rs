@@ -3,6 +3,7 @@ mod details;
 mod editor;
 mod env_editor;
 mod env_manager;
+mod history;
 mod item_settings;
 mod network;
 mod preferences;
@@ -27,9 +28,11 @@ fn main() -> eframe::Result {
         Box::new(|_| {
             let app = app::App::with_store(Box::new(runner::Keychain));
             Ok(Box::new(match std::env::home_dir() {
-                Some(home) => app.with_preferences(
-                    home.join("Library/Application Support/Tern/preferences.json"),
-                ),
+                Some(home) => {
+                    let folder = home.join("Library/Application Support/Tern");
+                    app.with_session(folder.join("session.json"))
+                        .with_preferences(folder.join("preferences.json"))
+                }
                 None => app,
             }))
         }),
