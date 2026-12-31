@@ -27,12 +27,13 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Inherited headers: a request gets the headers of the collection and of its folders. The nearest level wins. The Headers tab shows each inherited header with its source.
 - Environments from `environments/*.yml`, and an environment selector. "No environment" is a valid selection.
 - Environment manager: **Environments** in the toolbar. Create, rename, copy, and delete environments. Add, change, disable, and remove variables, and mark a variable as secret.
+- Global environments: when a parent folder of the collection has a `workspace.yml`, the toolbar has a second selector for the environments in `environments/*.yml` of the workspace. The environment manager edits both lists.
 - Secret variables: Tern keeps their values in the macOS keychain, not in the `.yml` file.
-- `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: runtime, request, folder, environment, collection. A warning names the variables that have no value.
+- `{{variables}}` in the URL, parameters, headers, body, and authentication. The order of precedence is the order of Bruno: runtime, request, folder, environment, collection, global environment. A warning names the variables that have no value.
 - Process environment variables from the `.env` file at the root of the collection, as `{{process.env.NAME}}`.
 - Dynamic variables, for example `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, and `{{$randomFirstName}}`. All variables of Bruno have a value. The word lists come from [Faker](https://fakerjs.dev/) (MIT license).
 - Runtime variables: scripts set them, and they stay until Tern closes. The **Runtime variables** panel shows them and can clear them.
-- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.setCollectionVar`, `bru.getProcessEnv`, `bru.interpolate`, `bru.sleep`, `req`, `res`, and `console`. `req` and `res` have the functions of Bruno, for example `req.getPath()`, `req.deleteHeader()`, `req.setTimeout()`, `res.getSize()`, and `res('orders.items.id')`. Variables keep their type, for example a number. Scripts can also check, list, and delete them, for example with `bru.hasVar()`, `bru.getAllEnvVars()`, and `bru.deleteCollectionVar()`. In a run, `bru.runner.skipRequest()`, `bru.runner.stopExecution()`, and `bru.runner.setNextRequest()` control the order of the requests. `req.onFail()` runs a function when the server gives no response. `bru.sendRequest()` sends a request, `bru.runRequest()` runs a request of the collection, and `bru.cookies` reads and changes the cookies. The output shows in the Console tab of the response.
+- Scripts: `before-request` and `after-response` scripts at the collection, folder, and request level, in the Bruno order (sandwich or sequential). Scripts can use `await`, `bru.getVar`, `bru.setVar`, `bru.getEnvVar`, `bru.setEnvVar`, `bru.setCollectionVar`, `bru.getProcessEnv`, `bru.interpolate`, `bru.sleep`, `req`, `res`, and `console`. `req` and `res` have the functions of Bruno, for example `req.getPath()`, `req.deleteHeader()`, `req.setTimeout()`, `res.getSize()`, and `res('orders.items.id')`. Variables keep their type, for example a number. Scripts can also check, list, and delete them, for example with `bru.hasVar()`, `bru.getAllEnvVars()`, and `bru.deleteCollectionVar()`. `bru.getGlobalEnvVar()` and the similar functions use the global environment. In a run, `bru.runner.skipRequest()`, `bru.runner.stopExecution()`, and `bru.runner.setNextRequest()` control the order of the requests. `req.onFail()` runs a function when the server gives no response. `bru.sendRequest()` sends a request, `bru.runRequest()` runs a request of the collection, and `bru.cookies` reads and changes the cookies. The output shows in the Console tab of the response.
 - Editors for all parts of a request: variables, "after the response" variables, scripts, assertions, tests, docs (Markdown text), and tags.
 - Settings of a collection and of a folder: headers, auth, variables, scripts, tests, docs, and request settings. Use the **Settings** button next to the name of the collection, or **Settings** in the menu of a folder.
 - Proxy and client certificates: change them in the settings of the collection.
@@ -65,7 +66,7 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 Tern opens files with these items without an error and keeps them when it saves. The window shows a "not supported" message.
 
 - Secret values that Bruno keeps. Bruno and Tern use different stores, so enter each secret value in Tern one time.
-- Global environments and external secret providers.
+- External secret providers.
 - Inherited auth of a type that Tern does not support. Tern shows a message and does not send the request.
 - The callback address of Bruno (`https://oauth.usebruno.com/callback`), because it opens Bruno. Use a local address.
 - NTLM with extended protection (channel binding), and Kerberos.
@@ -124,6 +125,9 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 | `--env <name>` | Use this environment. |
 | `--env-file <file>` | Use the environment in this file. It can be outside the collection. With `--env` also, the variables of `--env` win. |
 | `--env-var <NAME=value>` | Replace one environment variable. Can be used more than once. |
+| `--global-env <name>` | Use this global environment of the workspace. Tern looks for `workspace.yml` in the parent folders of the collection. |
+| `--global-env-var <NAME=value>` | Replace one global variable. Can be used more than once. |
+| `--workspace-path <folder>` | Use the workspace in this folder. |
 | `--tags <a,b>` | Run only the requests with one of these tags. A request also has the tags of its folders. |
 | `--exclude-tags <a,b>` | Do not run the requests with one of these tags. |
 | `--tests-only` | Run only the requests with a test or an active assertion. |
@@ -154,8 +158,8 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 - An HTTP status such as 404 is not a failure. Add an assertion to check the status.
 - Tern skips the requests that it does not support, for example gRPC. They do not fail the run.
 - The command cannot sign in with a browser. A request with the OAuth 2 authorization code flow or implicit flow fails.
-- The command never writes into the collection. `bru.setEnvVar` and `bru.setCollectionVar` change the value for the run only.
-- The value of a secret variable comes from `--env-var`, or from the macOS keychain. macOS can ask for permission the first time.
+- The command never writes into the collection. `bru.setEnvVar`, `bru.setGlobalEnvVar` and `bru.setCollectionVar` change the value for the run only.
+- The value of a secret variable comes from `--env-var` or `--global-env-var`, or from the macOS keychain. macOS can ask for permission the first time.
 - The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. In the output, Tern does not hide other values.
 
 The folders in `fixtures/` are test data. Some files in them are broken on purpose.

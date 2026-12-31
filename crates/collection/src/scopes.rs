@@ -10,6 +10,7 @@ pub type ValueChanges = BTreeMap<String, Option<Value>>;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Scopes {
     pub process_env: BTreeMap<String, String>,
+    pub global: Option<Values>,
     pub collection: Values,
     pub environment: Option<Values>,
     pub folder: Values,
@@ -23,6 +24,7 @@ impl Scopes {
     pub fn texts(&self) -> BTreeMap<String, String> {
         let process_env = self.process_env.iter();
         let levels = [
+            self.global.as_ref(),
             Some(&self.collection),
             self.environment.as_ref(),
             Some(&self.folder),
@@ -47,6 +49,7 @@ impl Scopes {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Changes {
     pub runtime: ValueChanges,
+    pub global: ValueChanges,
     pub environment: ValueChanges,
     pub collection: ValueChanges,
     pub iteration: ValueChanges,
@@ -57,6 +60,9 @@ impl Changes {
         change_values(&mut scopes.runtime, &self.runtime);
         change_values(&mut scopes.collection, &self.collection);
         change_values(&mut scopes.iteration, &self.iteration);
+        if let Some(global) = &mut scopes.global {
+            change_values(global, &self.global);
+        }
         if let Some(environment) = &mut scopes.environment {
             change_values(environment, &self.environment);
         }
@@ -64,6 +70,7 @@ impl Changes {
 
     pub fn extend(&mut self, later: Changes) {
         self.runtime.extend(later.runtime);
+        self.global.extend(later.global);
         self.environment.extend(later.environment);
         self.collection.extend(later.collection);
         self.iteration.extend(later.iteration);

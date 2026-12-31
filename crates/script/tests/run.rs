@@ -25,6 +25,7 @@ fn context() -> Context {
         },
         scopes: Scopes {
             process_env: [("SECRET".into(), "p".into())].into(),
+            global: None,
             collection: map([("team", json!("{{host}}/t")), ("over", json!("low"))]),
             environment: Some(map([("host", json!("http://h")), ("over", json!("env"))])),
             folder: map([("f", json!("1"))]),
@@ -1047,4 +1048,31 @@ fn scripts_use_the_iteration() {
         c.scopes.iteration,
         map([("a", json!("row")), ("new", json!({"x": 1}))])
     );
+}
+
+#[test]
+fn scripts_use_global_variables() {
+    let mut c = context();
+    c.scopes.global = Some([("g".into(), json!(1)), ("h".into(), json!("{{g}}!"))].into());
+    let code = "bru.getGlobalEnvVar('g') + 1, bru.getGlobalEnvVar('h'), bru.interpolate('{{g}}'), bru.hasGlobalEnvVar('none')";
+    assert_eq!(log(code, &mut c), "2 1! 1 false");
+    let code = "bru.setGlobalEnvVar('n', [1]), bru.deleteGlobalEnvVar('g'), JSON.stringify(bru.getAllGlobalEnvVars())";
+    assert!(log(code, &mut c).ends_with(r#"{"h":"{{g}}!","n":[1]}"#));
+    assert_eq!(c.changes.global["n"], Some(json!([1])));
+    assert_eq!(c.changes.global["g"], None);
+    let code = "bru.deleteAllGlobalEnvVars(), Object.keys(bru.getAllGlobalEnvVars()).length";
+    assert!(log(code, &mut c).ends_with('0'));
+    c.scopes.global = None;
+    let error = run("bru.setGlobalEnvVar('n', 1)", &mut c).unwrap_err();
+    let text = error.message;
+    assert!(
+        text.contains("No global environment is selected."),
+        "{text}"
+    );
+    let error = run("bru.setEnvVar('n', 1)", &mut {
+        c.scopes.environment = None;
+        c
+    });
+    let text = error.unwrap_err().message;
+    assert!(text.contains("No environment is selected."), "{text}");
 }

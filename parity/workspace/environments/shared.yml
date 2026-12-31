@@ -1,0 +1,13 @@
+name: shared
+extends: common
+variables:
+  - name: both
+    value: shared
+  - name: replaced
+    value: "no"
+  - name: userId
+    value: hidden
+  - name: count
+    value:
+      type: number
+      data: "5"

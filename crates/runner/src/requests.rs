@@ -100,6 +100,7 @@ fn run(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, Str
     let scope = |name: &str| serde_json::from_value(input["scopes"][name].clone());
     next.scopes.runtime = scope("runtime").unwrap_or_default();
     next.scopes.collection = scope("collection").unwrap_or_default();
+    next.scopes.global = scope("global").ok();
     next.scopes.environment = scope("environment").ok();
     next.scopes.iteration = scope("iteration").unwrap_or_default();
     next.info.mode = prepared.info.mode.clone();
@@ -136,6 +137,7 @@ fn run(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, Str
         "response": response,
         "changes": {
             "runtime": changes(outcome.changes.runtime),
+            "global": changes(outcome.changes.global),
             "environment": changes(outcome.changes.environment),
             "collection": changes(outcome.changes.collection),
             "iteration": changes(outcome.changes.iteration),

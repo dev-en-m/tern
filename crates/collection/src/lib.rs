@@ -11,12 +11,14 @@ pub type Other = BTreeMap<String, Value>;
 mod curl;
 mod graphql;
 mod scopes;
+mod workspace;
 
 pub use curl::from_curl;
 use scopes::typed_value;
 pub use scopes::{
     Changes, Scopes, ValueChanges, Values, change_values, change_variables, json_text,
 };
+pub use workspace::{Workspace, load_workspace};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RequestFile {
@@ -305,6 +307,46 @@ impl Environment {
     fn is_named(&self, name: &str) -> bool {
         self.name == name || self.path.file_stem().is_some_and(|stem| stem == name)
     }
+}
+
+pub fn environment_chain<'a>(
+    environments: &'a [Environment],
+    name: &str,
+) -> (Vec<&'a Environment>, Option<String>) {
+    let mut chain: Vec<&Environment> = environments
+        .iter()
+        .find(|e| e.name == name)
+        .into_iter()
+        .collect();
+    while let Some(parent) = chain.last().and_then(|e| e.parent()) {
+        let Some(found) = environments.iter().find(|e| e.is_named(parent)) else {
+            chain.reverse();
+            let warning = format!("The parent environment \"{parent}\" was not found.");
+            return (chain, Some(warning));
+        };
+        let start = chain.iter().position(|e| e.path == found.path);
+        if let Some(start) = start {
+            let mut names: Vec<&str> = chain[start..].iter().map(|e| e.name.as_str()).collect();
+            names.push(&found.name);
+            let warning = format!("The environments extend each other: {}.", names.join(", "));
+            chain.reverse();
+            return (chain, Some(warning));
+        }
+        chain.push(found);
+    }
+    chain.reverse();
+    (chain, None)
+}
+
+pub fn resolve_environment(environments: &[Environment], name: &str) -> Option<Environment> {
+    let (mut chain, _) = environment_chain(environments, name);
+    let mut environment = chain.pop()?.clone();
+    let own = std::mem::take(&mut environment.variables);
+    for parent in chain {
+        merge_variables(&mut environment.variables, &parent.variables);
+    }
+    merge_variables(&mut environment.variables, &own);
+    Some(environment)
 }
 
 fn merge_variables(merged: &mut Vec<Variable>, variables: &[Variable]) {
@@ -1011,6 +1053,7 @@ pub struct Collection {
     pub items: Vec<Item>,
     pub environments: Vec<Environment>,
     pub process_env: BTreeMap<String, String>,
+    pub workspace: Option<Workspace>,
     pub errors: Vec<LoadError>,
 }
 
@@ -1046,6 +1089,7 @@ impl Collection {
             items: self.items.clone(),
             environments: self.environments.clone(),
             process_env: self.process_env.clone(),
+            workspace: self.workspace.clone(),
             errors: Vec::new(),
         }
     }
@@ -1135,12 +1179,9 @@ impl Collection {
     }
 
     pub fn load_secrets(&mut self, store: &dyn SecretStore) {
-        for environment in &mut self.environments {
-            for variable in environment.variables.iter_mut().filter(|v| v.is_secret()) {
-                let name = variable.name.as_deref().unwrap_or_default();
-                let key = secret_key(&self.root, &environment.name, name);
-                variable.value = store.get(&key).map(Value::String);
-            }
+        workspace::load_secrets(&self.root, &mut self.environments, store);
+        if let Some(workspace) = &mut self.workspace {
+            workspace.load_secrets(store);
         }
     }
 
@@ -1149,36 +1190,11 @@ impl Collection {
     }
 
     pub fn environment_chain(&self, name: &str) -> (Vec<&Environment>, Option<String>) {
-        let mut chain: Vec<&Environment> = self.environment(name).into_iter().collect();
-        while let Some(parent) = chain.last().and_then(|e| e.parent()) {
-            let Some(found) = self.environments.iter().find(|e| e.is_named(parent)) else {
-                chain.reverse();
-                let warning = format!("The parent environment \"{parent}\" was not found.");
-                return (chain, Some(warning));
-            };
-            let start = chain.iter().position(|e| e.path == found.path);
-            if let Some(start) = start {
-                let mut names: Vec<&str> = chain[start..].iter().map(|e| e.name.as_str()).collect();
-                names.push(&found.name);
-                let warning = format!("The environments extend each other: {}.", names.join(", "));
-                chain.reverse();
-                return (chain, Some(warning));
-            }
-            chain.push(found);
-        }
-        chain.reverse();
-        (chain, None)
+        environment_chain(&self.environments, name)
     }
 
     pub fn resolved_environment(&self, name: &str) -> Option<Environment> {
-        let (mut chain, _) = self.environment_chain(name);
-        let mut environment = chain.pop()?.clone();
-        let own = std::mem::take(&mut environment.variables);
-        for parent in chain {
-            merge_variables(&mut environment.variables, &parent.variables);
-        }
-        merge_variables(&mut environment.variables, &own);
-        Some(environment)
+        resolve_environment(&self.environments, name)
     }
 
     pub fn folders(&self, path: &Path) -> Vec<(&str, &RequestDefaults)> {
@@ -1354,6 +1370,11 @@ impl Collection {
         let collection = self.root_file.request.as_ref();
         Scopes {
             process_env: self.process_env.clone(),
+            global: self
+                .workspace
+                .as_ref()
+                .and_then(Workspace::environment)
+                .map(|e| variable_values(&e.variables)),
             collection: variable_values(collection.map_or(&[], |defaults| &defaults.variables)),
             environment: environment.map(|e| variable_values(&e.variables)),
             folder: self
@@ -1514,6 +1535,7 @@ pub fn load_collection(root: &Path) -> Result<Collection, LoadError> {
         items,
         environments,
         process_env,
+        workspace: root.ancestors().find_map(load_workspace),
         errors,
     })
 }
