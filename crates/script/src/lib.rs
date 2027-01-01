@@ -93,6 +93,7 @@ pub struct Context {
     pub phase_start: usize,
     pub assertions: Vec<Value>,
     pub flow: Flow,
+    pub visuals: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +335,7 @@ fn input(context: &Context) -> String {
         "tests": [],
         "earlier": earlier,
         "assertions": context.assertions,
+        "visuals": context.visuals,
         "flow": {
             "skip": context.flow.skip,
             "stop": context.flow.stop,
@@ -381,6 +383,8 @@ fn apply(state: &Value, context: &mut Context) {
     };
     changes.apply(&mut context.scopes);
     context.changes.extend(changes);
+    let visuals = state["visuals"].as_array();
+    context.visuals = visuals.cloned().unwrap_or_default();
     let flow = &state["flow"];
     context.flow = Flow {
         skip: flow["skip"] == true,

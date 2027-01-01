@@ -28,6 +28,7 @@ use crate::examples;
 use crate::history;
 use crate::item_settings::{Closed, ItemSettings};
 use crate::preferences::{self, Preferences};
+use crate::preview;
 use crate::response::{self, ResponseView};
 use crate::run_window::{self, Runner};
 use crate::tree::{self, Action};
@@ -138,6 +139,7 @@ impl RequestTab {
                 let mut view = ResponseView::new(outcome.tests, outcome.result);
                 view.console = outcome.console;
                 view.script_error = outcome.script_error;
+                view.visuals = outcome.visuals;
                 view.can_be_example = !self.edit.is_graphql();
                 (view, Some((outcome.changes, outcome.exchanges)))
             }
@@ -1591,6 +1593,10 @@ impl App {
                         let timeline: Vec<_> = entries.filter(|e| e.path == tab.path).collect();
                         match response::show(ui, view, &timeline) {
                             Some(response::Action::Save) => clicked.save_response = true,
+                            Some(response::Action::OpenPage(page)) => {
+                                let folder = std::env::temp_dir();
+                                self.error = preview::open(ui.ctx(), &page, &folder).err();
+                            }
                             Some(response::Action::Example) => {
                                 self.naming = Some(Naming {
                                     kind: NewKind::Example {
@@ -5001,5 +5007,42 @@ mod tests {
             harness.get_by_label_contains(message);
         }
         assert_eq!(harness.state().0.code_language, 4);
+    }
+
+    #[test]
+    fn a_page_opens_in_the_browser() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200)
+                .header("content-type", "text/html")
+                .body("<img src=\"a.png?b=1&amp;c\">");
+        });
+        let (dir, mut app) = with_request(&server.url("/x/page"));
+        app.tabs[0].edit.runtime = Some(
+            serde_saphyr::from_str(
+                "scripts:\n  - type: after-response\n    code: \"bru.visualize('html', { content: 'v' })\"\n",
+            )
+            .unwrap(),
+        );
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label("Visualize");
+        harness.get_by_label("Open in browser").click();
+        harness.step();
+        let commands = harness.output().platform_output.commands.clone();
+        let file = std::env::temp_dir().join("tern-preview.html");
+        let expected = format!("file://{}", file.display());
+        assert!(format!("{commands:?}").contains(&expected), "{commands:?}");
+        let page = fs::read_to_string(file).unwrap();
+        assert!(page.contains("<iframe sandbox=\"allow-scripts\" srcdoc=\""));
+        let base = format!("<base href=&quot;{}&quot;>", server.url("/x/page"));
+        assert!(page.contains(&base), "{page}");
+        assert!(
+            page.contains("<img src=&quot;a.png?b=1&amp;amp;c&quot;>"),
+            "{page}"
+        );
+        let error = preview::open(&harness.ctx, "", &dir.path().join("none"));
+        assert!(error.unwrap_err().starts_with("Could not write the page"));
     }
 }

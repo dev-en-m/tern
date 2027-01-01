@@ -44,6 +44,8 @@ A small macOS desktop HTTP client for [OpenCollection](https://github.com/openco
 - Filter for the request tree, and a search in the response (<kbd>⌘</kbd> <kbd>F</kbd>).
 - Response: status, time, size, formatted JSON with colors, headers, cookies, raw response, and "Save response".
 - Timeline: a tab of the response with each send of the request. It shows the sent method, URL, headers and body, and the response. It also shows the requests that the scripts send. When a send fails, the timeline shows below the error.
+- Preview: the Body tab shows PNG, JPEG, GIF, WebP and ICO images. **Open in browser** opens an HTML or SVG response in the default browser. Its scripts run in a sandbox, without access to files or to the cookies of the browser.
+- Visualizations: `bru.visualize()` shows a table in the **Visualize** tab, or opens HTML or a Handlebars template in the browser.
 - Examples: **Save as example** in the response saves the request and the response in the file of the request, in the format of Bruno. **Examples** next to **History** shows, changes, duplicates and deletes them, and copies the request of an example into the editor. The window can also make an example without a send.
 - History: the **History** button shows the last 200 sent requests of the active collection, also those of a run. **Open request** opens the request in a tab.
 - After a restart, Tern opens the last workspace or the last collections, with the selected environments.
@@ -81,6 +83,8 @@ Tern opens files with these items without an error and keeps them when it saves.
 - The Node.js modules, for example `require("fs")`, and npm packages that are not in the list above. A script that uses them shows an error.
 - The client certificates of an environment, and actions with a type or phase other than `set-variable` after the response. The window and `tern run` show a warning when a request has one of them.
 - Examples of binary responses, of responses with more than 2 MB, and of GraphQL requests.
+- The preview of PDF, audio and video. Save the response to open them.
+- Filters, sorting and cell functions in the tables of `bru.visualize()`.
 - Workspace entries with a `remote` whose folder does not exist: Tern does not download them.
 - gRPC and WebSocket requests, and the schema of a GraphQL server.
 - `.bru` collections.
@@ -96,6 +100,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - `bru.setEnvVar` on a secret variable writes the value to the keychain, never to the file.
 - Cookies stay in memory only. They are lost when you close Tern. The "Cookies" button next to "Preferences" shows and deletes them.
 - The history and the timeline show headers and bodies with their secret values. They stay in memory only, with 64 KB of each body at most. **Clear history** removes them.
+- **Open in browser** writes the page to the file `tern-preview.html` in the temporary folder of your user. The next page replaces it.
 - An example keeps the headers and the body of a response as plain text in the `.yml` file. They can hold secret values. Remove them, for example a `set-cookie` header, before you save the request.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
 - Scripts run in an embedded JavaScript engine (QuickJS) with no direct access to the file system or the network. Through Tern, a script can load files of the collection, send requests to any address, and read and change the cookies. A script stops after 5 seconds, without the time of `bru.sleep` and of its requests, and can use at most 64 MB of memory.

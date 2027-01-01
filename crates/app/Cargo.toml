@@ -8,6 +8,7 @@ collection = { version = "1.8.0", path = "../collection" }
 eframe = "0.38.0"
 egui_extras = { version = "0.38.0", default-features = false }
 engine = { version = "1.8.0", path = "../engine" }
+image = { version = "0.25.10", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 rfd = "0.18.0"
 runner = { version = "1.8.0", path = "../runner" }
 script = { version = "1.8.0", path = "../script" }

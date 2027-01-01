@@ -24,6 +24,7 @@ pub struct Outcome {
     pub flow: Flow,
     pub sent: Option<Sent>,
     pub exchanges: Vec<Exchange>,
+    pub visuals: Vec<Value>,
 }
 
 impl Outcome {
@@ -351,6 +352,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         flow: context.flow,
         sent,
         exchanges,
+        visuals: context.visuals,
     }
 }
 

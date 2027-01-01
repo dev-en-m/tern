@@ -1339,7 +1339,7 @@ Each version gets its own section with a design before its code starts.
 | License portal, SSO, SCIM, billing | They manage paid Bruno licenses. |
 | Secret managers (Vault, AWS, Azure, Google, 1Password) | Part of the paid edition. Each one needs an account to test. |
 | Git window | Tern files work with each Git tool. |
-| AI, MCP server, Apps, response visualization | Not needed to run a collection. |
+| AI, MCP server, Apps | Not needed to run a collection. |
 | Mock servers, OpenAPI sync, generated HTML documentation | Separate tools, not part of the client. |
 | VS Code extension, Backstage | Separate products. |
 
@@ -1934,7 +1934,7 @@ Design of target 7, run reports:
 | 3 | `feature/history` | Request history, a timeline with the sent request of each response, and the last collections after a restart. | Done |
 | 4 | `feature/examples` | Response examples: show, save and delete them. | Done |
 | 5 | `feature/code-generator` | Code for a request in other languages. | Done |
-| 6 | `feature/preview` | Preview of images and HTML. This target also decides about `bru.visualize`, because section 15.3 excludes it and section 15.9 plans it. | Open |
+| 6 | `feature/preview` | Preview of images and HTML, and `bru.visualize`. | Done |
 | 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Open |
 | 8 | `feature/import-specifications` | Import of OpenAPI and WSDL. | Open |
 | 9 | `feature/export` | Export to one OpenCollection file and to Postman. | Open |
@@ -2029,3 +2029,20 @@ Design of target 5, code for a request:
 | `each_language_has_correct_text` | The code of each language, with a body and without one. |
 | `code_keeps_secret_names` | `{{name}}` in a URL, a header, a body and Basic authentication. |
 | `the_code_window_shows_and_copies_code` | The button, the languages, the messages and the clipboard. |
+
+Design of target 6, preview:
+
+- The Body tab shows an image in place of text: PNG, JPEG, GIF (the first picture), WebP and ICO. The size in pixels is above it. The first bytes of the body select the format, and the content type must not name another type. An image of more than 16384 pixels on a side, or that needs more than 256 MB, shows an error. The Raw tab and **Save response** stay as they are.
+- egui cannot draw HTML. A web view would add a second window system to Tern. So **Open in browser** writes the page to a file in the temporary folder of the user and opens it in the default browser. There is one file, and the next page replaces it. The button shows for HTML and SVG.
+- The page is in a frame with the attribute `sandbox="allow-scripts"`. Its scripts run, but they cannot read files or cookies of the browser, and they cannot open other windows. Relative links use the address of the response.
+- `bru.visualize` is a part of this target. It was not in the plan (section 15.3) because a run does not need it, but the preview makes it small, and the import of Postman collections (target 7) needs it for `pm.visualizer.set`.
+- `bru.visualize("table", ...)` with the provider `ag-grid` or `react-table` shows a table in the new tab **Visualize** of the response. Tern draws it with its own table: no filters, no sorting, no cell functions, and 500 rows at most. `bru.visualize("html", ...)` with `content`, or with a Handlebars `template` and `data`, shows a button that opens the page in the browser. `bru.clearVisualizations()` removes all.
+- Handlebars 4.7.10, the version of Bruno, is in the library file of the scripts. Only the safe options work without `dangerouslyAllowAllOptions`, as in Bruno.
+- `tern run` and a run in the window ignore the visualizations. PDF, audio and video have no preview. Save the response to open them.
+
+| Test | What it checks |
+|---|---|
+| `an_image_shows_in_the_body` | The formats, a large image, a broken image, and text that looks like an image. |
+| `a_page_opens_in_the_browser` | The file, the frame, the address, and the error for the file. |
+| `scripts_make_visualizations` | Tables, HTML, templates, options, the errors, and clearing. |
+| `visualizations_show_in_the_response` | The tab, a table, columns, the limit, and a wrong table. |
