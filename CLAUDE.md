@@ -9,7 +9,7 @@ A macOS desktop HTTP client for OpenCollection YAML collections (Bruno 3.1 and l
 - `crates/engine`: build and send one HTTP request (`reqwest` blocking).
 - `crates/script`: run scripts, tests and assertions (`rquickjs`).
 - `crates/runner`: run requests with their scripts and tests. `app` and `cli` use it.
-- `crates/convert`: import of Postman and Insomnia files, with the converters of Bruno in `rquickjs`.
+- `crates/convert`: import of Postman, Insomnia, OpenAPI and WSDL files, with the converters of Bruno in `rquickjs`.
 - `crates/cli`: the `tern` command.
 - `crates/app`: egui desktop application (`eframe` 0.38).
 

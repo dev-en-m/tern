@@ -1,7 +1,7 @@
 const { join } = require("node:path");
 const licenses = require("../../script/libraries/licenses.js");
 
-const empty = /^(node:)?(assert|crypto|os|flow-parser|xml2js|.*postman-translator-worker.*)$/;
+const empty = /^(node:)?(assert|crypto|os|timers|flow-parser|xmlbuilder|.*postman-translator-worker.*)$/;
 const built = await Bun.build({
   entrypoints: [join(import.meta.dir, "entry.js")],
   target: "browser",
@@ -11,6 +11,7 @@ const built = await Bun.build({
     name: "small",
     setup(build) {
       build.onResolve({ filter: /^(node:)?path$/ }, () => ({ path: join(import.meta.dir, "node_modules/path-browserify/index.js") }));
+      build.onResolve({ filter: /^(node:)?events$/ }, () => ({ path: join(import.meta.dir, "node_modules/events/events.js") }));
       build.onResolve({ filter: /^@usebruno\/common\/utils$/ }, () => ({ path: join(import.meta.dir, "node_modules/@usebruno/common/src/utils/index.ts") }));
       build.onResolve({ filter: /^@usebruno\/common$/ }, () => ({ path: join(import.meta.dir, "common.ts") }));
       build.onResolve({ filter: /^\.\/auth$/ }, ({ importer }) => (

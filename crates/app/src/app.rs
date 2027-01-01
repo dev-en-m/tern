@@ -937,7 +937,12 @@ impl App {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let _ = sender.send(files.iter().map(|file| convert::read(file)).collect());
+            let _ = sender.send(
+                files
+                    .iter()
+                    .map(|file| convert::read(file, &Value::Null))
+                    .collect(),
+            );
             ctx.request_repaint();
         });
         self.importing = Some(receiver);
@@ -1086,7 +1091,7 @@ impl App {
                 }
                 if naming.kind == NewKind::Collection {
                     let import = ui.button("Import files");
-                    let import = import.on_hover_text("Postman collections and environments, and Insomnia exports");
+                    let import = import.on_hover_text("Postman, Insomnia, OpenAPI and WSDL files");
                     if import.clicked() {
                         naming.kind = NewKind::Import;
                     }
@@ -2280,7 +2285,7 @@ impl eframe::App for App {
         }
         if clicked.import
             && let Some(files) = rfd::FileDialog::new()
-                .add_filter("Postman and Insomnia", &["json", "yaml", "yml"])
+                .add_filter("API files", &["json", "yaml", "yml", "wsdl", "xml"])
                 .pick_files()
         {
             self.import(files, ui.ctx());
