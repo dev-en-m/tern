@@ -9,6 +9,7 @@ mod history;
 mod item_settings;
 mod network;
 mod preferences;
+mod preview;
 mod response;
 mod run_window;
 mod search;

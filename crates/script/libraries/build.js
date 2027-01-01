@@ -5,6 +5,7 @@ const local = { crypto: "crypto.js", jws: "jws.js" };
 const built = await Bun.build({
   entrypoints: [join(import.meta.dir, "entry.js")],
   target: "browser",
+  external: ["source-map"],
   format: "cjs",
   minify: { whitespace: true, identifiers: true },
   plugins: [{

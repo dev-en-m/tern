@@ -495,6 +495,27 @@
   };
   globalThis.require = requireFrom(info.folder);
 
+  const TEMPLATE_LIMIT = 1000000;
+  const SAFE_OPTIONS = ["noEscape", "strict", "assumeObjects", "preventIndent", "ignoreStandalone", "explicitPartialContext", "knownHelpersOnly"];
+  const render = ({ template, data, options }) => {
+    if (template.length > TEMPLATE_LIMIT) throw new Error(`template exceeds maximum length of ${TEMPLATE_LIMIT} characters`);
+    const { dangerouslyAllowAllOptions: all, ...given } = options || {};
+    const blocked = all ? [] : Object.keys(given).filter((key) => !SAFE_OPTIONS.includes(key));
+    for (const key of blocked) delete given[key];
+    if (blocked.length) console.warn(`bru.visualize ignores the options ${blocked.join(", ")}. Use dangerouslyAllowAllOptions to allow them.`);
+    return library("handlebars").create().compile(template, given)(data || {});
+  };
+  bru.visualize = (type, data) => {
+    if (!type) throw new Error("visualization type is required");
+    const show = (data) => { __s.visuals.push(JSON.parse(JSON.stringify({ type, data }))); };
+    if (type === "table" && ["ag-grid", "react-table"].includes(data?.provider)) show(data);
+    if (type !== "html") return;
+    const content = typeof data?.template === "string" ? render(data) : data?.content;
+    if (!content && typeof data?.template !== "string") throw new Error("html content or template is required");
+    show({ name: data.name, content: String(content) });
+  };
+  bru.clearVisualizations = () => { __s.visuals = []; };
+
   const globals = {
     Ajv: () => library("ajv"),
     Buffer: () => library("buffer").Buffer,
