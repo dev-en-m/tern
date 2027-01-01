@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "bun build.js"
+  },
+  "dependencies": {
+    "@usebruno/converters": "0.26.0",
+    "@usebruno/filestore": "0.15.0",
+    "js-yaml": "4.3.2",
+    "path-browserify": "1.0.1"
+  }
+}

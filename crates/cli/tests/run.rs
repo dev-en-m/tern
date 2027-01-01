@@ -1126,3 +1126,80 @@ fn global_environments_in_a_run() {
         "shared.yml",
     );
 }
+
+#[test]
+fn an_import_runs_in_the_terminal() {
+    let server = server();
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let source = path("shop.json");
+    let environment = path("stage.json");
+    fs::write(&source, r#"{
+        "info": {"name": "Shop", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "item": [{"name": "Users", "item": [{
+            "name": "Get",
+            "event": [
+                {"listen": "prerequest", "script": {"exec": ["pm.environment.set('place', 'ok');"]}},
+                {"listen": "test", "script": {"exec": [
+                    "pm.test('status', () => pm.response.to.have.status(200));",
+                    "pm.test('id', () => pm.expect(pm.response.json().id).to.eql(7));",
+                    "pm.test('header', () => pm.expect(pm.response.headers.get('none')).to.be.undefined);",
+                    "pm.sendRequest(pm.environment.get('host') + '/ok', (error, response) => {",
+                    "  pm.test('second', () => pm.expect(response.json().id).to.eql(7));",
+                    "});"
+                ]}}
+            ],
+            "request": {"method": "GET", "url": "{{host}}/{{place}}"}
+        }]}]
+    }"#).unwrap();
+    let values = format!(
+        r#"{{"name": "Stage", "values": [{{"key": "host", "value": "{}"}}, {{"key": "key", "value": "s3", "type": "secret"}}]}}"#,
+        server.base_url()
+    );
+    fs::write(&environment, values).unwrap();
+    let out = path("");
+    let name = ["--collection-name=My Shop", "--env", &environment];
+    let words = ["import", "postman", "--source", &source, "--output", &out];
+    let result = tern(&[&words[..], &name].concat());
+    assert_eq!((result.code, result.err.as_str()), (0, ""));
+    assert!(result.out.contains("my-shop"), "{}", result.out);
+    assert!(result.out.contains("note: The values of secret variables"));
+    let run = tern(&["run", &path("my-shop"), "--env", "Stage"]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    for test in ["status", "id", "header", "second"] {
+        assert!(run.out.contains(test), "{}", run.out);
+    }
+
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(&source, text.replace("pm.sendRequest", "pm.other")).unwrap();
+    let result = tern(&words);
+    assert!(result.out.contains("note: The scripts use functions"));
+    assert!(dir.path().join("shop").is_dir());
+
+    for (words, message) in [
+        (vec!["--output", "x"], "--source is missing."),
+        (vec!["--source", "x"], "--output is missing."),
+        (vec!["--source"], "--source needs a value."),
+        (vec!["--other"], "Unknown argument: --other"),
+        (
+            vec!["--source", "none", "--output", "x"],
+            "cannot import none",
+        ),
+        (
+            vec!["--source", &environment, "--output", "x"],
+            "has no collection.",
+        ),
+        (
+            vec!["--source", &source, "--output", "none"],
+            "cannot write",
+        ),
+        (
+            vec!["--source", &source, "--output", &out, "--env", "none"],
+            "cannot import none",
+        ),
+    ] {
+        let result = tern(&[&["import"], &words[..]].concat());
+        assert_eq!(result.code, 2, "{message}");
+        assert!(result.err.contains(message), "{}", result.err);
+    }
+}
