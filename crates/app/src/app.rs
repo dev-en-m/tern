@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::editor;
 use crate::env_manager::{self, EnvManager};
+use crate::examples;
 use crate::history;
 use crate::item_settings::{Closed, ItemSettings};
 use crate::preferences::{self, Preferences};
@@ -136,6 +137,7 @@ impl RequestTab {
                 let mut view = ResponseView::new(outcome.tests, outcome.result);
                 view.console = outcome.console;
                 view.script_error = outcome.script_error;
+                view.can_be_example = !self.edit.is_graphql();
                 (view, Some((outcome.changes, outcome.exchanges)))
             }
             Err(TryRecvError::Empty) => return None,
@@ -203,6 +205,7 @@ pub struct App {
     filter: String,
     history: Vec<history::Entry>,
     history_open: bool,
+    examples_open: bool,
     session_file: Option<PathBuf>,
     session: Value,
 }
@@ -250,6 +253,9 @@ pub enum NewKind {
     Folder,
     Request,
     Graphql,
+    Example {
+        from_response: bool,
+    },
     Curl {
         folder: Option<PathBuf>,
         text: String,
@@ -913,6 +919,33 @@ impl App {
         }
     }
 
+    fn add_example(&mut self, name: &str, from_response: bool) {
+        let response = self.response().filter(|_| from_response);
+        let http = self.tab().map(|tab| tab.edit.request());
+        match examples::build(name, &http.unwrap_or_default(), response) {
+            Ok(example) => {
+                examples::add(&mut self.tabs[self.active].edit, example);
+                self.examples_open = true;
+                self.error = None;
+            }
+            Err(message) => self.error = Some(message.into()),
+        }
+    }
+
+    fn examples_window(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        if !tab.edit.is_graphql() && examples::window(ctx, &mut tab.edit, &mut self.examples_open) {
+            self.naming = Some(Naming {
+                kind: NewKind::Example {
+                    from_response: false,
+                },
+                name: String::new(),
+            });
+        }
+    }
+
     fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<Naming> {
         let naming = self.naming.as_mut()?;
         let (title, button) = match &naming.kind {
@@ -921,6 +954,7 @@ impl App {
             NewKind::Folder => ("Name of the new folder", "Create"),
             NewKind::Request | NewKind::Graphql => ("Name of the new request", "Create"),
             NewKind::Curl { .. } => ("Import a cURL command as a new request", "Create"),
+            NewKind::Example { .. } => ("Name of the new example", "Create"),
             NewKind::Rename(_) => ("New name", "Rename"),
         };
         let (create, cancel) = egui::Modal::new(egui::Id::unique("naming"))
@@ -928,6 +962,9 @@ impl App {
                 ui.label(title);
                 ui.add(egui::TextEdit::singleline(&mut naming.name).hint_text("Name"))
                     .accessible_name("Name");
+                if naming.kind == (NewKind::Example { from_response: true }) {
+                    ui.weak("The file keeps the headers and the body of the response. They can hold secret values.");
+                }
                 let mut workspace = naming.kind == NewKind::Workspace;
                 if matches!(naming.kind, NewKind::Collection | NewKind::Workspace)
                     && ui.checkbox(&mut workspace, "Workspace").changed()
@@ -980,6 +1017,7 @@ impl App {
                 self.create_collection_in(&root.join("collections"), &name);
             }
             NewKind::Collection | NewKind::Workspace => return Some(Naming { kind, name }),
+            NewKind::Example { from_response } => self.add_example(&name, from_response),
             NewKind::Rename(path) => self.rename(&path, &name),
             kind => self.create(&kind, &name),
         }
@@ -1422,6 +1460,16 @@ impl App {
                     if ui.button("History").clicked() {
                         self.history_open = true;
                     }
+                    let request = self.tab().map(|tab| &tab.edit);
+                    if let Some(file) = request.filter(|file| !file.is_graphql()) {
+                        let label = match examples::count(file) {
+                            0 => "Examples".to_string(),
+                            count => format!("Examples ({count})"),
+                        };
+                        if ui.button(label).clicked() {
+                            self.examples_open = true;
+                        }
+                    }
                 });
             });
             list_action = self.collection_list(ui);
@@ -1536,7 +1584,18 @@ impl App {
                     if let Some(view) = &mut tab.response {
                         let entries = self.history.iter();
                         let timeline: Vec<_> = entries.filter(|e| e.path == tab.path).collect();
-                        clicked.save_response = response::show(ui, view, &timeline);
+                        match response::show(ui, view, &timeline) {
+                            Some(response::Action::Save) => clicked.save_response = true,
+                            Some(response::Action::Example) => {
+                                self.naming = Some(Naming {
+                                    kind: NewKind::Example {
+                                        from_response: true,
+                                    },
+                                    name: String::new(),
+                                });
+                            }
+                            None => {}
+                        }
                     } else {
                         ui.set_min_height(ui.available_height());
                         let live = tab.in_flight.as_ref().map(|f| f.live.clone());
@@ -1768,6 +1827,7 @@ impl App {
         if asking.is_some() {
             self.asking = asking;
         }
+        self.examples_window(ui.ctx());
         self.prompt_dialog(ui.ctx());
         self.runner_window(ui.ctx());
         self.env_manager_window(ui.ctx());
@@ -4838,5 +4898,57 @@ mod tests {
         let mut harness = harness(app);
         harness.run();
         harness.get_by_label_contains("Could not save the list of open collections");
+    }
+
+    #[test]
+    fn examples_stay_the_same_after_a_save() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/text");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body("{}");
+        });
+        server.mock(|when, then| {
+            when.path("/binary");
+            then.status(200).body([0xff_u8]);
+        });
+        let (dir, app) = with_request(&server.url("/text"));
+        let path = dir.path().join("ping.yml");
+        let mut harness = harness(app);
+        click(&mut harness, "Examples");
+        click(&mut harness, "Add example");
+        create(&mut harness, "empty");
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        click(&mut harness, "Save as example");
+        harness.get_by_label_contains("They can hold secret values.");
+        create(&mut harness, "real");
+        harness.get_by_label("Examples (2)");
+        harness.get_by_label("200 real");
+        let app = &mut harness.state_mut().0;
+        assert!(app.dirty(0) && app.save(0) && !app.dirty(0));
+        let edit = app.tabs[0].edit.clone();
+        assert_eq!(
+            opened(dir.path()).collection.unwrap().find(&path),
+            Some(&edit)
+        );
+        assert_eq!(
+            edit.other["examples"][1]["response"]["body"]["type"],
+            "json"
+        );
+        let mut http = edit.request();
+        http.url = Some(server.url("/binary"));
+        app.tabs[0].edit.set_request(http);
+        app.examples_open = false;
+        let tofu = egui::MissingGlyphPolicy::Tofu;
+        harness.ctx.set_missing_glyph_policy(tofu);
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        click(&mut harness, "Save as example");
+        create(&mut harness, "bytes");
+        harness.get_by_label("A binary response cannot be an example.");
+        assert_eq!(examples::count(&harness.state().0.tabs[0].edit), 2);
     }
 }

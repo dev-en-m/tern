@@ -1932,7 +1932,7 @@ Design of target 7, run reports:
 | 1 | `feature/global-environments` | Global environments of a workspace: in the window, in `tern run` and in scripts. | Done |
 | 2 | `feature/workspaces` | Workspaces: create and open a `workspace.yml`, and more than one collection in the window. | Done |
 | 3 | `feature/history` | Request history, a timeline with the sent request of each response, and the last collections after a restart. | Done |
-| 4 | `feature/examples` | Response examples: show, save and delete them. | Open |
+| 4 | `feature/examples` | Response examples: show, save and delete them. | Done |
 | 5 | `feature/code-generator` | Code for a request in other languages. | Open |
 | 6 | `feature/preview` | Preview of images and HTML. This target also decides about `bru.visualize`, because section 15.3 excludes it and section 15.9 plans it. | Open |
 | 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Open |
@@ -1995,3 +1995,20 @@ Design of target 3, history and timeline:
 | `the_timeline_shows_each_send` | The tab, the sent request, a failed send, and a rename. |
 | `the_history_shows_all_requests_of_a_collection` | A run, the button for the request, clearing, and the limit. |
 | `the_last_collections_open_again` | Collections, environments, a workspace, a missing folder, and errors. |
+
+Design of target 4, response examples:
+
+- An example is a saved request together with a response. It is an entry of `examples` in the file of the request, in the format of OpenCollection: `name`, `description`, `request` (`url`, `method`, `headers`, `params`, `body`) and `response` (`status`, `statusText`, `headers`, `body` with `type` and `data`).
+- **Examples** next to **History** opens a window with the examples of the active request. It shows the request and the response of each one. Bruno shows them in the tree. The window keeps the tree short.
+- **Save as example** in the response asks for a name and adds an example. The request part is the text of the editor, so `{{variables}}` stay as names and their secret values do not go into the file. The response part can hold secret values, so the dialog says that the file keeps the headers and the body.
+- **Add example** makes an example from the request with no send, with the status 200 and an empty body.
+- An example can be changed (name, description, status and body of the response), duplicated and deleted. A header of the response can be removed, for example a cookie. **Use in request** copies the request part into the editor. Bruno has **Try**, which sends it from a temporary tab.
+- Each of these changes is a change of the request. **Save** writes the file, and closing the tab asks first.
+- The type of the body comes from the content type: JSON, XML, HTML or text. A binary response and a body of more than 2 MB cannot be an example.
+- Only HTTP requests have examples. The YAML reader of Bruno drops the examples of a GraphQL request. Unknown fields of an example stay in the file.
+
+| Test | What it checks |
+|---|---|
+| `examples_stay_the_same_after_a_save` | Reading and writing, unknown fields, and an example that Bruno wrote. |
+| `a_response_becomes_an_example` | The name, the parts, the body types, variables, and a binary response. |
+| `examples_can_be_changed` | Add, change, duplicate, delete, use in the request, and Save. |

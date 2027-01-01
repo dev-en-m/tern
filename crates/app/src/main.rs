@@ -3,6 +3,7 @@ mod details;
 mod editor;
 mod env_editor;
 mod env_manager;
+mod examples;
 mod history;
 mod item_settings;
 mod network;
