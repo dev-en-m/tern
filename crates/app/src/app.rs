@@ -21,6 +21,7 @@ use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
 use runner::{Exchange, Library, Outcome, Prepared, unsupported_kind};
 use serde_json::{Value, json};
 
+use crate::code_window::CodeWindow;
 use crate::editor;
 use crate::env_manager::{self, EnvManager};
 use crate::examples;
@@ -206,6 +207,8 @@ pub struct App {
     history: Vec<history::Entry>,
     history_open: bool,
     examples_open: bool,
+    code: Option<CodeWindow>,
+    code_language: usize,
     session_file: Option<PathBuf>,
     session: Value,
 }
@@ -1438,6 +1441,7 @@ impl App {
         let mut action = None;
         let mut collection_settings = false;
         let mut list_action = None;
+        let mut code_clicked = false;
         let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| {
             egui::Panel::bottom("preferences").show(ui, |ui| {
@@ -1470,6 +1474,7 @@ impl App {
                             self.examples_open = true;
                         }
                     }
+                    code_clicked = self.tab().is_some() && ui.button("Code").clicked();
                 });
             });
             list_action = self.collection_list(ui);
@@ -1776,7 +1781,7 @@ impl App {
                 }
             });
             let send_now = send_clicked || (send_key && !busy);
-            if send_now || copy_clicked {
+            if send_now || copy_clicked || code_clicked {
                 let mut file = tab.edit.clone();
                 file.set_request(http.clone());
                 let prepared = prepare(&file).map(|prepared| Prepared {
@@ -1784,12 +1789,16 @@ impl App {
                     ..prepared
                 });
                 tab.notice = None;
-                if let (true, Ok(prepared)) = (copy_clicked, &prepared) {
+                if let (true, Ok(prepared)) = (copy_clicked || code_clicked, &prepared) {
                     let global = workspace.and_then(Workspace::environment);
                     let secrets = environment.iter().chain(&global);
                     let secrets = secrets.flat_map(secret_names).collect();
-                    let notice = copy_curl(ui.ctx(), prepared, &collection.root, &secrets);
-                    tab.notice = Some(notice);
+                    if copy_clicked {
+                        let notice = copy_curl(ui.ctx(), prepared, &collection.root, &secrets);
+                        tab.notice = Some(notice);
+                    } else {
+                        self.code = Some(CodeWindow::new(tab.name(), prepared, &secrets));
+                    }
                 }
                 if send_now {
                     tab.response = None;
@@ -1828,6 +1837,8 @@ impl App {
             self.asking = asking;
         }
         self.examples_window(ui.ctx());
+        let language = &mut self.code_language;
+        self.code.take_if(|code| !code.show(ui.ctx(), language));
         self.prompt_dialog(ui.ctx());
         self.runner_window(ui.ctx());
         self.env_manager_window(ui.ctx());
@@ -4950,5 +4961,45 @@ mod tests {
         create(&mut harness, "bytes");
         harness.get_by_label("A binary response cannot be an example.");
         assert_eq!(examples::count(&harness.state().0.tabs[0].edit), 2);
+    }
+
+    #[test]
+    fn the_code_window_shows_and_copies_code() {
+        let (_dir, mut app) = with_secret(MemoryStore::default());
+        app.select(app.collection.as_ref().unwrap().root.join("r.yml"));
+        let mut harness = harness(app);
+        click(&mut harness, "Code");
+        harness.get_by_label("Replace {{token}} before you run the code.");
+        pick(&mut harness, "Language", "Go");
+        harness.get_by_label("Copy code").click();
+        harness.step();
+        let copied = harness.output().platform_output.commands.clone();
+        assert!(
+            format!("{copied:?}").contains("http://h/{{token}}"),
+            "{copied:?}"
+        );
+        harness.run();
+        harness.get_by_label("Close window").click();
+        harness.run();
+        assert!(harness.state().0.code.is_none());
+        for (request, message) in [
+            (
+                "url: http://h\nauth: { type: digest, username: a, password: b }",
+                "The code does not have the Digest authentication.",
+            ),
+            (
+                "url: http://h\nbody: { type: file, data: [{ filePath: a, contentType: a/b, selected: true }] }",
+                "The request sends a file. Use Copy as cURL.",
+            ),
+            ("url: 'http://['", "The URL is not valid"),
+        ] {
+            let app = &mut harness.state_mut().0;
+            let request = serde_saphyr::from_str(request).unwrap();
+            app.tabs[0].edit.set_request(request);
+            harness.run();
+            click(&mut harness, "Code");
+            harness.get_by_label_contains(message);
+        }
+        assert_eq!(harness.state().0.code_language, 4);
     }
 }

@@ -1933,7 +1933,7 @@ Design of target 7, run reports:
 | 2 | `feature/workspaces` | Workspaces: create and open a `workspace.yml`, and more than one collection in the window. | Done |
 | 3 | `feature/history` | Request history, a timeline with the sent request of each response, and the last collections after a restart. | Done |
 | 4 | `feature/examples` | Response examples: show, save and delete them. | Done |
-| 5 | `feature/code-generator` | Code for a request in other languages. | Open |
+| 5 | `feature/code-generator` | Code for a request in other languages. | Done |
 | 6 | `feature/preview` | Preview of images and HTML. This target also decides about `bru.visualize`, because section 15.3 excludes it and section 15.9 plans it. | Open |
 | 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Open |
 | 8 | `feature/import-specifications` | Import of OpenAPI and WSDL. | Open |
@@ -2012,3 +2012,20 @@ Design of target 4, response examples:
 | `examples_stay_the_same_after_a_save` | Reading and writing, unknown fields, and an example that Bruno wrote. |
 | `a_response_becomes_an_example` | The name, the parts, the body types, variables, and a binary response. |
 | `examples_can_be_changed` | Add, change, duplicate, delete, use in the request, and Save. |
+
+Design of target 5, code for a request:
+
+- **Code** next to **Examples** opens a window with the code of the active request, a list of languages, and **Copy code**. The window keeps the request of the click, so dynamic variables do not change while it is open. Click **Code** again after a change.
+- Languages: JavaScript (fetch), Node.js (axios), Python (requests, http.client), Go, Java, Kotlin (OkHttp), C#, PHP (cURL), Ruby, Rust (reqwest), Swift, PowerShell, HTTPie and Wget. **Copy as cURL** stays as it is. Tern keeps the last selected language until it closes.
+- Bruno uses the library httpsnippet, with 39 variants. A test of version 3.0.10 showed wrong code: in JavaScript a quote in a JSON body loses its escape, in PHP `true` becomes `null`, and files are only text. So `engine` has its own templates: one for each language, with one function for a correct text in that language.
+- The values are the ones of **Copy as cURL**: variables have their values, and secret variables, missing variables and the OAuth 2 token stay as `{{name}}`. Scripts do not run.
+- Basic, Bearer and API key authentication are in the code. For Digest, NTLM, WSSE, AWS, EdgeGrid and OAuth 1 the window says that the code does not have them.
+- A multipart body without files is in the code as text with a fixed boundary. For a request with a file, the window says to use **Copy as cURL**.
+- Headers with the same name become one header, because many languages keep them in a map.
+
+| Test | What it checks |
+|---|---|
+| `code_sends_the_same_request` | Python and Ruby run the code, and the server gets the same method, path, headers and body, with quotes, `$`, `#{}` and Unicode. |
+| `each_language_has_correct_text` | The code of each language, with a body and without one. |
+| `code_keeps_secret_names` | `{{name}}` in a URL, a header, a body and Basic authentication. |
+| `the_code_window_shows_and_copies_code` | The button, the languages, the messages and the clipboard. |

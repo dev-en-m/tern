@@ -1,4 +1,5 @@
 mod app;
+mod code_window;
 mod details;
 mod editor;
 mod env_editor;
