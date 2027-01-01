@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 collection = { version = "1.8.0", path = "../collection" }
+convert = { version = "1.8.0", path = "../convert" }
 eframe = "0.38.0"
 egui_extras = { version = "0.38.0", default-features = false }
 engine = { version = "1.8.0", path = "../engine" }

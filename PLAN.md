@@ -1935,7 +1935,7 @@ Design of target 7, run reports:
 | 4 | `feature/examples` | Response examples: show, save and delete them. | Done |
 | 5 | `feature/code-generator` | Code for a request in other languages. | Done |
 | 6 | `feature/preview` | Preview of images and HTML, and `bru.visualize`. | Done |
-| 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Open |
+| 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Done |
 | 8 | `feature/import-specifications` | Import of OpenAPI and WSDL. | Open |
 | 9 | `feature/export` | Export to one OpenCollection file and to Postman. | Open |
 
@@ -2046,3 +2046,24 @@ Design of target 6, preview:
 | `a_page_opens_in_the_browser` | The file, the frame, the address, and the error for the file. |
 | `scripts_make_visualizations` | Tables, HTML, templates, options, the errors, and clearing. |
 | `visualizations_show_in_the_response` | The tab, a table, columns, the limit, and a wrong table. |
+
+Design of target 7, import of Postman and Insomnia:
+
+- The converters are the ones of Bruno: `@usebruno/converters` 0.26.0 (MIT license), with its translation of Postman scripts. They run in QuickJS, without access to files or to the network. So the result is the same as in Bruno. Targets 8 and 9 use the same package.
+- New crate `convert`: `convert(text)` finds the type of the file and returns the collection, the environments and a list of notes. `crates/convert/libraries` builds `vendor/converters.js`. The parts that the import does not need are not in the file.
+- Types: Postman collections 2.0 and 2.1, Postman environments, Insomnia exports of version 4 (JSON) and version 5 (YAML).
+- The notes name the parts that are not in the result: script functions and packages that Tern does not have, and the parts of an Insomnia file that the converter of Bruno drops. Bruno drops these parts of Insomnia without a message.
+- The bundle uses the source files of the converters, and the authentication writer of `@usebruno/filestore` 0.15.0, as the Bruno CLI does. The authentication writer of the converters loses `akamai-edgegrid`.
+- The translation of one script needs about 20 ms. So the window converts in the background, with **Cancel**. A conversion stops after 5 minutes, or when it needs more than 512 MB of memory.
+- `collection`: the module `bundle.rs` writes a collection in one document as a folder with one file for each request. File names follow the rules of Tern. When a file cannot be written, Tern deletes the new folder.
+- A file name has 60 letters at most, because the name of a Postman request can be a long URL. The names `folder.yml`, `opencollection.yml` and `environments` are not used for an item, because Tern does not read them as items.
+- The window: **Import files** in the dialog of **New collection**. It takes more than one file. Collections come first. The environments then go into the active collection. The values of secret variables go into the keychain.
+- `tern import postman|insomnia --source <file> --output <folder>`, with `--collection-name` and `--env` of the Bruno CLI. The content of the file selects the converter. The command does not write the values of secret variables, as in Bruno. It does not read a URL.
+
+| Test | What it checks |
+|---|---|
+| `postman_collections`, `postman_environments`, `insomnia_exports` | The result and the notes for each type. |
+| `files_that_are_not_valid` | Other files, and the time limit. |
+| `a_document_becomes_a_folder` | Files, names, order, environments, secret values, and no folder after an error. |
+| `files_are_imported_in_the_window` | The button, more than one file, a workspace, the notes, and the errors. |
+| `an_import_runs_in_the_terminal` | The options, the errors, and a run of the imported requests against a test server. |

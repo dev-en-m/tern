@@ -228,6 +228,7 @@ name = "app"
 version = "1.8.0"
 dependencies = [
  "collection",
+ "convert",
  "eframe",
  "egui_extras",
  "egui_kittest",
@@ -791,6 +792,7 @@ name = "cli"
 version = "1.8.0"
 dependencies = [
  "collection",
+ "convert",
  "csv",
  "engine",
  "httpmock",
@@ -886,6 +888,17 @@ name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
+name = "convert"
+version = "1.8.0"
+dependencies = [
+ "collection",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "cookie"

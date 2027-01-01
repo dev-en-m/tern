@@ -8,11 +8,13 @@ use serde_json::Value;
 
 pub type Other = BTreeMap<String, Value>;
 
+mod bundle;
 mod curl;
 mod graphql;
 mod scopes;
 mod workspace;
 
+pub use bundle::{import_collection, import_environment};
 pub use curl::from_curl;
 use scopes::typed_value;
 pub use scopes::{
@@ -428,9 +430,13 @@ pub fn save_environment(
     save_file(&environment.path, &file)
 }
 
+fn is_invalid(c: char) -> bool {
+    c.is_control() || r#"/\:*?"<>|"#.contains(c)
+}
+
 fn environment_path(root: &Path, name: &str, current: Option<&Path>) -> Result<PathBuf, SaveError> {
-    let invalid = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
-    if name.is_empty() || name.starts_with('.') || name.ends_with('.') || name.contains(invalid) {
+    if name.is_empty() || name.starts_with('.') || name.ends_with('.') || name.contains(is_invalid)
+    {
         return Err(SaveError::Name(
             r#"The name is not valid. Do not use / \ : * ? " < > | or a dot at the start or the end."#
                 .into(),
@@ -1659,6 +1665,9 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
     items
 }
 
+const NAME_LIMIT: usize = 60;
+const RESERVED: [&str; 3] = ["folder.yml", "opencollection.yml", "environments"];
+
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.trim().chars().flat_map(char::to_lowercase) {
@@ -1668,6 +1677,7 @@ pub fn slug(name: &str) -> String {
             out.push('-');
         }
     }
+    let out: String = out.chars().take(NAME_LIMIT).collect();
     match out.trim_end_matches('-') {
         "" => "untitled".to_string(),
         slug => slug.to_string(),
@@ -1680,7 +1690,7 @@ fn free_path(dir: &Path, base: &str, extension: &str) -> PathBuf {
             1 => dir.join(format!("{base}{extension}")),
             n => dir.join(format!("{base}-{n}{extension}")),
         })
-        .find(|path| !path.exists())
+        .find(|path| !path.exists() && !RESERVED.iter().any(|name| path.ends_with(name)))
         .unwrap_or_default()
 }
 

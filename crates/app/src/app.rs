@@ -12,10 +12,11 @@ use collection::{
     Auth, AuthField, AuthSource, BodyField, Changes, Collection, Environment, HttpDetails,
     LoadError, MemoryStore, RequestFile, SaveError, Scopes, SecretStore, ValueChanges, Values,
     Workspace, add_to_workspace, change_values, change_variables, copy_environment,
-    create_environment, create_workspace, delete_environment, environment_chain, json_text,
-    load_collection, load_workspace, remove_from_workspace, rename_environment,
-    resolve_environment, save_environment, workspace_collections,
+    create_environment, create_workspace, delete_environment, environment_chain, import_collection,
+    import_environment, json_text, load_collection, load_workspace, remove_from_workspace,
+    rename_environment, resolve_environment, save_environment, workspace_collections,
 };
+use convert::Import;
 use eframe::egui;
 use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
 use runner::{Exchange, Library, Outcome, Prepared, unsupported_kind};
@@ -213,7 +214,12 @@ pub struct App {
     code_language: usize,
     session_file: Option<PathBuf>,
     session: Value,
+    importing: Option<Receiver<ImportResults>>,
+    imports: Vec<Import>,
+    import_notes: Vec<String>,
 }
+
+type ImportResults = Vec<Result<Import, String>>;
 
 enum ListAction {
     Select(usize),
@@ -249,11 +255,14 @@ pub struct Clicked {
     pub save_response: bool,
     pub new_collection: Option<String>,
     pub new_workspace: Option<String>,
+    pub import: bool,
+    pub import_folder: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewKind {
     Collection,
+    Import,
     Workspace,
     Folder,
     Request,
@@ -924,6 +933,101 @@ impl App {
         }
     }
 
+    pub fn import(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = sender.send(files.iter().map(|file| convert::read(file)).collect());
+            ctx.request_repaint();
+        });
+        self.importing = Some(receiver);
+    }
+
+    fn poll_import(&mut self) -> bool {
+        let Some(results) = self.importing.as_ref().and_then(|r| r.try_recv().ok()) else {
+            return false;
+        };
+        self.importing = None;
+        let (imports, errors): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+        let errors: Vec<String> = errors.into_iter().filter_map(Result::err).collect();
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+        self.imports = imports.into_iter().flatten().collect();
+        self.imports
+            .sort_by_key(|import| import.collection.is_none());
+        let workspace = self.workspace.as_ref().map(|w| w.root.join("collections"));
+        let needs_folder = self
+            .imports
+            .iter()
+            .any(|import| import.collection.is_some());
+        if needs_folder && workspace.is_none() {
+            return true;
+        }
+        self.write_imports(workspace.as_deref());
+        false
+    }
+
+    pub fn write_imports(&mut self, parent: Option<&Path>) {
+        let mut errors: Vec<String> = self.error.take().into_iter().collect();
+        for import in std::mem::take(&mut self.imports) {
+            let store = self.secrets.0.as_ref();
+            let environments = &import.environments;
+            let result = match (&import.collection, parent, &self.collection) {
+                (Some(document), Some(parent), _) => {
+                    import_collection(parent, document, environments, store)
+                        .map(|root| self.open(&root))
+                }
+                (Some(_), None, _) => break,
+                (None, _, Some(collection)) => environments
+                    .iter()
+                    .try_for_each(|e| import_environment(&collection.root, e, store).map(drop))
+                    .map(|()| _ = self.reload()),
+                (None, _, None) => {
+                    errors.push("Open a collection before you import an environment.".into());
+                    continue;
+                }
+            };
+            if result.is_ok() {
+                self.import_notes.extend(import.notes);
+            }
+            errors.extend(result.err().map(|e| e.to_string()));
+            errors.extend(self.error.take());
+        }
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    }
+
+    fn import_window(&mut self, ctx: &egui::Context) -> bool {
+        let needs_folder = self.poll_import();
+        let busy = self.importing.is_some();
+        if !busy && self.import_notes.is_empty() {
+            return needs_folder;
+        }
+        let close = egui::Modal::new(egui::Id::unique("import"))
+            .show(ctx, |ui| {
+                if busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Importing the files");
+                    });
+                    return ui.button("Cancel").clicked();
+                }
+                ui.label("The import is complete, with these notes:");
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for note in &self.import_notes {
+                            ui.label(note);
+                        }
+                    });
+                ui.button("Close").clicked()
+            })
+            .inner;
+        if close {
+            self.importing = None;
+            self.import_notes.clear();
+        }
+        needs_folder
+    }
+
     fn add_example(&mut self, name: &str, from_response: bool) {
         let response = self.response().filter(|_| from_response);
         let http = self.tab().map(|tab| tab.edit.request());
@@ -954,7 +1058,7 @@ impl App {
     fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<Naming> {
         let naming = self.naming.as_mut()?;
         let (title, button) = match &naming.kind {
-            NewKind::Collection => ("Name of the new collection", "Create"),
+            NewKind::Collection | NewKind::Import => ("Name of the new collection", "Create"),
             NewKind::Workspace => ("Name of the new workspace", "Create"),
             NewKind::Folder => ("Name of the new folder", "Create"),
             NewKind::Request | NewKind::Graphql => ("Name of the new request", "Create"),
@@ -979,6 +1083,13 @@ impl App {
                     } else {
                         NewKind::Collection
                     };
+                }
+                if naming.kind == NewKind::Collection {
+                    let import = ui.button("Import files");
+                    let import = import.on_hover_text("Postman collections and environments, and Insomnia exports");
+                    if import.clicked() {
+                        naming.kind = NewKind::Import;
+                    }
                 }
                 let mut graphql = naming.kind == NewKind::Graphql;
                 if matches!(naming.kind, NewKind::Request | NewKind::Graphql)
@@ -1010,6 +1121,13 @@ impl App {
             .inner;
         if cancel {
             self.naming = None;
+        }
+        if self
+            .naming
+            .as_ref()
+            .is_some_and(|n| n.kind == NewKind::Import)
+        {
+            return self.naming.take();
         }
         if !create {
             return None;
@@ -1854,10 +1972,12 @@ impl App {
         if let Some(path) = history::window(ui.ctx(), &mut self.history, &mut self.history_open) {
             self.select(path);
         }
+        clicked.import_folder = self.import_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
         match self.naming_dialog(ui.ctx()) {
             Some(new) if new.kind == NewKind::Workspace => clicked.new_workspace = Some(new.name),
+            Some(new) if new.kind == NewKind::Import => clicked.import = true,
             new => clicked.new_collection = new.map(|new| new.name),
         }
         if list_action.is_some() {
@@ -2158,6 +2278,17 @@ impl eframe::App for App {
         {
             self.create_workspace_in(&parent, name);
         }
+        if clicked.import
+            && let Some(files) = rfd::FileDialog::new()
+                .add_filter("Postman and Insomnia", &["json", "yaml", "yml"])
+                .pick_files()
+        {
+            self.import(files, ui.ctx());
+        }
+        if clicked.import_folder {
+            let dialog = rfd::FileDialog::new().set_title("Folder for the new collection");
+            self.write_imports(dialog.pick_folder().as_deref());
+        }
         if clicked.save_response
             && let Some(path) = rfd::FileDialog::new()
                 .set_file_name(self.suggested_file_name())
@@ -2187,6 +2318,8 @@ mod tests {
     fn record(clicked: &mut Clicked, now: Clicked) {
         clicked.open |= now.open;
         clicked.save_response |= now.save_response;
+        clicked.import |= now.import;
+        clicked.import_folder |= now.import_folder;
         if now.new_collection.is_some() {
             clicked.new_collection = now.new_collection;
         }
@@ -5044,5 +5177,93 @@ mod tests {
         );
         let error = preview::open(&harness.ctx, "", &dir.path().join("none"));
         assert!(error.unwrap_err().starts_with("Could not write the page"));
+    }
+
+    #[test]
+    fn files_are_imported_in_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = place.join(name);
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let schema = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+        let shop = file(
+            "shop.json",
+            &format!(
+                r#"{{"info": {{"name": "Shop", "schema": "{schema}"}}, "auth": {{"type": "hawk"}},
+                "item": [{{"name": "Get", "request": {{"method": "GET", "url": "{{{{host}}}}"}}}}]}}"#
+            ),
+        );
+        let stage = file(
+            "stage.json",
+            r#"{"name": "Stage", "values": [{"key": "host", "value": "http://x"}, {"key": "key", "value": "s3", "type": "secret"}]}"#,
+        );
+        let broken = file("broken.json", "{}");
+
+        let import = |harness: &mut Harness<'static, (App, Clicked)>, files: &[&PathBuf]| {
+            harness.state_mut().1.import_folder = false;
+            let ctx = harness.ctx.clone();
+            let files = files.iter().map(|file| file.to_path_buf()).collect();
+            harness.state_mut().0.import(files, &ctx);
+            wait_until(harness, |app| app.importing.is_none());
+            harness.run();
+            harness.state().1.import_folder
+        };
+        let error = |harness: &Harness<'static, (App, Clicked)>| {
+            harness.state().0.error.clone().unwrap_or_default()
+        };
+
+        let mut harness = harness(App::default());
+        assert!(!import(&mut harness, &[&stage]));
+        let message = "Open a collection before you import an environment.";
+        assert_eq!(error(&harness), message);
+        assert!(import(&mut harness, &[&shop]));
+        harness.state_mut().0.write_imports(None);
+        assert!(harness.state().0.collection.is_none() && error(&harness).is_empty());
+        import(&mut harness, &[&shop]);
+        let none = place.join("none");
+        harness.state_mut().0.write_imports(Some(&none));
+        assert!(error(&harness).contains("cannot write"));
+        assert!(harness.state().0.import_notes.is_empty());
+
+        harness.run();
+        click(&mut harness, "New collection");
+        click(&mut harness, "Import files");
+        assert!(harness.state().1.import);
+        assert!(harness.query_by_label("Import files").is_none());
+        assert!(import(&mut harness, &[&stage, &broken, &shop]));
+        harness.state_mut().0.write_imports(Some(&place));
+        let message = error(&harness);
+        assert!(
+            message.contains("broken.json: The file is not"),
+            "{message}"
+        );
+        let collection = harness.state().0.collection.as_ref().unwrap();
+        assert_eq!(collection.root, place.join("shop"));
+        let key = collection.environments[0].variables[1].text();
+        assert_eq!(key.as_deref(), Some("s3"));
+        harness.run();
+        harness.get_by_label("The authentication hawk is not imported.");
+        click(&mut harness, "Close");
+        assert!(harness.query_by_label("Close").is_none());
+        row(&harness, "Get");
+
+        let root = workspace_in(&place);
+        harness.state_mut().0.open(&root);
+        assert!(!import(&mut harness, &[&shop]));
+        assert!(error(&harness).is_empty());
+        let listed = workspace_collections(&root).unwrap();
+        assert_eq!(listed, [root.join("collections/shop")]);
+        click(&mut harness, "Close");
+
+        let (_sender, receiver) = mpsc::channel();
+        harness.state_mut().0.importing = Some(receiver);
+        harness.run_steps(3);
+        harness.get_by_label("Importing the files");
+        harness.get_by_label("Cancel").click();
+        harness.step();
+        assert!(harness.state().0.importing.is_none());
     }
 }

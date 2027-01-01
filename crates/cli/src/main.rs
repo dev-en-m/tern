@@ -1,5 +1,6 @@
 mod data;
 mod html;
+mod import;
 mod mask;
 mod report;
 
@@ -27,8 +28,15 @@ use report::{Entry, Skip, Totals};
 const PARALLEL_LIMIT: usize = 16;
 
 const USAGE: &str = "Usage: tern run <collection> [folder or request] [options]
+       tern import [postman or insomnia] --source <file> --output <folder>
 
-Options:
+Options of tern import:
+  --source <file>          Import this Postman or Insomnia file.
+  --output <folder>        Create the folder of the collection in this folder.
+  --collection-name <name> Use this name for the collection.
+  --env <file>             Import this Postman environment too. Can be used more than once.
+
+Options of tern run:
   --env <name>             Use this environment.
   --env-file <file>        Use the environment in this file.
   --env-var <NAME=value>   Replace one environment variable. Can be used more than once.
@@ -558,6 +566,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("run") => parse(words).and_then(run),
+        Some("import") => import::import(words),
         Some(other) => Err(format!("Unknown command: {other}\n\n{USAGE}")),
         None => Err(USAGE.into()),
     };
