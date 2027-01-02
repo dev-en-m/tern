@@ -1041,7 +1041,7 @@ pub enum LoadError {
     Parse { path: PathBuf, message: String },
     #[error("{path} is not a collection: opencollection.yml is missing")]
     NotCollection { path: PathBuf },
-    #[error("This is a .bru collection. It is not supported.")]
+    #[error("This is a .bru collection. Convert it with Open collection, or with tern import bru.")]
     BruCollection { path: PathBuf },
 }
 
@@ -1518,11 +1518,11 @@ pub fn load_request(path: &Path) -> Result<RequestFile, LoadError> {
 
 pub fn load_collection(root: &Path) -> Result<Collection, LoadError> {
     let path = root.to_path_buf();
-    if root.join("bruno.json").exists() {
-        return Err(LoadError::BruCollection { path });
-    }
     let root_yml = root.join("opencollection.yml");
     if !root_yml.exists() {
+        if root.join("bruno.json").exists() {
+            return Err(LoadError::BruCollection { path });
+        }
         return Err(LoadError::NotCollection { path });
     }
     let root_file: InfoFile = load_yaml(&root_yml)?;

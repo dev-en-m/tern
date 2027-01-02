@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use convert::{Import, convert, convert_within, to_postman};
@@ -522,4 +523,170 @@ fn a_collection_for_postman() {
         notes,
         ["Not in the file: assertions of N0, N1, N2, N3, N4, N5, N6, N7, N8, N9 and 2 more."]
     );
+}
+
+#[test]
+fn a_bru_folder_is_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old");
+    let write = |path: &str, text: &str| {
+        let path = old.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "bruno.json",
+        "\u{feff}{\"version\": \"1\", \"name\": \"My Shop\", \"type\": \"collection\", \"ignore\": [\"node_modules\", \".git\", \"dist\"],
+        \"proxy\": {\"enabled\": true, \"protocol\": \"http\", \"hostname\": \"p\", \"port\": 80, \"auth\": {\"enabled\": false}}}",
+    );
+    write(
+        "collection.bru",
+        "headers {\n  X-All: 1\n}\n\nauth {\n  mode: bearer\n}\n\nauth:bearer {\n  token: {{key}}\n}\n",
+    );
+    write(
+        "environments/Stage.bru",
+        "vars {\n  host: http://x\n}\nvars:secret [\n  key,\n  ~old\n]\n",
+    );
+    write(
+        "Users/folder.bru",
+        "meta {\n  name: All users\n  seq: 2\n}\n\nheaders {\n  X-Folder: 1\n}\n",
+    );
+    write("Plain/folder.bru", "headers {\n  A: b\n}\n");
+    write(
+        "Users/Get user.bru",
+        "\u{feff}meta {\n  name: Get\n  type: http\n  seq: 3\n}\n\npost {\n  url: {{host}}/:id?a=1\n  body: json\n  auth: inherit\n}\n\nparams:query {\n  a: 1\n  ~b: 2\n}\n\nparams:path {\n  id: 7\n}\n\nbody:json {\n  {\"a\": 1}\n}\n\nscript:pre-request {\n  require('./lib.js');\n  await bru.runRequest('a.bru');\n}\n\nassert {\n  res.status: eq 200\n}\n\ntests {\n  test('ok', () => {});\n}\n",
+    );
+    write(
+        "opencollection.bru",
+        "meta {\n  name: Odd\n  type: graphql\n}\n\npost {\n  url: http://g\n  body: graphql\n}\n\nbody:graphql {\n  {a}\n}\n",
+    );
+    write("Users/lib.js", "module.exports = 1;");
+    write("Users/collection.bru", "");
+    write("empty/.keep", "");
+    write("node_modules/a.js", "");
+    write("dist/a.bru", "");
+    write("api.yml", "openapi: 3.0.0");
+    write("broken.bru", "meta {\n  name: x\n");
+    std::os::unix::fs::symlink(&old, old.join("loop")).unwrap();
+
+    let import = convert::read(&old, &Value::Null).unwrap();
+    let store = collection::MemoryStore::default();
+    for parent in [old.clone(), old.join("Users")] {
+        let error = import.save(&parent, &store).unwrap_err();
+        assert_eq!(error, "Select a folder that is not in the .bru collection.");
+    }
+    assert!(import.save(&dir.path().join("none"), &store).is_err());
+    let root = import.save(dir.path(), &store).unwrap();
+    assert_eq!(root, dir.path().join("my-shop"));
+    assert_eq!(
+        import.notes,
+        [
+            "Not converted: broken.bru: Line 3, col 1: Expected \"\\n\"",
+            "These files contain the name of a .bru file. Change it to .yml: Users/Get user.bru.",
+            "Set the values of these secret variables again: Stage: key, Stage: old.",
+            "Not copied: Users/collection.bru, api.yml, dist, loop.",
+        ]
+    );
+
+    let loaded = collection::load_collection(&root).unwrap();
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    assert_eq!(loaded.name(), "My Shop");
+    let document = collection::export_collection(&loaded).unwrap();
+    let config = &document["config"];
+    assert_eq!(config["proxy"]["inherit"], false);
+    assert_eq!(config["proxy"]["config"]["hostname"], "p");
+    assert_eq!(config["proxy"]["config"]["auth"]["disabled"], true);
+    assert_eq!(
+        config["environments"],
+        json!([{"name": "Stage", "variables": [
+            {"name": "host", "value": "http://x"},
+            {"secret": true, "name": "key"},
+            {"secret": true, "name": "old", "disabled": true},
+        ]}])
+    );
+    assert_eq!(
+        document["request"]["auth"],
+        json!({"type": "bearer", "token": "{{key}}"})
+    );
+    assert_eq!(
+        document["request"]["headers"],
+        json!([{"name": "X-All", "value": "1"}])
+    );
+    let request = loaded.find(&root.join("Users/Get user.yml")).unwrap();
+    let request = serde_json::to_value(request).unwrap();
+    assert_eq!(
+        request["info"],
+        json!({"name": "Get", "seq": 3, "type": "http"})
+    );
+    assert_eq!(
+        request["http"],
+        json!({
+            "method": "POST",
+            "url": "{{host}}/:id?a=1",
+            "params": [
+                {"name": "a", "value": "1", "type": "query"},
+                {"name": "b", "value": "2", "type": "query", "disabled": true},
+                {"name": "id", "value": "7", "type": "path"},
+            ],
+            "body": {"type": "json", "data": "{\"a\": 1}"},
+            "auth": "inherit",
+        })
+    );
+    assert_eq!(request["settings"]["encodeUrl"], false);
+    assert_eq!(
+        request["runtime"],
+        json!({
+            "scripts": [
+                {"type": "before-request", "code": "require('./lib.js');\nawait bru.runRequest('a.bru');"},
+                {"type": "tests", "code": "test('ok', () => {});"},
+            ],
+            "assertions": [{"expression": "res.status", "operator": "eq", "value": "200"}],
+        })
+    );
+    assert!(
+        loaded
+            .find(&root.join("opencollection-2.yml"))
+            .unwrap()
+            .is_graphql()
+    );
+    let folder = fs::read_to_string(root.join("Users/folder.yml")).unwrap();
+    assert!(folder.contains("All users") && folder.contains("X-Folder"));
+    let folder = fs::read_to_string(root.join("Plain/folder.yml")).unwrap();
+    assert!(folder.contains("name: Plain"), "{folder}");
+    assert!(root.join("Users/lib.js").exists() && root.join("empty/.keep").exists());
+    for name in ["dist", "node_modules", "bruno.json", "api.yml", "loop"] {
+        assert!(
+            !root.join(name).exists() && old.join(name).exists(),
+            "{name}"
+        );
+    }
+
+    fs::remove_file(old.join("Users/lib.js")).unwrap();
+    let error = import.save(dir.path(), &store).unwrap_err();
+    assert!(error.contains("my-shop-2"), "{error}");
+    assert!(!dir.path().join("my-shop-2").exists());
+}
+
+#[test]
+fn broken_bru_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = || convert::read(dir.path(), &Value::Null).unwrap_err();
+    assert!(error().contains("bruno.json: No such file"));
+    fs::write(dir.path().join("bruno.json"), "{").unwrap();
+    assert!(error().contains("bruno.json: EOF"));
+    fs::write(dir.path().join("bruno.json"), "{}").unwrap();
+    let import = convert::read(dir.path(), &Value::Null).unwrap();
+    assert_eq!(
+        import.collection.unwrap()["info"]["name"],
+        "Untitled Collection"
+    );
+    let closed = dir.path().join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let message = error();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(message.contains("Permission denied"), "{message}");
+    let environment = convert(r#"{"name":"E","values":[]}"#).unwrap();
+    let store = collection::MemoryStore::default();
+    assert!(environment.save(dir.path(), &store).is_err());
 }
