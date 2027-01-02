@@ -15,7 +15,7 @@ struct Args {
     options: Map<String, Value>,
 }
 
-const KINDS: [&str; 4] = ["postman", "insomnia", "openapi", "wsdl"];
+const KINDS: [&str; 5] = ["opencollection", "postman", "insomnia", "openapi", "wsdl"];
 
 fn choice(flag: &str) -> Option<(&'static str, &'static [&'static str])> {
     Some(match flag {

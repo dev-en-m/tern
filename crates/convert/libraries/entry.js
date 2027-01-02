@@ -4,6 +4,7 @@ import jsyaml from "js-yaml";
 import { dedupeImportedSecrets } from "./node_modules/@usebruno/common/src/utils";
 import { inlineFiles, readFrom } from "./files.js";
 import { insomniaNotes } from "./insomnia.js";
+import { toPostman } from "./to-postman.js";
 
 const MODULES = ["ajv", "ajv-formats", "atob", "axios", "btoa", "buffer", "chai", "crypto-js", "jsonwebtoken", "moment", "nanoid", "path", "tv4", "uuid"];
 
@@ -54,6 +55,16 @@ const insomnia = (file) => {
   return bundle(insomniaToBruno(type ? { ...file, type } : file), notes);
 };
 
+const opencollection = (document) => {
+  if (!document.items && !document.bundled) {
+    throw new Error("The file is a part of a collection. Use Open collection for its folder.");
+  }
+  const environments = (document.config?.environments ?? []).map((environment) => ({ ...environment, name: String(environment.name ?? "Environment") }));
+  delete document.config?.environments;
+  if (!Object.keys(document.config ?? {}).length) delete document.config;
+  return { collection: document, environments, notes: [] };
+};
+
 const SECURITY = ["apiKey", "basic", "http", "oauth2"];
 
 const openapi = (file, { source, options, read }) => {
@@ -73,6 +84,7 @@ const wsdl = async (text, { source, read }) => {
 };
 
 globalThis.convert = async (text, source, options, reader) => {
+  if (options === "postman") return JSON.stringify(toPostman(JSON.parse(text)));
   const place = { source, options: options ? JSON.parse(options) : {}, read: readFrom(reader) };
   if (/^\s*</.test(text)) return JSON.stringify(await wsdl(text, place));
   let file;
@@ -86,7 +98,8 @@ globalThis.convert = async (text, source, options, reader) => {
   if (info?._postman_id || /postman/.test(info?.schema)) result = await postman(file);
   else if (Array.isArray(file?.values)) result = environment(file);
   else if (Array.isArray(file?.resources) || /^(collection|spec)\.insomnia\.rest\/5/.test(file?.type)) result = insomnia(file);
+  else if (file?.opencollection) return JSON.stringify(opencollection(file));
   else if (file?.openapi || file?.swagger) result = openapi(file, place);
-  else throw new Error("The file is not a Postman, Insomnia, OpenAPI or WSDL file.");
+  else throw new Error("The file is not an OpenCollection, Postman, Insomnia, OpenAPI or WSDL file.");
   return JSON.stringify(result, withoutZero);
 };

@@ -1,5 +1,23 @@
-const { join } = require("node:path");
+const { basename, join } = require("node:path");
 const licenses = require("../../script/libraries/licenses.js");
+
+const fixes = {
+  "bruno-to-postman-translator.js": [["'res.body': 'pm.response.body'", "'res.body': 'pm.response.json()'"]],
+  "bruno-to-postman.js": [
+    [
+      `.filter((param) => param.type === 'query')
+    .map(({ name, value, description }) => ({ key: name, value, description }))`,
+      `.filter((param) => param.type === 'query')
+    .map(({ name, value, description, enabled }) => ({ key: name, value, description, ...(enabled === false && { disabled: true }) }))`,
+    ],
+    ["url.split(urlRegexPatterns.protocolAndRestSeparator)", "url.split(urlRegexPatterns.queryStringSeparator)[0].split(urlRegexPatterns.protocolAndRestSeparator)"],
+    ["return {};\n  }\n\n  // Construct query params.", "}\n\n  // Construct query params."],
+  ],
+};
+const fix = (file, code) => fixes[file].reduce((code, [from, to]) => {
+  if (code.split(from).length !== 2) throw new Error(`Not found one time: ${from}`);
+  return code.replace(from, () => to);
+}, code);
 
 const empty = /^(node:)?(assert|crypto|os|timers|flow-parser|xmlbuilder|.*postman-translator-worker.*)$/;
 const built = await Bun.build({
@@ -18,6 +36,7 @@ const built = await Bun.build({
         importer.includes("converters/src/opencollection") ? { path: join(import.meta.dir, "auth.ts") } : undefined
       ));
       build.onResolve({ filter: empty }, () => ({ path: "empty", namespace: "empty" }));
+      build.onLoad({ filter: /bruno-to-postman(-translator)?\.js$/ }, async ({ path }) => ({ contents: fix(basename(path), await Bun.file(path).text()), loader: "js" }));
       build.onLoad({ filter: /.*/, namespace: "empty" }, () => ({ contents: "module.exports = { ok() {} };", loader: "js" }));
     },
   }],

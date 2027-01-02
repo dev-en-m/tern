@@ -14,7 +14,7 @@ mod graphql;
 mod scopes;
 mod workspace;
 
-pub use bundle::{import_collection, import_environment};
+pub use bundle::{export_collection, import_collection, import_environment};
 pub use curl::from_curl;
 use scopes::typed_value;
 pub use scopes::{
@@ -1468,7 +1468,7 @@ pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
     save_file(path, file)
 }
 
-fn save_file<T: Serialize>(path: &Path, file: &T) -> Result<(), SaveError> {
+pub fn save_file<T: Serialize>(path: &Path, file: &T) -> Result<(), SaveError> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.tmp"));
     serde_saphyr::to_string(file)

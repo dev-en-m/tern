@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use collection::{
     Environment, Item, ItemKind, MemoryStore, SecretStore, Variable, create_request,
-    import_collection, import_environment, load_collection, secret_key,
+    export_collection, import_collection, import_environment, load_collection, secret_key,
 };
 use serde_json::{Value, json};
 
@@ -143,4 +143,98 @@ fn an_error_leaves_no_folder() {
     let file = dir.path().join("file");
     fs::write(&file, "").unwrap();
     assert!(import_environment(&file, &environment("E"), &store).is_err());
+}
+
+#[test]
+fn a_folder_becomes_a_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryStore::default();
+    let document = json!({
+        "opencollection": "1.0.0",
+        "info": {"name": "Shop", "version": "2"},
+        "config": {"proxy": {"inherit": true}},
+        "extensions": {"bruno": {"presets": {"requestType": "http"}}, "x": 1},
+        "items": [
+            {"info": {"name": "Users", "type": "folder", "seq": 1}, "docs": "About", "items": [
+                {"info": {"name": "helper.js", "type": "script"}, "script": "module.exports = 1;"},
+            ]},
+            {"info": {"name": "Get", "type": "http", "seq": 2}, "http": {"url": "http://x"}, "more": 1},
+            {"info": {"name": "Query", "type": "graphql", "seq": 3}, "graphql": {"url": "http://g"}},
+            {"info": {"name": "../../lib", "type": "script"}, "script": "a();"},
+            {"info": {"type": "script"}, "script": "b();"},
+        ],
+    });
+    let environments = [environment("Stage")];
+    let root = import_collection(dir.path(), &document, &environments, &store).unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(root.join("users/helper.js")).unwrap(),
+        "module.exports = 1;"
+    );
+    fs::write(root.join(".env"), "TOKEN=t0p").unwrap();
+    fs::write(root.join("notes.txt"), "no").unwrap();
+    fs::write(root.join("bare.yml"), "websocket:\n  url: ws://x\n").unwrap();
+    fs::create_dir(root.join("plain")).unwrap();
+
+    let mut collection = load_collection(&root).unwrap();
+    collection.load_secrets(&store);
+    let exported = export_collection(&collection).unwrap();
+    let text = exported.to_string();
+    assert!(!text.contains("s3") && !text.contains("t0p"), "{text}");
+    assert_eq!(exported["bundled"], true);
+    for key in ["info", "extensions"] {
+        assert_eq!(exported[key], document[key]);
+    }
+    assert_eq!(
+        exported["config"],
+        json!({
+            "proxy": {"inherit": true},
+            "environments": [{"name": "Stage", "variables": [{"secret": true, "name": "key"}]}],
+        })
+    );
+    let items = exported["items"].as_array().unwrap();
+    assert_eq!(items[..3], document["items"].as_array().unwrap()[..3]);
+    assert_eq!(
+        items[3..],
+        [
+            json!({"info": {"name": "bare", "type": "websocket"}, "websocket": {"url": "ws://x"}}),
+            json!({"info": {"name": "plain", "type": "folder"}, "items": []}),
+            json!({"info": {"name": "-..-lib.js", "type": "script"}, "script": "a();"}),
+            json!({"info": {"name": "script.js", "type": "script"}, "script": "b();"}),
+        ]
+    );
+
+    let root = import_collection(dir.path(), &exported, &[], &store).unwrap();
+    let again = export_collection(&load_collection(&root).unwrap()).unwrap();
+    let names = |document: &Value| {
+        let items = document["items"].as_array().unwrap().iter();
+        items.map(|i| i["info"]["name"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&again), names(&exported));
+
+    let small = collection::create_collection(dir.path(), "Small").unwrap();
+    import_environment(&small, &environment("E"), &store).unwrap();
+    let exported = export_collection(&load_collection(&small).unwrap()).unwrap();
+    assert_eq!(exported["config"]["environments"][0]["name"], "E");
+
+    fs::create_dir(root.join("dir.js")).unwrap();
+    fs::write(root.join(".hidden.js"), "c();").unwrap();
+    let collection = load_collection(&root).unwrap();
+    let exported = export_collection(&collection).unwrap();
+    assert!(!exported.to_string().contains("c();"));
+    let folder = |item: &Value| item["info"] == json!({"name": "dir.js", "type": "folder"});
+    assert!(exported["items"].as_array().unwrap().iter().any(folder));
+    fs::write(root.join("bad.js"), [0xff]).unwrap();
+    let error = export_collection(&collection).unwrap_err().to_string();
+    assert!(error.contains("bad.js"), "{error}");
+    fs::remove_file(root.join("bad.js")).unwrap();
+    fs::write(root.join("users/folder.yml"), "info: [").unwrap();
+    assert!(export_collection(&collection).is_err());
+    let broken = load_collection(&root).unwrap();
+    let exported = export_collection(&broken).unwrap();
+    let users = json!({"name": "users", "type": "folder"});
+    let mut items = exported["items"].as_array().unwrap().iter();
+    assert!(items.any(|item| item["info"] == users));
+    fs::remove_dir_all(&root).unwrap();
+    assert!(export_collection(&collection).is_err());
 }
