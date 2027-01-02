@@ -1,7 +1,6 @@
 use std::path::Path;
 
-use collection::{MemoryStore, import_collection};
-
+use collection::MemoryStore;
 use serde_json::{Map, Value};
 
 use crate::say;
@@ -15,7 +14,14 @@ struct Args {
     options: Map<String, Value>,
 }
 
-const KINDS: [&str; 5] = ["opencollection", "postman", "insomnia", "openapi", "wsdl"];
+const KINDS: [&str; 6] = [
+    "bru",
+    "opencollection",
+    "postman",
+    "insomnia",
+    "openapi",
+    "wsdl",
+];
 
 fn choice(flag: &str) -> Option<(&'static str, &'static [&'static str])> {
     Some(match flag {
@@ -79,8 +85,7 @@ pub fn import(words: impl Iterator<Item = String>) -> Result<bool, String> {
         import.environments.extend(more.environments);
     }
     let store = MemoryStore::default();
-    let root = import_collection(Path::new(&output), document, &import.environments, &store)
-        .map_err(|e| e.to_string())?;
+    let root = import.save(Path::new(&output), &store)?;
     say(&format!("Created {}", root.display()));
     for note in &import.notes {
         say(&format!("  note: {note}"));

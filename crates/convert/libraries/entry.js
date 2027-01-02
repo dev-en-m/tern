@@ -1,6 +1,7 @@
 import "./start.js";
 import { brunoToOpenCollection, insomniaToBruno, openApiToBruno, postmanToBruno, postmanToBrunoEnvironment, wsdlToBruno } from "./node_modules/@usebruno/converters/src/index.js";
 import jsyaml from "js-yaml";
+import { fromBru } from "./bru.js";
 import { dedupeImportedSecrets } from "./node_modules/@usebruno/common/src/utils";
 import { inlineFiles, readFrom } from "./files.js";
 import { insomniaNotes } from "./insomnia.js";
@@ -85,6 +86,7 @@ const wsdl = async (text, { source, read }) => {
 
 globalThis.convert = async (text, source, options, reader) => {
   if (options === "postman") return JSON.stringify(toPostman(JSON.parse(text)));
+  if (options === "bru") return JSON.stringify(await fromBru(...JSON.parse(text)));
   const place = { source, options: options ? JSON.parse(options) : {}, read: readFrom(reader) };
   if (/^\s*</.test(text)) return JSON.stringify(await wsdl(text, place));
   let file;
