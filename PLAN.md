@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.9 is done. 2.0 is planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.9 is done. 2.0 is in work. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1328,7 +1328,7 @@ A collection that works in Bruno works in Tern with the same requests, the same 
 | 1.7 | All HTTP requests | GraphQL, server-sent events, `file` and `sparql` bodies, body variants. Digest, AWS Signature 4, NTLM, WSSE, OAuth 1, Akamai EdgeGrid, OAuth 2 implicit. |
 | 1.8 | All scripts and runs | The full `bru`, `req` and `res` functions, `require` with the built-in libraries and local files, `jsonSchema` and `jsonBody`. CLI: tags, data files, iterations, parallel, dotenv file, HTML report. |
 | 1.9 | Daily work | Workspaces with more than one collection, global environments, history, timeline, response examples, code generator, preview of HTML and images. Import: Postman, Insomnia, OpenAPI, WSDL. Export: OpenCollection, Postman. |
-| 2.0 | Other protocols and systems | WebSocket, gRPC, `.bru` collections, Windows and Linux. |
+| 2.0 | Other protocols and systems | Conversion of `.bru` collections, WebSocket, gRPC, Windows and Linux. |
 
 Each version gets its own section with a design before its code starts.
 
@@ -1343,7 +1343,7 @@ Each version gets its own section with a design before its code starts.
 | Mock servers, OpenAPI sync, generated HTML documentation | Separate tools, not part of the client. |
 | VS Code extension, Backstage | Separate products. |
 
-Look at this list again after version 1.9.
+Read again on 2027-01-02, after version 1.9: the list stays as it is. Look at it again after version 2.0.
 
 ### 15.4 Version 1.4.1: inherited headers
 
@@ -2104,3 +2104,55 @@ Design of target 9, export:
 | `opencollection_files` | The import of one file, and a file that is only a part of a collection. |
 | `a_collection_for_postman` | Requests, scripts, parameters, URLs, and the notes. |
 | `a_collection_is_exported_in_the_window` | The two entries, the notes, unsaved changes, **Cancel**, and the errors. |
+
+### 15.11 Version 2.0: other protocols and systems
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/convert-bru` | Convert a `.bru` collection to an OpenCollection folder. | Open |
+| 2 | `feature/websocket` | WebSocket requests: connect, send messages, and show the messages. | Open |
+| 3 | `feature/grpc` | gRPC: unary calls, `.proto` files, server reflection, metadata and authentication. | Open |
+| 4 | `feature/grpc-streams` | gRPC: client, server and bidirectional streams, and the scripts of a call. | Open |
+| 5 | `feature/platforms` | Windows and Linux: build, tests and packages. | Open |
+
+The design of each target is written before its code starts. Targets 2 to 5 have only their decisions here. The Bruno CLI 4.4.0, the packages in it, and docs.usebruno.com, read on 2027-01-02, are the reference.
+
+Design of target 1, conversion of `.bru` collections:
+
+- Tern does not read and write `.bru` files in place. Bruno marks the format as deprecated, supports it until January 2028, and has **Migrate to YML** in its app. A second format would be in each part of Tern that reads or writes a file.
+- **Open collection** on a folder with `bruno.json` asks: **Convert to YAML** or **Cancel**. The user selects the folder for the new collection, and Tern opens it. `tern import bru --source <folder> --output <folder>` does the same.
+- Bruno removes the old files. Tern makes a new folder and does not change the old one, so nothing is lost after an error.
+- The converter is the one of Bruno: `@usebruno/filestore` 0.15.0, with its `.bru` parser `@usebruno/lang` 0.42.0. `crates/convert/libraries` has both packages already. The parser adds about 0.5 MB to the bundle at most.
+- The files are `bruno.json`, `collection.bru`, `folder.bru`, `environments/*.bru`, and the requests. The result goes through `import_collection`.
+- Tern copies all other files, for example `.js` files, certificates, files of a body and `.env`, because requests point to them. It does not copy `.git`, `node_modules` and the folders in `ignore`. Folders keep their names, so the paths in scripts stay correct.
+- A `.bru` file has the names of secret variables and no values. A note says that the values must be set again. A note names each file that has an error, and the other files are converted.
+- Measured in QuickJS: the parser needs 0.9 s to start and 7.5 ms for each file. So 1,000 requests need about 8 s, in the background, with **Cancel**.
+- Measured with the 112 files of `parity/collection`: after YAML, `.bru` and YAML again, 98 files are the same. In 10 files, only empty or default values are new. 2 files lose spaces at the start of a header value, because `.bru` cannot hold them. In 2 files only the order is different, because `.bru` writes disabled entries last.
+
+| Test | What it checks |
+|---|---|
+| `a_bru_folder_is_converted` | Requests, folders, environments, other files, ignored folders, and no change in the old folder. |
+| `broken_bru_files_are_named` | The note for a broken file, and the error for a folder without `bruno.json`. |
+| `a_bru_collection_opens_in_the_window` | The question, the new folder, **Cancel**, and the notes. |
+| `an_import_runs_in_the_terminal` | `tern import bru`, and a run of the converted requests. |
+
+Decisions for target 2, WebSocket:
+
+- Library: `tungstenite`. It works without an async runtime, as the rest of Tern.
+- The request has a URL, headers, authentication, and a list of messages (text, JSON or XML). The response shows the messages in both directions with their times. **Connect**, **Disconnect** and **Send message** control the connection.
+- Subprotocols come from the header `Sec-WebSocket-Protocol`. Timeout, keep alive, certificates and the proxy use the settings that exist.
+- A run does not send WebSocket requests. The Bruno CLI has no WebSocket client.
+
+Decisions for targets 3 and 4, gRPC:
+
+- Libraries: `tonic` for the calls, `prost-reflect` for messages without generated code, and `protox` for `.proto` files. `tokio` is in the program already, through `reqwest`. The runtime stays in the thread of the call.
+- The methods come from server reflection, or from the `.proto` files and import paths in `config.protobuf` and in the request.
+- Messages are JSON. Metadata and Basic, Bearer and API key authentication are as in Bruno.
+- The scripts have four moments: before the start of the call, before a message, after a message, and after the end.
+- A run skips gRPC requests, and the output says so. Bruno does the same. Now, a run shows them as an error.
+
+Decisions for target 5, Windows and Linux:
+
+- Places that are only for macOS: the folder for the preferences, `bundle.sh`, the store for secret values, and tests that use `/usr/bin/openssl`, `sh` and Unix file permissions.
+- The tests must run in CI on `windows-latest` and `ubuntu-latest`. The agent cannot change `.github/workflows`, so the owner adds the two systems.
+- The target starts only when CI runs on the three systems. Without a test on the system, a build is not a supported system.
