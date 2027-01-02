@@ -2112,6 +2112,7 @@ Design of target 9, export:
 | No | Branch | Target | Status |
 |---|---|---|---|
 | 1 | `feature/convert-bru` | Convert a `.bru` collection to an OpenCollection folder. | Done |
+| 1b | `feature/real-bru` | Correct the faults that large public `.bru` collections show. | Open |
 | 2 | `feature/websocket` | WebSocket requests: connect, send messages, and show the messages. | Open |
 | 3 | `feature/grpc` | gRPC: unary calls, `.proto` files, server reflection, metadata and authentication. | Open |
 | 4 | `feature/grpc-streams` | gRPC: client, server and bidirectional streams, and the scripts of a call. | Open |
@@ -2160,3 +2161,18 @@ Decisions for target 5, Windows and Linux:
 - Places that are only for macOS: the folder for the preferences, `bundle.sh`, the store for secret values, and tests that use `/usr/bin/openssl`, `sh` and Unix file permissions.
 - The tests must run in CI on `windows-latest` and `ubuntu-latest`. The agent cannot change `.github/workflows`, so the owner adds the two systems.
 - The target starts only when CI runs on the three systems. Without a test on the system, a build is not a supported system.
+
+Findings for target 1b, from a test with public collections (CyberArk, Stripe, Readwise, and the test collections of Bruno). Bruno CLI 4.4.0 sent the `.bru` files and Tern sent the converted files, to a local server:
+
+| No | Fault | Bruno | Tern |
+|---|---|---|---|
+| 1 | An environment value `200_3` without quotes | Sends `200_3` | Sends `2003` |
+| 2 | An environment value `007` or `1e3` without quotes | Sends `7` and `1000` | Sends `7.0` and `1000.0` |
+| 3 | A number of 23 digits without quotes in an environment | Reads the file | Does not run the collection |
+| 4 | A JSON body that is not valid | Sends the text | Does not send the request (38 requests in two collections) |
+| 5 | A multipart body and a `Content-Type` header of the user | Sends one header, with the boundary | Sends two headers |
+| 6 | A `.bru` file of 690 KB | Reads it in 0.8 s | Does not convert it, with the note `null` |
+| 7 | The conversion of 549 files | The parser needs 4 s | 43 s |
+| 8 | Order of a run | Folders first, then requests. Names without case | By `seq`, requests and folders together. Capitals first |
+| 9 | White space at the end of a JSON body, and the line of a removed comment | Removes it | Keeps it |
+| 10 | A query `?name` without `=` | Sends `?name` | Sends `?name=` |
