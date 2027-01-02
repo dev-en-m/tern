@@ -1499,7 +1499,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 - [x] `release/1.7.0` is merged into `main` (by the owner) and `develop`. Tag `v1.7.0` is on `main`.
 - [x] `release/1.8.0` is merged into `main` (by the owner) and `develop`. Tag `v1.8.0` is on `main`.
 - [x] `release/1.9.0` is merged into `main` (by the owner) and `develop`. Tag `v1.9.0` is on `main`.
-- [ ] `release/1.9.1` is merged into `main` (by the owner) and `develop`. Tag `v1.9.1` is on `main`.
+- [x] `release/1.9.1` is merged into `main` (by the owner) and `develop`. Tag `v1.9.1` is on `main`.
 
 ### 15.7 Version 1.6: edit all in the window
 
