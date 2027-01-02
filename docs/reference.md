@@ -14,12 +14,12 @@ All functions, options and limits of Tern. For a short introduction, see the [RE
 
 ## Features
 
-- Open a collection folder. Folders and requests show as a tree, in `seq` order.
+- Open a collection folder. Folders and requests show as a tree, in the order of Bruno: first the folders, then the requests, each in `seq` order.
 - Keep more than one collection open. A list above the tree selects the active one. Each collection keeps its tabs, environment, runtime variables, and run. **Open collection** on a folder that is open already reads its files again.
 - Workspaces: **Open collection** on a folder with a `workspace.yml` opens all its collections. **New collection** can also create a workspace. While a workspace is open, Tern adds each opened or new collection to `workspace.yml`. **Remove from workspace** keeps the files of the collection. The format is the one of Bruno.
 - Create collections, folders, and requests. File names are slugs of the name (`Create User` → `create-user.yml`).
 - Edit method, URL, query and path parameters, and headers. Each parameter and header can be disabled.
-- Bodies: JSON (checked before it is sent), text, XML, SPARQL, form URL-encoded, multipart (text and files), and a file. When a request has a list of body variants, the Body tab selects the one to send.
+- Bodies: JSON (a line in the Console tab tells you when the sent text is not valid JSON), text, XML, SPARQL, form URL-encoded, multipart (text and files), and a file. When a request has a list of body variants, the Body tab selects the one to send.
 - GraphQL requests: a query and its variables. Select "GraphQL request" in the **New request** dialog.
 - Authentication: Basic, Digest, NTLM, WSSE, AWS Signature 4, Akamai EdgeGrid, OAuth 1, Bearer, API key (in a header or in the query string), and OAuth 2.
 - OAuth 1: HMAC, RSA and PLAINTEXT signatures, in the header, the query or a form body. Tern signs with a token that you have. It does not do the sign-in steps that give a token.
@@ -63,7 +63,7 @@ All functions, options and limits of Tern. For a short introduction, see the [RE
 - Test scripts (`type: tests`) at the collection, folder, and request level, with `test()`, and `expect` and `assert` from [Chai](https://www.chaijs.com/) 4.5. Tests can be `async`. Other scripts can also use `test()`.
 - Modules in scripts: `require()` loads a file of the collection, or `ajv`, `ajv-formats`, `atob`, `axios`, `btoa`, `buffer`, `chai`, `crypto-js`, `jsonwebtoken`, `moment`, `nanoid`, `path`, `tv4` and `uuid`. `expect` also has `json`, `jsonBody` and `jsonSchema`.
 - The Tests tab of the response shows the results of the assertions and the tests.
-- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in `seq` order on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
+- Runner: **Run collection** in the toolbar, or **Run folder** in the menu of a folder. Tern sends the saved requests in the order of the tree on a background thread and shows a table with name, status, time, and test results. Scripts run, and runtime variables carry to the next request. **Stop** ends the run after the current request.
 - Import cURL: in the **New request** dialog or in the menu of a folder. Paste a command, and Tern makes a request from it. Tern never runs the text and never reads a file from it (`-d @file`). The dialog lists the options that Tern ignores.
 - **Copy as cURL**, next to **Send**: copies the request with the values of the variables. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run, so a change from a `before-request` script is not in the command. The proxy, the certificates, a WSSE header, an EdgeGrid or OAuth 1 signature, and the keys of an AWS profile are not in the command.
 - **Code**, next to **Examples**: shows the request as code for JavaScript, Node.js, Python, Go, Java, Kotlin, C#, PHP, Ruby, Rust, Swift, PowerShell, HTTPie or Wget, with **Copy code**. Secret variables, variables with no value, and the OAuth 2 token stay as `{{name}}`. Scripts do not run. The code has no Digest, NTLM, WSSE, AWS, EdgeGrid or OAuth 1 authentication, and no files.
@@ -231,7 +231,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 - YAML comments are not kept after a save. The order of keys can change, and strings can get different quotes.
 - In the URL, the query string is replaced by the query parameters when the request has any.
 - When "Encode URL" is off or not set, Tern sends the query parameters as they are written. Only characters that are not valid in a URL, for example spaces, are encoded.
-- Tern removes comments from a JSON body before it sends the body, and keeps them in the file. After that, the JSON must be valid: Tern does not send a body with a comma after the last item.
+- Tern removes comments from a JSON body before it sends the body, and keeps them in the file. Tern sends JSON that is not valid as it is, for example with a comma after the last item. Bruno sends such a body as one quoted text.
 - When a request has two enabled headers with the same name, Tern sends only the last one, as Bruno does. The authentication replaces a header with the same name.
 - A setting that no level sets gives the default: 30 seconds, follow up to 5 redirects.
 - Scripts run before Tern replaces the `{{variables}}`. `req.getUrl()` gives the URL with the `{{variables}}`.

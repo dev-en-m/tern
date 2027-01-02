@@ -1,9 +1,12 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use serde::{Deserialize, Deserializer, Serialize, de::Error};
+use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 pub type Other = BTreeMap<String, Value>;
@@ -239,7 +242,7 @@ fn value_text(value: &Value) -> Option<String> {
         Value::String(text) => Some(text.clone()),
         Value::Array(variants) => chosen(variants).and_then(value_text),
         Value::Object(typed) => typed.get("data").and_then(value_text),
-        other => Some(other.to_string()),
+        other => Some(json_text(other)),
     }
 }
 
@@ -612,7 +615,7 @@ fn plain_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::E
     match Value::deserialize(deserializer)? {
         Value::Null => Ok(String::new()),
         Value::String(text) => Ok(text),
-        value @ (Value::Bool(_) | Value::Number(_)) => Ok(value.to_string()),
+        value @ (Value::Bool(_) | Value::Number(_)) => Ok(json_text(&value)),
         _ => Err(D::Error::custom("The value is not text.")),
     }
 }
@@ -1253,10 +1256,15 @@ impl Collection {
 
     pub fn shift_item(&self, path: &Path, down: bool) -> Result<(), SaveError> {
         let items = self.siblings(path);
-        let mut order: Vec<&Item> = items.iter().collect();
-        let Some(from) = order.iter().position(|item| item.path == path) else {
+        let Some(item) = items.iter().find(|item| item.path == path) else {
             return Ok(());
         };
+        let items: Vec<&Item> = items
+            .iter()
+            .filter(|other| other.is_folder() == item.is_folder())
+            .collect();
+        let mut order = items.clone();
+        let from = order.iter().take_while(|item| item.path != path).count();
         let to = if down { from + 1 } else { from.wrapping_sub(1) };
         if to >= order.len() {
             return Ok(());
@@ -1494,10 +1502,82 @@ pub struct Item {
     pub kind: ItemKind,
 }
 
+impl Item {
+    fn is_folder(&self) -> bool {
+        matches!(self.kind, ItemKind::Folder(..))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ItemKind {
     Folder(Vec<Item>, RequestDefaults),
     Request(Box<RequestFile>),
+}
+
+struct LongNumbers(Value);
+
+impl<'de> Deserialize<'de> for LongNumbers {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(LongNumbersVisitor)
+    }
+}
+
+struct LongNumbersVisitor;
+
+impl<'de> Visitor<'de> for LongNumbersVisitor {
+    type Value = LongNumbers;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<LongNumbers, E> {
+        Ok(LongNumbers(value.into()))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<LongNumbers, E> {
+        Ok(LongNumbers(value.into()))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<LongNumbers, E> {
+        Ok(LongNumbers(value.into()))
+    }
+
+    fn visit_i128<E>(self, value: i128) -> Result<LongNumbers, E> {
+        Ok(LongNumbers(value.to_string().into()))
+    }
+
+    fn visit_u128<E>(self, value: u128) -> Result<LongNumbers, E> {
+        Ok(LongNumbers(value.to_string().into()))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<LongNumbers, E> {
+        Ok(LongNumbers(value.into()))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<LongNumbers, E> {
+        Ok(LongNumbers(value.into()))
+    }
+
+    fn visit_unit<E>(self) -> Result<LongNumbers, E> {
+        Ok(LongNumbers(Value::Null))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<LongNumbers, A::Error> {
+        let mut list = Vec::new();
+        while let Some(LongNumbers(value)) = seq.next_element()? {
+            list.push(value);
+        }
+        Ok(LongNumbers(list.into()))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<LongNumbers, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some((name, LongNumbers(value))) = map.next_entry::<String, _>()? {
+            object.insert(name, value);
+        }
+        Ok(LongNumbers(object.into()))
+    }
 }
 
 fn load_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, LoadError> {
@@ -1505,10 +1585,18 @@ fn load_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, LoadError
         path: path.to_path_buf(),
         source,
     })?;
-    let options = serde_saphyr::options! { strict_booleans: true };
-    serde_saphyr::from_str_with_options(&text, options).map_err(|e| LoadError::Parse {
-        path: path.to_path_buf(),
-        message: e.to_string(),
+    let options = serde_saphyr::options! {
+        strict_booleans: true,
+        allow_numeric_underscores: false,
+    };
+    serde_saphyr::from_str_with_options(&text, options.clone()).or_else(|e| {
+        serde_saphyr::from_str_with_options(&text, options)
+            .ok()
+            .and_then(|LongNumbers(value)| serde_json::from_value(value).ok())
+            .ok_or_else(|| LoadError::Parse {
+                path: path.to_path_buf(),
+                message: e.to_string(),
+            })
     })
 }
 
@@ -1603,6 +1691,34 @@ fn name_of(info: Option<&RequestInfo>, path: &Path) -> String {
     })
 }
 
+const SYMBOLS: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+
+fn name_key(name: &str) -> (Vec<(usize, char)>, Reverse<&str>) {
+    let place = |c: char| SYMBOLS.find(c).unwrap_or(SYMBOLS.len());
+    let letters = name.chars().flat_map(char::to_lowercase);
+    (letters.map(|c| (place(c), c)).collect(), Reverse(name))
+}
+
+fn in_order(mut items: Vec<Item>) -> Vec<Item> {
+    items.sort_by(|a, b| name_key(&a.name).cmp(&name_key(&b.name)));
+    let (folders, mut requests): (Vec<_>, Vec<_>) = items.into_iter().partition(Item::is_folder);
+    let (mut placed, mut list): (Vec<_>, Vec<_>) = folders
+        .into_iter()
+        .partition(|item| item.seq.is_some_and(|seq| seq > 0));
+    placed.sort_by_key(|item| item.seq);
+    let mut shared = 0;
+    let mut before = None;
+    for item in placed {
+        let seq = item.seq.unwrap_or_default();
+        shared += usize::from(before == Some(seq));
+        before = Some(seq);
+        list.insert((seq as usize - 1 + shared).min(list.len()), item);
+    }
+    requests.sort_by_key(|item| (item.seq.is_none(), item.seq));
+    list.extend(requests);
+    list
+}
+
 fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Item> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -1661,8 +1777,7 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
             }
         }
     }
-    items.sort_by(|a, b| (a.seq.is_none(), a.seq, &a.name).cmp(&(b.seq.is_none(), b.seq, &b.name)));
-    items
+    in_order(items)
 }
 
 const NAME_LIMIT: usize = 60;
@@ -1875,4 +1990,17 @@ pub fn delete_item(path: &Path) -> Result<(), SaveError> {
         fs::remove_file(path)
     }
     .map_err(io_error(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::value::{BytesDeserializer, Error};
+
+    #[test]
+    fn bytes_are_not_a_value() {
+        let bytes = BytesDeserializer::<Error>::new(b"a");
+        let error = LongNumbers::deserialize(bytes).err().unwrap();
+        assert!(error.to_string().ends_with("expected a value"));
+    }
 }

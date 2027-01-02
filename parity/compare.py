@@ -44,8 +44,7 @@ DEFAULT_ACCEPT = {"*/*", "application/json, text/plain, */*"}
 KNOWN = {
     "/url/query-encoded": "Tern encodes & in the value of a parameter. Bruno splits the parameter.",
     "/variables/levels": "Names differ in letter case. In Tern the nearest level wins. In Bruno the last spelling wins.",
-    "/body/json-comment": "Only the spaces around a removed comment differ.",
-    "/body/json-invalid": "Tern shows an error and does not send a JSON body that is not valid.",
+    "/body/json-invalid": "Bruno sends JSON that is not valid as one quoted text. Tern sends it as it is.",
     "/body/file-no-type": "Bruno sends an empty content type. Tern sends application/octet-stream.",
     "/body/json-empty": "Bruno sends a form content type with an empty JSON body.",
     "/graphql/script": "Bruno sends the variables as text after a script changes the body. Tern sends JSON.",

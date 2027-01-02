@@ -4237,11 +4237,11 @@ mod tests {
             let names: Vec<_> = items.iter().map(|item| item.name.clone()).collect();
             names.join(" ")
         };
-        assert_eq!(order(&harness), "r copy r users");
-        tree_menu(&mut harness, "users", &["Move up"]);
-        assert_eq!(order(&harness), "r copy users r");
-        tree_menu(&mut harness, "users", &["Move down"]);
-        assert_eq!(order(&harness), "r copy r users");
+        assert_eq!(order(&harness), "users r copy r");
+        tree_menu(&mut harness, "r copy", &["Move down"]);
+        assert_eq!(order(&harness), "users r r copy");
+        tree_menu(&mut harness, "r copy", &["Move up"]);
+        assert_eq!(order(&harness), "users r copy r");
         tree_menu(&mut harness, "list", &["Move to"]);
         harness.get_by_role_and_label(Role::Button, "T").click();
         harness.run();
@@ -4297,6 +4297,8 @@ mod tests {
         assert!(app.error.take().is_some());
         app.duplicate(&root.join("gone.yml"), "gone");
         assert!(app.error.take().is_some());
+        fs::write(root.join("z.yml"), "info: {name: z}\n").unwrap();
+        app.reload();
         fs::write(root.join("r.yml"), "info: [").unwrap();
         app.shift(&root.join("r.yml"), true);
         assert!(app.error.take().is_some());
