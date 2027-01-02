@@ -21,7 +21,7 @@ No account. No cloud. No telemetry. No Electron.
 
 ## Why Tern
 
-- **Small and native.** The full app is 26 MB. It has no browser engine in it.
+- **Small and native.** The full app is 27 MB. It has no browser engine in it.
 - **Your files stay yours.** A request is one readable `.yml` file. You can review it in a pull request, next to the code that it calls.
 - **Private.** Tern has no server and no sign-in. It connects only to the addresses that your collections and settings use.
 - **No lock-in.** The format is [OpenCollection](https://github.com/opencollection-dev/opencollection), an open specification. Export to Postman is one click.
@@ -99,7 +99,7 @@ You do not have to move. Click **Open collection** on a YAML collection from Bru
 
 - **The same files.** Tern and Bruno can work on the same folder. Tern keeps the fields that it does not know.
 - **The same scripts.** `bru`, `req`, `res`, `test()` and `expect()` work in Tern, and so do assertions, workspaces and environments.
-- **Tested against Bruno.** A [comparison test](parity/compare.py) sends 143 requests with Tern and with the Bruno CLI, and compares what arrives at the server. The known differences are in the [plan](PLAN.md).
+- **Tested against Bruno.** A [comparison test](parity/compare.py) sends more than 140 requests with Tern and with the Bruno CLI, and compares what arrives at the server. The known differences are in the [plan](PLAN.md).
 
 Three things to know first:
 
@@ -116,7 +116,7 @@ Three things to know first:
 | **Variables** | Environments, global environments, `.env`, prompts, and dynamic values such as `{{$guid}}` |
 | **Scripts and tests** | JavaScript in a sandbox, Chai assertions, `async`, and `require()` for local files and common libraries |
 | **Responses** | Colored JSON, search, image preview, cookies, timeline, history, saved examples |
-| **Code** | Copy as cURL, or as code for 14 targets, for example Python, Go, Java, Swift and Rust |
+| **Code** | Copy as cURL, or as code for 15 targets, for example Python, Go, Java, Swift and Rust |
 | **Network** | HTTP and SOCKS proxy, client certificates, custom CA |
 | **Runner** | Run a folder or a full collection, in the app or in the terminal |
 
