@@ -1,3 +1,4 @@
+use std::fs;
 use std::time::Duration;
 
 use convert::{Import, convert, convert_within};
@@ -182,7 +183,7 @@ fn files_that_are_not_valid() {
     for text in ["", "{}", "[1]", "a: [", "text", "null"] {
         assert_eq!(
             convert(text).unwrap_err(),
-            "The file is not a Postman collection, a Postman environment or an Insomnia export."
+            "The file is not a Postman, Insomnia, OpenAPI or WSDL file."
         );
     }
     let old = json!({"info": {"schema": "https://schema.getpostman.com/json/collection/v1.0.0/collection.json"}});
@@ -195,10 +196,183 @@ fn files_that_are_not_valid() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.json");
     assert!(
-        convert::read(&path)
+        convert::read(&path, &Value::Null)
             .unwrap_err()
             .starts_with("cannot import ")
     );
-    std::fs::write(&path, r#"{"name":"E","values":[]}"#).unwrap();
-    assert_eq!(convert::read(&path).unwrap().environments[0].name, "E");
+    fs::write(&path, r#"{"name":"E","values":[]}"#).unwrap();
+    assert_eq!(
+        convert::read(&path, &Value::Null).unwrap().environments[0].name,
+        "E"
+    );
+}
+
+const OPENAPI: &str = r##"openapi: 3.0.3
+info: {title: Pets, version: 1.0.0}
+x-common: &common
+  responses: {default: {description: none}}
+servers:
+  - {url: "http://{region}.x", description: Live, variables: {region: {default: eu}}}
+paths:
+  /pets/{id}:
+    get:
+      tags: [pets]
+      summary: Get a pet
+      operationId: getPet
+      parameters:
+        - {name: id, in: path, schema: {type: integer}, example: 7}
+      responses:
+        "200": {description: OK, content: {application/json: {example: {born: 2020-01-02}}}}
+    delete:
+      summary: Remove
+      <<: *common
+security: [{key: []}]
+components:
+  securitySchemes:
+    key: {type: apiKey, in: header, name: X-Key}
+    other: {type: openIdConnect, openIdConnectUrl: http://o}
+"##;
+
+fn in_folder(files: &[(&str, &str)], options: Value) -> Result<Import, String> {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    convert::read(&dir.path().join(files[0].0), &options)
+}
+
+#[test]
+fn openapi_files() {
+    let import = convert(OPENAPI).unwrap();
+    let document = import.collection.unwrap();
+    assert_eq!(document["info"]["name"], "Pets");
+    let get = &document["items"][0]["items"][0];
+    assert_eq!(get["info"]["name"], "Get a pet");
+    assert_eq!(get["http"]["url"], "{{baseUrl}}/pets/:id");
+    assert_eq!(get["http"]["params"][0]["value"], "7");
+    let example = get["examples"][0]["response"]["body"]["data"].as_str();
+    assert!(example.unwrap().contains("2020-01-02"));
+    let remove = &document["items"][1];
+    assert_eq!(remove["http"]["method"], "DELETE");
+    assert!(remove["examples"][0]["response"]["status"].is_null());
+    assert_eq!(import.environments[0].name, "Live");
+    let variables = &import.environments[0].variables;
+    assert!(
+        variables
+            .iter()
+            .any(|v| v.name.as_deref() == Some("baseUrl"))
+    );
+    assert_eq!(
+        import.notes,
+        ["The authentication other (openIdConnect) is not imported."]
+    );
+
+    let options = json!({"groupBy": "path", "authPlacement": "collection", "requestNameSource": "operationId"});
+    let import = in_folder(&[("api.yml", OPENAPI)], options).unwrap();
+    let document = import.collection.unwrap();
+    assert_eq!(document["request"]["auth"]["type"], "apikey");
+    let text = document["items"][0].to_string();
+    assert_eq!(document["items"][0]["info"]["name"], "pets");
+    assert!(text.contains("getPet"), "{text}");
+}
+
+#[test]
+fn swagger_files() {
+    let file = json!({
+        "swagger": "2.0", "info": {"title": "Old"}, "host": "x.com", "schemes": ["https"],
+        "securityDefinitions": {"b": {"type": "basic"}},
+        "paths": {"/a": {"post": {"consumes": ["application/json"], "responses": {},
+            "parameters": [{"in": "body", "name": "b", "schema": {"$ref": "#/definitions/D"}}]}}},
+        "definitions": {"D": {"type": "object", "properties": {"n": {"type": "integer"}}}},
+    });
+    let import = convert(&file.to_string()).unwrap();
+    let document = import.collection.unwrap();
+    let body = document["items"][0]["http"]["body"]["data"].as_str();
+    assert!(body.unwrap().contains("\"n\": 0"));
+    assert!(import.notes.is_empty());
+}
+
+#[test]
+fn a_specification_can_have_more_files() {
+    let api = r##"{"openapi": "3.0.0", "info": {"title": "T"}, "paths": {
+        "/a": {"$ref": "parts/a%20b.yml#/x~1y"},
+        "/b": {"$ref": "parts/a b.yml#/none"},
+        "/c": {"$ref": "parts/none%.yml"},
+        "/d": {"$ref": "http://x/a.yml"},
+        "/e": {"$ref": "../../../../../../../../../../../../etc/hosts"},
+        "/f": {"$ref": "parts/big.yml"},
+        "/g": {"$ref": "parts"}
+    }, "components": {"schemas": {"S": {"type": "object", "properties": {"s": {"type": "string", "example": "deep"}}}}}}"##;
+    let part = r##"
+x/y:
+  post:
+    summary: From a file
+    requestBody: {content: {application/json: {schema: {$ref: "#/list"}}}}
+    responses: {}
+list:
+  type: array
+  items: {$ref: "circle.json", description: more}
+"##;
+    let circle = r##"{"type": "object", "properties": {
+        "next": {"$ref": "circle.json"}, "s": {"$ref": "../api.json#/components/schemas/S"}, "self": {"$ref": "#/loop"}
+    }, "loop": {"$ref": "#/loop"}}"##;
+    let big = " ".repeat(10 * 1024 * 1024 + 1);
+    let files = [
+        ("api.json", api),
+        ("parts/a b.yml", part),
+        ("parts/circle.json", circle),
+        ("parts/big.yml", &big),
+    ];
+    let import = in_folder(&files, Value::Null).unwrap();
+    let document = import.collection.unwrap();
+    assert_eq!(document["items"].as_array().unwrap().len(), 1);
+    let post = &document["items"][0];
+    assert_eq!(post["info"]["name"], "From a file");
+    let body = post["http"]["body"]["data"].as_str().unwrap();
+    assert!(body.contains("\"s\": \"deep\""), "{body}");
+    let notes = import.notes.join("\n");
+    for text in [
+        "parts/a b.yml#/none is not imported: the place does not exist.",
+        "parts/none%.yml is not imported: the file does not exist.",
+        "http://x/a.yml is not imported: Tern reads local files only.",
+        "etc/hosts is not imported: the file is outside the folder of the specification.",
+        "parts/big.yml is not imported: the file is larger than 10 MB.",
+        "parts is not imported: Is a directory",
+    ] {
+        assert!(notes.contains(text), "{text}\n{notes}");
+    }
+    assert_eq!(import.notes.len(), 6, "{notes}");
+}
+
+const WSDL: &str = r#"<?xml version="1.0"?>
+<definitions name="Calc" targetNamespace="urn:c" xmlns:tns="urn:c" xmlns:t="urn:t" xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+<types><xsd:schema targetNamespace="urn:c"><xsd:import namespace="urn:t" schemaLocation="../types.xsd"/><xsd:import namespace="urn:n" schemaLocation="none.xsd"/>
+<xsd:element name="Add"><xsd:complexType><xsd:sequence><xsd:element name="b" type="t:Num"/></xsd:sequence></xsd:complexType></xsd:element></xsd:schema></types>
+<message name="AddIn"><part name="p" element="tns:Add"/></message>
+<portType name="P"><operation name="Add"><input message="tns:AddIn"/></operation></portType>
+<binding name="B" type="tns:P"><soap:binding transport="http://schemas.xmlsoap.org/soap/http"/><operation name="Add"><soap:operation soapAction="urn:c/Add"/><input><soap:body use="literal"/></input></operation></binding>
+<service name="Calc"><port name="P" binding="tns:B"><soap:address location="http://x/calc"/></port></service></definitions>"#;
+
+#[test]
+fn wsdl_files() {
+    let types = r#"<schema xmlns="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t"><complexType name="Num"><sequence><element name="amount" type="decimal"/></sequence></complexType></schema>"#;
+    let files = [("service/s.wsdl", WSDL), ("types.xsd", types)];
+    let import = in_folder(&files, Value::Null).unwrap();
+    let document = import.collection.unwrap();
+    let add = &document["items"][0]["items"][0];
+    assert_eq!(add["info"]["name"], "Add");
+    assert_eq!(add["http"]["url"], "http://x/calc");
+    let body = add["http"]["body"]["data"].as_str().unwrap();
+    assert!(body.contains("<amount>"), "{body}");
+    assert_eq!(import.notes.len(), 1);
+    assert!(import.notes[0].starts_with("could not resolve schema \"none.xsd\""));
+    assert!(import.notes[0].ends_with("the file does not exist"));
+
+    assert_eq!(convert(WSDL).unwrap().notes.len(), 2);
+    for (text, message) in [("<a", "not valid XML"), ("<a/>", "No definitions")] {
+        let error = convert(text).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
 }

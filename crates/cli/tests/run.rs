@@ -1176,8 +1176,27 @@ fn an_import_runs_in_the_terminal() {
     assert!(result.out.contains("note: The scripts use functions"));
     assert!(dir.path().join("shop").is_dir());
 
+    let api = path("api.yml");
+    let text = format!(
+        "openapi: 3.0.0\ninfo: {{title: Api}}\nservers: [{{url: '{}', description: Local}}]\npaths:\n  /ok:\n    get: {{operationId: getOk, responses: {{}}}}\n",
+        server.base_url()
+    );
+    fs::write(&api, text).unwrap();
+    let options = ["--group-by", "path", "--request-name-source=operationId"];
+    let words = ["import", "openapi", "--source", &api, "--output", &out];
+    let result = tern(&[&words[..], &options].concat());
+    assert_eq!(result.code, 0, "{}", result.err);
+    let run = tern(&["run", &path("api"), "--env", "Local"]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    assert!(run.out.contains("getOk"), "{}", run.out);
+
     for (words, message) in [
         (vec!["--output", "x"], "--source is missing."),
+        (
+            vec!["--group-by", "x"],
+            "--group-by needs one of: tags, path.",
+        ),
+        (vec!["--auth-placement"], "--auth-placement needs a value."),
         (vec!["--source", "x"], "--output is missing."),
         (vec!["--source"], "--source needs a value."),
         (vec!["--other"], "Unknown argument: --other"),

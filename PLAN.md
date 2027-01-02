@@ -1936,7 +1936,7 @@ Design of target 7, run reports:
 | 5 | `feature/code-generator` | Code for a request in other languages. | Done |
 | 6 | `feature/preview` | Preview of images and HTML, and `bru.visualize`. | Done |
 | 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Done |
-| 8 | `feature/import-specifications` | Import of OpenAPI and WSDL. | Open |
+| 8 | `feature/import-specifications` | Import of OpenAPI and WSDL. | Done |
 | 9 | `feature/export` | Export to one OpenCollection file and to Postman. | Open |
 
 The design of each target is written before its code starts. The Bruno CLI 4.4.0 and the packages in it are the reference.
@@ -2067,3 +2067,18 @@ Design of target 7, import of Postman and Insomnia:
 | `a_document_becomes_a_folder` | Files, names, order, environments, secret values, and no folder after an error. |
 | `files_are_imported_in_the_window` | The button, more than one file, a workspace, the notes, and the errors. |
 | `an_import_runs_in_the_terminal` | The options, the errors, and a run of the imported requests against a test server. |
+
+Design of target 8, import of OpenAPI and WSDL:
+
+- The same button, **Import files**, and the same command, `tern import`, read OpenAPI 3.0 and 3.1, Swagger 2.0 (JSON or YAML), and WSDL. The converters are the ones of Bruno, in the same bundle. Each server of an OpenAPI file becomes an environment with `baseUrl`.
+- A specification can have more than one file. An OpenAPI file points to other files with `$ref`, and a WSDL file to schemas with `schemaLocation`. Tern reads files in the folder of the specification, and `.xsd` and `.wsdl` files in all local folders, as Bruno does. The limit is 10 MB for each file. It reads no URL.
+- A note names each file that Tern did not read. That part of the specification is then empty.
+- A date in a YAML file stays a text. Bruno writes `{}` for it in an example.
+- Bruno uses a package to follow `$ref`. It needs the class `URL`, which QuickJS does not have. Tern has its own module, `files.js`, for it.
+- `tern import openapi` has the options `--group-by tags|path`, `--auth-placement request|collection` and `--request-name-source summary|operationId|description|path` of the Bruno CLI. The window uses the first value of each option.
+
+| Test | What it checks |
+|---|---|
+| `openapi_files`, `swagger_files`, `wsdl_files` | The requests, the environments, the options, and the notes. |
+| `a_specification_can_have_more_files` | Files in the folder, files that point to files, circles, and the files that Tern does not read. |
+| `an_import_runs_in_the_terminal` | The options, and a run of the imported requests. |

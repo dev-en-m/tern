@@ -28,13 +28,19 @@ use report::{Entry, Skip, Totals};
 const PARALLEL_LIMIT: usize = 16;
 
 const USAGE: &str = "Usage: tern run <collection> [folder or request] [options]
-       tern import [postman or insomnia] --source <file> --output <folder>
+       tern import [postman, insomnia, openapi or wsdl] --source <file> --output <folder>
 
 Options of tern import:
-  --source <file>          Import this Postman or Insomnia file.
+  --source <file>          Import this Postman, Insomnia, OpenAPI or WSDL file.
   --output <folder>        Create the folder of the collection in this folder.
   --collection-name <name> Use this name for the collection.
   --env <file>             Import this Postman environment too. Can be used more than once.
+  --group-by <tags or path>
+                           Make the folders from the tags or the paths (OpenAPI).
+  --auth-placement <request or collection>
+                           Write the authentication to this place (OpenAPI).
+  --request-name-source <summary, operationId, description or path>
+                           Name the requests after this field (OpenAPI).
 
 Options of tern run:
   --env <name>             Use this environment.
