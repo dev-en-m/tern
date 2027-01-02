@@ -2112,7 +2112,7 @@ Design of target 9, export:
 | No | Branch | Target | Status |
 |---|---|---|---|
 | 1 | `feature/convert-bru` | Convert a `.bru` collection to an OpenCollection folder. | Done |
-| 1b | `feature/real-bru` | Correct the faults that large public `.bru` collections show. | Open |
+| 1b | `feature/real-bru` | Correct the faults that large public `.bru` collections show. | Done |
 | 2 | `feature/websocket` | WebSocket requests: connect, send messages, and show the messages. | Open |
 | 3 | `feature/grpc` | gRPC: unary calls, `.proto` files, server reflection, metadata and authentication. | Open |
 | 4 | `feature/grpc-streams` | gRPC: client, server and bidirectional streams, and the scripts of a call. | Open |
@@ -2164,15 +2164,17 @@ Decisions for target 5, Windows and Linux:
 
 Findings for target 1b, from a test with public collections (CyberArk, Stripe, Readwise, and the test collections of Bruno). Bruno CLI 4.4.0 sent the `.bru` files and Tern sent the converted files, to a local server:
 
-| No | Fault | Bruno | Tern |
-|---|---|---|---|
-| 1 | An environment value `200_3` without quotes | Sends `200_3` | Sends `2003` |
-| 2 | An environment value `007` or `1e3` without quotes | Sends `7` and `1000` | Sends `7.0` and `1000.0` |
-| 3 | A number of 23 digits without quotes in an environment | Reads the file | Does not run the collection |
-| 4 | A JSON body that is not valid | Sends the text | Does not send the request (38 requests in two collections) |
-| 5 | A multipart body and a `Content-Type` header of the user | Sends one header, with the boundary | Sends two headers |
-| 6 | A `.bru` file of 690 KB | Reads it in 0.8 s | Does not convert it, with the note `null` |
-| 7 | The conversion of 549 files | The parser needs 4 s | 43 s |
-| 8 | Order of a run | Folders first, then requests. Names without case | By `seq`, requests and folders together. Capitals first |
-| 9 | White space at the end of a JSON body, and the line of a removed comment | Removes it | Keeps it |
-| 10 | A query `?name` without `=` | Sends `?name` | Sends `?name=` |
+| No | Fault in Tern | Correction |
+|---|---|---|
+| 1 | An environment value `200_3` without quotes became `2003`. | `_` is not part of a number. This is a rule of YAML 1.2. |
+| 2 | `007` became `7.0`, and `1e3` became `1000.0`. | `7` and `1000`, as in Bruno. |
+| 3 | A number of 23 digits without quotes stopped the run. | It is text, with all its digits. Bruno rounds it. |
+| 4 | A JSON body that is not valid was not sent. | Tern sends the text as it is, and writes a warning in the console. Bruno sends one quoted text, which a server cannot use. |
+| 5 | A multipart body with a `Content-Type` header of the user had two headers. | One header, with the boundary. The header `application/x-www-form-urlencoded` makes a form of text fields. Other types become `multipart/form-data`. |
+| 6 | A `.bru` file of 690 KB was not converted. | The converter takes the text blocks out before the parser runs, and puts them back after it. |
+| 7 | 549 files needed 43 s. | 6 s, by the same change. |
+| 8 | The order was by `seq`, with folders and requests together and capitals first. | The order of Bruno: folders first, then requests. Names without case. **Move up** and **Move down** change places in the same group. |
+| 9 | White space at the end of a JSON body, and the line of a removed comment, stayed. | Tern removes them. |
+| 10 | The query `?name` became `?name=`. | Tern keeps `?name`. |
+
+Differences that stay: a path parameter without a value is empty in Tern, and stays `:name` in Bruno. A multipart body with the header `application/json` is a JSON list in Bruno.

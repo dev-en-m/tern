@@ -31,7 +31,7 @@ const USAGE: &str = "Usage: tern run <collection> [folder or request] [options]
        tern import [bru, opencollection, postman, insomnia, openapi or wsdl] --source <file or folder> --output <folder>
 
 Options of tern import:
-  --source <file>          Import this Postman, Insomnia, OpenAPI or WSDL file.
+  --source <file>          Import this file, or this folder with bruno.json.
   --output <folder>        Create the folder of the collection in this folder.
   --collection-name <name> Use this name for the collection.
   --env <file>             Import this Postman environment too. Can be used more than once.

@@ -340,3 +340,30 @@ fn encode_url_comes_from_the_settings() {
     assert!(Options::new(Default::default(), Some(&settings)).encode_url);
     assert!(!Options::new(Default::default(), None).encode_url);
 }
+
+#[test]
+fn a_query_name_without_a_value_keeps_its_form() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.path("/r")
+            .is_true(|request| request.uri().query() == Some("members&a%20b&kind=&x=1"));
+        then.status(200);
+    });
+    let param =
+        |name: &str, value: &str| format!("  - {{name: {name}, value: '{value}', type: query}}\n");
+    let params = [("members", ""), ("a b", ""), ("kind", ""), ("x", "1")];
+    let params: String = params.iter().map(|(n, v)| param(n, v)).collect();
+    let yaml = format!(
+        "url: {}/r?members&a%20b&kind=&x=1\nparams:\n{params}",
+        server.base_url()
+    );
+    let http = details(&yaml);
+    for encode_url in [true, false] {
+        let options = Options {
+            encode_url,
+            ..timeout(TIMEOUT)
+        };
+        send(&http, Path::new("."), &options).unwrap();
+    }
+    mock.assert_calls(2);
+}

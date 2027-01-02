@@ -2,6 +2,30 @@ import jsyaml from "js-yaml";
 
 const ENVIRONMENT = /^environments\/([^/]+)\.bru$/;
 
+const BLOCK = /^((?:body|body:json|body:text|body:xml|body:sparql|body:graphql|body:graphql:vars|script:pre-request|script:post-response|tests|docs)[ \t]*\{(?:\r?\n)+)([^}][^]*?)(?=\r?\n\})/gm;
+const MARK = "\ue000";
+
+const restore = (value, texts) => {
+  for (const [key, item] of Object.entries(value ?? {})) {
+    if (texts.has(item)) value[key] = texts.get(item);
+    else if (typeof item === "object") restore(item, texts);
+  }
+  return value;
+};
+
+const withoutBlocks = async (text, parse) => {
+  if (text.includes(MARK)) return parse(text);
+  const { outdentString } = require("./node_modules/@usebruno/lang/v2/src/utils.js");
+  const texts = new Map();
+  const short = text.replace(BLOCK, (block, start, content) => {
+    if (content.length < 40) return block;
+    const mark = `${MARK}${texts.size}`;
+    texts.set(mark, outdentString(content));
+    return `${start}  ${mark}`;
+  });
+  return restore(await parse(short), texts);
+};
+
 const withNewProxy = (config) => {
   const { proxy } = config;
   if (!proxy || "inherit" in proxy || !("enabled" in proxy)) return config;
@@ -31,15 +55,15 @@ export const fromBru = async (config, files) => {
       return yml.stringifyYmlEnvironment(json);
     }
     if (!path.endsWith("/folder.bru")) {
-      const item = bru.parseBruRequest(text);
+      const item = await withoutBlocks(text, bru.parseBruRequest);
       return yml.stringifyYmlItem({ ...item, settings: { encodeUrl: false, ...item.settings } });
     }
-    const folder = await bru.parseBruCollection(text);
+    const folder = await withoutBlocks(text, bru.parseBruCollection);
     return yml.stringifyYmlFolder({ ...folder, meta: { ...folder.meta, name: folder.meta?.name ?? path.split("/").at(-2) } });
   };
   for (const [path, text] of files) {
     try {
-      if (path === "collection.bru") root = await bru.parseBruCollection(text);
+      if (path === "collection.bru") root = await withoutBlocks(text, bru.parseBruCollection);
       else results.push([path.replace(/((^|\/)opencollection)?\.bru$/, (_, name) => `${name ? `${name}-2` : ""}.yml`), await convert(path, text)]);
     } catch (error) {
       const lines = String(error?.message ?? error).trim().split("\n");

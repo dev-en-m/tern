@@ -690,3 +690,54 @@ fn broken_bru_folders() {
     let store = collection::MemoryStore::default();
     assert!(environment.save(dir.path(), &store).is_err());
 }
+
+#[test]
+fn large_bru_blocks_are_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old");
+    fs::create_dir(&old).unwrap();
+    let line = "    \"name\": \"a { b } 'c'\",\n";
+    let large = line.repeat(30_000);
+    let text = |body: &str| {
+        format!(
+            "meta {{\n  name: R\n  type: http\n}}\n\npost {{\n  url: http://x\n  body: json\n}}\n\nbody:json {{\n{body}\n}}\n\ntests {{\n  test('a', () => {{\n    expect(1).to.equal(1);\n  }});\n}}\n"
+        )
+    };
+    fs::write(old.join("bruno.json"), "{\"name\": \"Large\"}").unwrap();
+    fs::write(old.join("large.bru"), text(&format!("  {{\n{large}  }}"))).unwrap();
+    fs::write(
+        old.join("windows.bru"),
+        text(&format!("  {{\n{}  }}", line.repeat(3))).replace('\n', "\r\n"),
+    )
+    .unwrap();
+    fs::write(
+        old.join("mark.bru"),
+        text("  {\"mark\": \"\u{e000}0\", \"more\": \"0123456789012345678901234567890\"}"),
+    )
+    .unwrap();
+
+    let import = convert::read(&old, &Value::Null).unwrap();
+    assert!(import.notes.is_empty(), "{:?}", import.notes);
+    let root = import
+        .save(dir.path(), &collection::MemoryStore::default())
+        .unwrap();
+    let request = |name: &str| {
+        let file = collection::load_request(&root.join(name)).unwrap();
+        let code = file.runtime.as_ref().unwrap().scripts[0].code.clone();
+        assert_eq!(code, "test('a', () => {\n  expect(1).to.equal(1);\n});");
+        match file.http.unwrap().body {
+            Some(collection::BodyField::Known(collection::Body::Json { data })) => data,
+            other => panic!("{other:?}"),
+        }
+    };
+    let outdented = line.strip_prefix("  ").unwrap();
+    assert_eq!(
+        request("large.yml"),
+        format!("{{\n{}}}", outdented.repeat(30_000))
+    );
+    assert_eq!(
+        request("windows.yml"),
+        format!("{{\n{}}}", outdented.repeat(3))
+    );
+    assert!(request("mark.yml").contains("\u{e000}0"));
+}
