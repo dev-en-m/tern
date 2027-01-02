@@ -8,6 +8,8 @@ use collection::{
     Auth, AuthField, Body, BodyField, FileEntry, GraphqlBody, HttpDetails, KeyValue,
     MultipartEntry, MultipartKind, MultipartValue, ParamKind, Placement, Settings,
 };
+use encoding_rs::{Encoding, UTF_8};
+use hyper::ext::ReasonPhrase;
 use reqwest::Url;
 use reqwest::blocking::RequestBuilder;
 use reqwest::blocking::multipart::{Form, Part};
@@ -237,6 +239,23 @@ pub struct Response {
     pub body: Vec<u8>,
     pub content_type: Option<String>,
     pub cookies: Vec<CookieRow>,
+}
+
+impl Response {
+    pub fn text(&self) -> String {
+        self.text_of(&self.body)
+    }
+
+    pub fn text_of(&self, bytes: &[u8]) -> String {
+        let kind = self.content_type.as_deref().unwrap_or_default();
+        let charset = kind.split(';').find_map(|part| {
+            let (name, value) = part.split_once('=')?;
+            let is_charset = name.trim().eq_ignore_ascii_case("charset");
+            is_charset.then(|| value.trim().trim_matches('"'))
+        });
+        let encoding = charset.and_then(|name| Encoding::for_label(name.as_bytes()));
+        encoding.unwrap_or(UTF_8).decode(bytes).0.into_owned()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -484,15 +503,24 @@ fn part_values(entry: &MultipartEntry) -> &[String] {
     }
 }
 
+fn form_name(text: &str) -> String {
+    text.replace('"', "%22")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
 fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, EngineError> {
-    let mut form = Form::new();
+    let mut form = Form::new().percent_encode_noop();
     for entry in entries.iter().filter(|e| enabled(e.disabled)) {
         for value in part_values(entry) {
             let mut part = match entry.kind {
                 MultipartKind::Text => Part::text(value.clone()),
                 MultipartKind::File => {
                     let path = base_dir.join(value);
-                    Part::file(&path).map_err(|_| EngineError::FileNotFound(path.clone()))?
+                    let part = Part::file(&path);
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    part.map_err(|_| EngineError::FileNotFound(path.clone()))?
+                        .file_name(form_name(&name))
                 }
             };
             if let Some(content_type) = entry.content_type.as_ref().filter(|t| !t.is_empty()) {
@@ -500,7 +528,7 @@ fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, Engine
                     .mime_str(content_type)
                     .map_err(|e| EngineError::Request(describe(e)))?;
             }
-            form = form.part(entry.name.clone(), part);
+            form = form.part(form_name(&entry.name), part);
         }
     }
     Ok(form)
@@ -546,6 +574,28 @@ fn target(url: &Url) -> String {
     }
 }
 
+fn path_segment(segment: &str, value: impl Fn(&str) -> Option<String>) -> String {
+    if let Some(name) = segment.strip_prefix(':') {
+        return value(name).unwrap_or_else(|| segment.to_string());
+    }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let call = segment.strip_suffix(')').and_then(|s| s.split_once('('));
+    if !call.is_some_and(|(name, _)| name.chars().all(|c| word(c) || ".-".contains(c))) {
+        return segment.to_string();
+    }
+    let mut parts = segment.split(':');
+    let mut text = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let (name, rest) = part.split_at(part.find(|c| !word(c)).unwrap_or(part.len()));
+        match value(name).filter(|value| !value.is_empty()) {
+            Some(value) => text += &value,
+            None => text += &format!(":{name}"),
+        }
+        text += rest;
+    }
+    text
+}
+
 fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
     let raw = http.url.as_deref().unwrap_or_default().trim();
     if raw.is_empty() {
@@ -562,14 +612,12 @@ fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
         .path()
         .split('/')
         .map(|segment| {
-            segment
-                .strip_prefix(':')
-                .and_then(|name| {
-                    http.params.iter().find(|p| {
-                        p.kind == ParamKind::Path && p.name == name && enabled(p.disabled)
-                    })
-                })
-                .map_or_else(|| segment.to_string(), |p| p.value.clone())
+            path_segment(segment, |name| {
+                let mut params = http.params.iter();
+                let param = params
+                    .find(|p| p.kind == ParamKind::Path && p.name == name && enabled(p.disabled));
+                param.map(|p| p.value.clone())
+            })
         })
         .collect();
     url.set_path(&path.join("/"));
@@ -673,7 +721,12 @@ pub fn send(
     let headers = sent::texts(response.headers());
     let mut result = Response {
         status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or_default().to_string(),
+        status_text: match response.extensions().get::<ReasonPhrase>() {
+            Some(reason) if !reason.as_bytes().is_empty() => {
+                String::from_utf8_lossy(reason.as_bytes()).into_owned()
+            }
+            _ => status.canonical_reason().unwrap_or_default().to_string(),
+        },
         url: response.url().to_string(),
         duration: start.elapsed(),
         size_bytes: 0,
@@ -773,21 +826,31 @@ fn request_error(e: reqwest::Error) -> EngineError {
     }
 }
 
+fn one_line(text: &str) -> Vec<u8> {
+    let text = text.replace(['\r', '\n'], "");
+    let latin: Result<_, _> = text.chars().map(u8::try_from).collect();
+    latin.unwrap_or_else(|_| text.into_bytes())
+}
+
 fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> RequestBuilder {
-    for header in http.headers.iter().filter(|h| enabled(h.disabled)) {
-        request = request.header(&header.name, &header.value);
+    let headers = http.headers.iter().filter(|h| enabled(h.disabled));
+    for header in headers.filter(|h| !h.name.trim().is_empty()) {
+        request = request.header(&header.name, one_line(&header.value));
     }
     if let Some(AuthField::Known(auth)) = &http.auth {
         request = match auth {
             Auth::Basic { username, password } => {
                 request.basic_auth(username.as_deref().unwrap_or_default(), password.as_deref())
             }
-            Auth::Bearer { token } => request.bearer_auth(token.as_deref().unwrap_or_default()),
+            Auth::Bearer { token } => {
+                let token = token.as_deref().unwrap_or_default().trim_end();
+                request.bearer_auth(token)
+            }
             Auth::Apikey {
                 key: Some(key),
                 value,
                 placement: None | Some(Placement::Header),
-            } => request.header(key, value.as_deref().unwrap_or_default()),
+            } => request.header(key, one_line(value.as_deref().unwrap_or_default())),
             _ => request,
         };
     }

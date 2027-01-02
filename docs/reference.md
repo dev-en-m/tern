@@ -114,8 +114,11 @@ Tern opens files with these items without an error and keeps them when it saves.
 - An import does not run the scripts of a file. They run when you send a request. Look at the scripts of a collection from another person before you send its requests.
 - **Open in browser** writes the page to the file `tern-preview.html` in the temporary folder of your user. The next page replaces it.
 - An example keeps the headers and the body of a response as plain text in the `.yml` file. They can hold secret values. Remove them, for example a `set-cookie` header, before you save the request.
+- Tern reads a request file when you open the collection. When another program changes the file after that, **Save** does not write over it. Open the collection again to read the new file.
+- Without a selected global environment, `bru.setGlobalEnvVar()` changes the value for the current request and for the next requests of a run. Tern does not save it.
+- Digest authentication does not support `auth-int`.
 - OAuth 2 tokens stay in memory only. Tern gets a new token after a restart.
-- Scripts run in an embedded JavaScript engine (QuickJS) with no direct access to the file system or the network. Through Tern, a script can load files of the collection, send requests to any address, and read and change the cookies. A script stops after 5 seconds, without the time of `bru.sleep` and of its requests, and can use at most 64 MB of memory.
+- Scripts run in an embedded JavaScript engine (QuickJS) with no direct access to the file system or the network. Through Tern, a script can load files of the collection, send requests to any address, and read and change the cookies. A script stops after 5 seconds, without the time of `bru.sleep` and of its requests, and can use at most 64 MB of memory, plus 32 times the size of the request and response bodies. `setTimeout` is available, and its waits count as `bru.sleep`: 60 seconds at most in total.
 - A script can read and change the request, the variables, and the environment. Open only collections that you trust.
 
 ## Command line

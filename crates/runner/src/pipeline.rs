@@ -163,7 +163,7 @@ fn to_response(response: &engine::Response) -> script::Response {
         status_text: response.status_text.clone(),
         url: response.url.clone(),
         headers: response.headers.clone(),
-        body: String::from_utf8_lossy(&response.body).into_owned(),
+        body: response.text(),
         bytes: response.body.as_slice().into(),
         time_ms: response.duration.as_millis() as u64,
         size: response.size_bytes,

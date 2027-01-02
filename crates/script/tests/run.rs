@@ -169,7 +169,7 @@ fn variables_are_checked_listed_and_deleted() {
             "bru.interpolate('{{team}} {{over}}'), bru.getEnvVar('over')",
             &mut c
         ),
-        "low/t own "
+        "low/t own undefined"
     );
 }
 
@@ -336,14 +336,7 @@ fn endless_script_stops() {
 
 #[test]
 fn no_file_or_network_access() {
-    for name in [
-        "fetch",
-        "process",
-        "XMLHttpRequest",
-        "std",
-        "os",
-        "setTimeout",
-    ] {
+    for name in ["fetch", "process", "XMLHttpRequest", "std", "os"] {
         let mut c = context();
         ok(&format!("bru.setVar('t', typeof {name})"), &mut c);
         assert_eq!(c.scopes.runtime["t"], "undefined", "{name}");
@@ -506,7 +499,7 @@ fn header_lists() {
     let mut c = answered();
     c.request.headers = vec![("A".into(), "1".into()), ("b".into(), "2".into())];
     for (code, expected) in [
-        ("l.get('a'), l.get('x')", "1 "),
+        ("l.get('a'), l.get('x')", "1 undefined"),
         ("l.one('B')", r#"{"key":"b","value":"2"}"#),
         ("l.idx(1).key, l.count()", "b 2"),
         (
@@ -1028,7 +1021,7 @@ fn scripts_use_the_iteration() {
     let code = "const d = bru.runner.iterationData; bru.runner.iterationIndex, bru.runner.totalIterations, d.get()";
     let (setup, values) = code.split_once("; ").unwrap();
     ok(&format!("{setup}; console.log({values})"), &mut c);
-    assert_eq!(c.console.pop().unwrap().text, "  {}");
+    assert_eq!(c.console.pop().unwrap().text, "undefined undefined {}");
     c.info.iteration = Some((1, 3));
     c.scopes.iteration = map([("a", json!("row")), ("n", json!(2))]);
     ok(
@@ -1063,16 +1056,72 @@ fn scripts_use_global_variables() {
     let code = "bru.deleteAllGlobalEnvVars(), Object.keys(bru.getAllGlobalEnvVars()).length";
     assert!(log(code, &mut c).ends_with('0'));
     c.scopes.global = None;
-    let error = run("bru.setGlobalEnvVar('n', 1)", &mut c).unwrap_err();
-    let text = error.message;
-    assert!(
-        text.contains("No global environment is selected."),
-        "{text}"
-    );
+    let code = "bru.setGlobalEnvVar('n', 1), bru.getGlobalEnvVar('n'), bru.interpolate('{{n}}')";
+    assert_eq!(log(code, &mut c).trim(), "undefined 1 1");
+    assert_eq!(log("bru.getGlobalEnvVar('n')", &mut c), "1");
     let error = run("bru.setEnvVar('n', 1)", &mut {
         c.scopes.environment = None;
         c
     });
     let text = error.unwrap_err().message;
     assert!(text.contains("No environment is selected."), "{text}");
+}
+
+#[test]
+fn console_shows_every_value() {
+    let code = "undefined, null, 10n, { a: 1n }, new TypeError('bad'), Symbol('s'), ((o) => (o.o = o))({}), Math.max, NaN";
+    let text = log(code, &mut context());
+    assert!(
+        text.starts_with(
+            r#"undefined null 10n {"a":"1n"} TypeError: bad Symbol(s) [object Object] function max() {"#
+        ),
+        "{text}"
+    );
+    assert!(text.ends_with("NaN"), "{text}");
+}
+
+#[test]
+fn timers_run_in_order() {
+    let mut c = context();
+    let start = Instant::now();
+    ok(
+        "setTimeout((a) => console.log('late', a), 60, 'x'); const gone = setTimeout(() => console.log('gone')); clearTimeout(gone); clearTimeout(99); setTimeout(() => { console.log('soon'); throw new Error('bad'); }, 5); await new Promise((done) => setTimeout(done, 20)); console.log('end')",
+        &mut c,
+    );
+    assert!(start.elapsed() >= Duration::from_millis(60));
+    let lines: Vec<_> = c.console.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(lines, ["soon", "Error: bad", "end", "late x"]);
+    assert_eq!(c.console[1].level, Level::Error);
+}
+
+#[test]
+fn timers_have_limits() {
+    let mut c = context();
+    ok("setTimeout(() => {}, 61000)", &mut c);
+    assert_eq!(
+        c.console[0].text,
+        "Error: The script waits longer than 60 seconds."
+    );
+    let code = "const again = () => setTimeout(again); again();";
+    let error = run_with_limit(code, &mut context(), Duration::from_millis(200)).unwrap_err();
+    assert_eq!(error.message, "The script ran longer than 0.2 seconds.");
+}
+
+#[test]
+fn large_responses_reach_the_script() {
+    let row = r#"{"id":1,"name":"user","text":"Lorem ipsum dolor sit amet, consectetur"},"#;
+    let body = format!("[{}{{}}]", row.repeat(200_000));
+    let mut c = context();
+    let response = c.response.insert(response());
+    response.body = body.clone();
+    ok("bru.setVar('n', res.getBody().length)", &mut c);
+    assert_eq!(c.scopes.runtime["n"], json!(200_001));
+    assert_eq!(c.response.unwrap().body, body);
+}
+
+#[test]
+fn a_full_memory_is_an_error() {
+    let code = "globalThis.keep = []; for (;;) keep.push(new Array(1000).fill(1))";
+    let error = run(code, &mut context()).unwrap_err();
+    assert!(error.message.contains("memory"), "{}", error.message);
 }

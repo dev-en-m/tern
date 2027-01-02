@@ -2178,3 +2178,22 @@ Findings for target 1b, from a test with public collections (CyberArk, Stripe, R
 | 10 | The query `?name` became `?name=`. | Tern keeps `?name`. |
 
 Differences that stay: a path parameter without a value is empty in Tern, and stays `:name` in Bruno. A multipart body with the header `application/json` is a JSON list in Bruno.
+
+Findings of the full test (target 1c, branch `feature/full-test`). The test sent 212 unusual requests and scripts with Tern and with the Bruno CLI 4.4.0, imported 274 public files, saved and exported all their requests, used public sign-in and TLS test servers, and used the window with large and broken responses:
+
+| No | Fault in Tern | Correction |
+|---|---|---|
+| 1 | A JSON response of about 10 MB stopped `tern run` with a crash when the request had a script or a test. The window lost the response. | The memory limit of a script is 64 MB plus 32 times the size of the bodies. A full memory is a script error. |
+| 2 | Responses with `gzip`, `deflate` or `br` were not readable. | Tern accepts and reads the three formats. |
+| 3 | The character set of a response was ignored. | Tern uses the `charset` of the content type, and a byte order mark. |
+| 4 | A header value with other characters than ASCII, or with a line end, stopped the request. | Latin-1 as in Bruno, UTF-8 for other characters. Line ends are removed. |
+| 5 | A header row without a name stopped the request. | The row is ignored. |
+| 6 | Multipart names such as `prénom` were sent as `name*=`, which most servers do not read. | The name is sent as UTF-8, as browsers and Bruno do. |
+| 7 | The path parameter in `Users(':id')` was not replaced. | It is replaced, by the rules of Bruno for OData. |
+| 8 | A status text such as `200 Fine` became `200 OK`. | Tern shows the text of the server. |
+| 9 | `bru.setGlobalEnvVar` without a selected global environment stopped the request. | The value is for the current request, and for the next requests of a run. Tern does not save it. |
+| 10 | Scripts had no `setTimeout` and `clearTimeout`. | They have both. Tern waits for the timers, 60 seconds at most in total. |
+| 11 | `console.log` stopped the script for a BigInt or a circular object. `undefined` was empty and an error was `{}`. | It shows all values. |
+| 12 | **Save** wrote over a file that another program changed, for example after `git pull`. | Tern does not save, and says why. After **Open collection** on the same folder, the next save writes the file. |
+
+Differences that stay: Tern does not send `Authorization` to another host after a redirect. Too many redirects and a missing body file are errors. `auth-int` of Digest is not supported. `bru.setVar` with a circular object is an error.
