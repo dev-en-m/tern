@@ -74,7 +74,7 @@ fn a_collection_finds_its_workspace() {
     assert_eq!(scopes.texts()["b"], "5");
     scopes.global = None;
     all.apply(&mut scopes);
-    assert_eq!(scopes.global, None);
+    assert_eq!(scopes.global, Some([("b".to_string(), json!(5))].into()));
 }
 
 #[test]

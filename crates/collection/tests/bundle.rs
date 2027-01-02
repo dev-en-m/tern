@@ -193,12 +193,14 @@ fn a_folder_becomes_a_document() {
         })
     );
     let items = exported["items"].as_array().unwrap();
-    assert_eq!(items[..3], document["items"].as_array().unwrap()[..3]);
     assert_eq!(
-        items[3..],
+        items[..],
         [
-            json!({"info": {"name": "bare", "type": "websocket"}, "websocket": {"url": "ws://x"}}),
+            document["items"][0].clone(),
             json!({"info": {"name": "plain", "type": "folder"}, "items": []}),
+            document["items"][1].clone(),
+            document["items"][2].clone(),
+            json!({"info": {"name": "bare", "type": "websocket"}, "websocket": {"url": "ws://x"}}),
             json!({"info": {"name": "-..-lib.js", "type": "script"}, "script": "a();"}),
             json!({"info": {"name": "script.js", "type": "script"}, "script": "b();"}),
         ]

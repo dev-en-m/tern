@@ -8,6 +8,8 @@ use collection::{
     Auth, AuthField, Body, BodyField, FileEntry, GraphqlBody, HttpDetails, KeyValue,
     MultipartEntry, MultipartKind, MultipartValue, ParamKind, Placement, Settings,
 };
+use encoding_rs::{Encoding, UTF_8};
+use hyper::ext::ReasonPhrase;
 use reqwest::Url;
 use reqwest::blocking::RequestBuilder;
 use reqwest::blocking::multipart::{Form, Part};
@@ -239,6 +241,23 @@ pub struct Response {
     pub cookies: Vec<CookieRow>,
 }
 
+impl Response {
+    pub fn text(&self) -> String {
+        self.text_of(&self.body)
+    }
+
+    pub fn text_of(&self, bytes: &[u8]) -> String {
+        let kind = self.content_type.as_deref().unwrap_or_default();
+        let charset = kind.split(';').find_map(|part| {
+            let (name, value) = part.split_once('=')?;
+            let is_charset = name.trim().eq_ignore_ascii_case("charset");
+            is_charset.then(|| value.trim().trim_matches('"'))
+        });
+        let encoding = charset.and_then(|name| Encoding::for_label(name.as_bytes()));
+        encoding.unwrap_or(UTF_8).decode(bytes).0.into_owned()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CookieRow {
     pub name: String,
@@ -299,8 +318,6 @@ pub enum EngineError {
     Timeout,
     #[error("The request failed: {0}")]
     Request(String),
-    #[error("The JSON body is not valid: {0}")]
-    InvalidJson(String),
     #[error("The GraphQL variables are not valid JSON: {0}")]
     InvalidVariables(String),
     #[error("The file was not found: {0}")]
@@ -330,13 +347,21 @@ pub fn strip_json_comments(text: &str) -> String {
     while let Some(start) = rest.find(['"', '/']) {
         let (head, tail) = rest.split_at(start);
         out.push_str(head);
-        let end = if tail.starts_with("//") {
-            tail.find('\n').unwrap_or(tail.len())
-        } else if let Some(length) = tail.strip_prefix("/*").and_then(|t| t.find("*/")) {
-            let end = length + 4;
-            out.push(' ');
-            out.extend(tail[..end].chars().filter(|c| *c == '\n'));
-            end
+        let comment = if tail.starts_with("//") {
+            Some(tail.find('\n').unwrap_or(tail.len()))
+        } else {
+            let text = tail.strip_prefix("/*");
+            text.and_then(|t| t.find("*/")).map(|length| length + 4)
+        };
+        let end = if let Some(end) = comment {
+            let line = out.rfind('\n').map_or(0, |at| at + 1);
+            let is_alone = out[line..].trim().is_empty();
+            let after = tail[end..].find('\n').map(|at| end + at + 1);
+            let after = after.filter(|next| is_alone && tail[end..*next].trim().is_empty());
+            if is_alone {
+                out.truncate(line);
+            }
+            after.unwrap_or(end)
         } else {
             let end = if tail.starts_with('"') {
                 string_end(tail)
@@ -349,6 +374,14 @@ pub fn strip_json_comments(text: &str) -> String {
         rest = &tail[end..];
     }
     out + rest
+}
+
+fn json_body(data: &str) -> String {
+    let data = strip_json_comments(data);
+    match serde_json::from_str::<serde_json::Value>(&data) {
+        Ok(_) => data.trim().to_string(),
+        Err(_) => data,
+    }
 }
 
 fn string_end(text: &str) -> usize {
@@ -401,12 +434,10 @@ fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> 
     };
     Ok(match body {
         Body::Json { data } => {
-            let data = strip_json_comments(data);
+            let data = json_body(data);
             if data.trim().is_empty() {
                 return Ok(Payload::Empty);
             }
-            serde_json::from_str::<serde_json::Value>(&data)
-                .map_err(|e| EngineError::InvalidJson(e.to_string()))?;
             Payload::Raw(data.into(), "application/json")
         }
         Body::Text { data } => Payload::Raw(data.clone().into(), "text/plain"),
@@ -433,8 +464,36 @@ fn payload(http: &HttpDetails, base_dir: &Path) -> Result<Payload, EngineError> 
                 .map(|e| (e.name.clone(), e.value.clone()))
                 .collect(),
         ),
+        Body::MultipartForm { data }
+            if own_type(http).is_some_and(|kind| kind.starts_with(FORM_TYPE))
+                && data.iter().all(|e| matches!(e.kind, MultipartKind::Text)) =>
+        {
+            let pairs = data.iter().filter(|e| enabled(e.disabled)).flat_map(|e| {
+                let values = part_values(e).iter();
+                values.map(|value| (e.name.clone(), value.clone()))
+            });
+            Payload::Form(pairs.collect())
+        }
         Body::MultipartForm { data } => Payload::Multipart(multipart(data, base_dir)?),
     })
+}
+
+const FORM_TYPE: &str = "application/x-www-form-urlencoded";
+
+fn own_type(http: &HttpDetails) -> Option<String> {
+    let mut headers = http.headers.iter().filter(|h| enabled(h.disabled));
+    let header = headers.find(|h| h.name.eq_ignore_ascii_case("content-type"))?;
+    Some(header.value.trim().to_lowercase())
+}
+
+fn multipart_type(http: &HttpDetails, boundary: &str) -> String {
+    let own = own_type(http).filter(|kind| kind.starts_with("multipart/"));
+    let own = own.unwrap_or_else(|| "multipart/form-data".into());
+    let parts = own.split(';').map(str::trim);
+    let mut parts: Vec<&str> = parts.filter(|p| !p.starts_with("boundary=")).collect();
+    let boundary = format!("boundary={boundary}");
+    parts.push(&boundary);
+    parts.join("; ")
 }
 
 fn part_values(entry: &MultipartEntry) -> &[String] {
@@ -444,15 +503,24 @@ fn part_values(entry: &MultipartEntry) -> &[String] {
     }
 }
 
+fn form_name(text: &str) -> String {
+    text.replace('"', "%22")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
 fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, EngineError> {
-    let mut form = Form::new();
+    let mut form = Form::new().percent_encode_noop();
     for entry in entries.iter().filter(|e| enabled(e.disabled)) {
         for value in part_values(entry) {
             let mut part = match entry.kind {
                 MultipartKind::Text => Part::text(value.clone()),
                 MultipartKind::File => {
                     let path = base_dir.join(value);
-                    Part::file(&path).map_err(|_| EngineError::FileNotFound(path.clone()))?
+                    let part = Part::file(&path);
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    part.map_err(|_| EngineError::FileNotFound(path.clone()))?
+                        .file_name(form_name(&name))
                 }
             };
             if let Some(content_type) = entry.content_type.as_ref().filter(|t| !t.is_empty()) {
@@ -460,7 +528,7 @@ fn multipart(entries: &[MultipartEntry], base_dir: &Path) -> Result<Form, Engine
                     .mime_str(content_type)
                     .map_err(|e| EngineError::Request(describe(e)))?;
             }
-            form = form.part(entry.name.clone(), part);
+            form = form.part(form_name(&entry.name), part);
         }
     }
     Ok(form)
@@ -506,6 +574,28 @@ fn target(url: &Url) -> String {
     }
 }
 
+fn path_segment(segment: &str, value: impl Fn(&str) -> Option<String>) -> String {
+    if let Some(name) = segment.strip_prefix(':') {
+        return value(name).unwrap_or_else(|| segment.to_string());
+    }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let call = segment.strip_suffix(')').and_then(|s| s.split_once('('));
+    if !call.is_some_and(|(name, _)| name.chars().all(|c| word(c) || ".-".contains(c))) {
+        return segment.to_string();
+    }
+    let mut parts = segment.split(':');
+    let mut text = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let (name, rest) = part.split_at(part.find(|c| !word(c)).unwrap_or(part.len()));
+        match value(name).filter(|value| !value.is_empty()) {
+            Some(value) => text += &value,
+            None => text += &format!(":{name}"),
+        }
+        text += rest;
+    }
+    text
+}
+
 fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
     let raw = http.url.as_deref().unwrap_or_default().trim();
     if raw.is_empty() {
@@ -522,14 +612,12 @@ fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
         .path()
         .split('/')
         .map(|segment| {
-            segment
-                .strip_prefix(':')
-                .and_then(|name| {
-                    http.params.iter().find(|p| {
-                        p.kind == ParamKind::Path && p.name == name && enabled(p.disabled)
-                    })
-                })
-                .map_or_else(|| segment.to_string(), |p| p.value.clone())
+            path_segment(segment, |name| {
+                let mut params = http.params.iter();
+                let param = params
+                    .find(|p| p.kind == ParamKind::Path && p.name == name && enabled(p.disabled));
+                param.map(|p| p.value.clone())
+            })
         })
         .collect();
     url.set_path(&path.join("/"));
@@ -547,10 +635,17 @@ fn build_url(http: &HttpDetails, encode: bool) -> Result<Url, EngineError> {
                 text.to_string()
             }
         };
+        let bare = |name: &str| {
+            let mut names = url.query().unwrap_or_default().split('&');
+            names.any(|text| text == name || text == component(name))
+        };
         let text: Vec<String> = query
             .into_iter()
             .filter(|p| enabled(p.disabled))
-            .map(|p| format!("{}={}", part(&p.name), part(&p.value)))
+            .map(|p| match part(&p.name) {
+                name if p.value.is_empty() && bare(&p.name) => name,
+                name => format!("{name}={}", part(&p.value)),
+            })
             .collect();
         url.set_query(Some(&text.join("&")));
     }
@@ -626,7 +721,12 @@ pub fn send(
     let headers = sent::texts(response.headers());
     let mut result = Response {
         status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or_default().to_string(),
+        status_text: match response.extensions().get::<ReasonPhrase>() {
+            Some(reason) if !reason.as_bytes().is_empty() => {
+                String::from_utf8_lossy(reason.as_bytes()).into_owned()
+            }
+            _ => status.canonical_reason().unwrap_or_default().to_string(),
+        },
         url: response.url().to_string(),
         duration: start.elapsed(),
         size_bytes: 0,
@@ -654,20 +754,24 @@ fn exchange(
     base_dir: &Path,
     options: &Options,
 ) -> Result<reqwest::blocking::Response, EngineError> {
-    let has_content_type = http
-        .headers
-        .iter()
-        .any(|h| enabled(h.disabled) && h.name.eq_ignore_ascii_case("content-type"));
+    let has_content_type = own_type(http).is_some();
     let request = with_headers_and_auth(request, http);
+    let mut kind = None;
     let request = match payload(http, base_dir)? {
         Payload::Empty => request,
         Payload::Raw(data, _) if has_content_type => request.body(data),
         Payload::Raw(data, content_type) => request.header(CONTENT_TYPE, content_type).body(data),
         Payload::Form(pairs) => request.form(&pairs),
-        Payload::Multipart(form) => request.multipart(form),
+        Payload::Multipart(form) => {
+            kind = Some(multipart_type(http, form.boundary()));
+            request.multipart(form)
+        }
     };
     let (client, request) = request.build_split();
     let mut request = request.map_err(request_error)?;
+    if let Some(kind) = kind.and_then(|kind| kind.parse().ok()) {
+        request.headers_mut().insert(CONTENT_TYPE, kind);
+    }
     signed::sign(http, &mut request, base_dir, &options.aws_files)?;
     if let Some(slot) = &options.sent {
         *slot.lock().unwrap() = Some(Sent::new(&request, http));
@@ -722,21 +826,31 @@ fn request_error(e: reqwest::Error) -> EngineError {
     }
 }
 
+fn one_line(text: &str) -> Vec<u8> {
+    let text = text.replace(['\r', '\n'], "");
+    let latin: Result<_, _> = text.chars().map(u8::try_from).collect();
+    latin.unwrap_or_else(|_| text.into_bytes())
+}
+
 fn with_headers_and_auth(mut request: RequestBuilder, http: &HttpDetails) -> RequestBuilder {
-    for header in http.headers.iter().filter(|h| enabled(h.disabled)) {
-        request = request.header(&header.name, &header.value);
+    let headers = http.headers.iter().filter(|h| enabled(h.disabled));
+    for header in headers.filter(|h| !h.name.trim().is_empty()) {
+        request = request.header(&header.name, one_line(&header.value));
     }
     if let Some(AuthField::Known(auth)) = &http.auth {
         request = match auth {
             Auth::Basic { username, password } => {
                 request.basic_auth(username.as_deref().unwrap_or_default(), password.as_deref())
             }
-            Auth::Bearer { token } => request.bearer_auth(token.as_deref().unwrap_or_default()),
+            Auth::Bearer { token } => {
+                let token = token.as_deref().unwrap_or_default().trim_end();
+                request.bearer_auth(token)
+            }
             Auth::Apikey {
                 key: Some(key),
                 value,
                 placement: None | Some(Placement::Header),
-            } => request.header(key, value.as_deref().unwrap_or_default()),
+            } => request.header(key, one_line(value.as_deref().unwrap_or_default())),
             _ => request,
         };
     }

@@ -598,6 +598,8 @@ Use the `Swatinem/rust-cache` action to make builds faster. Add the status badge
 8. Architecture: the diagram from section 3.2 and one sentence for each crate.
 9. Compatibility: "Tested with collections from Bruno version X."
 
+After version 1.9, the README is a short introduction. The full features list, the full "Not supported" list, the command line options, the architecture and the known limits are in `docs/reference.md`. Each release updates that file.
+
 Tools for the media: macOS screenshot (`Command + Shift + 5`) and Kap or a similar tool for the GIF.
 
 ---
@@ -1306,7 +1308,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.8 is done. 1.9 is complete and waits for its release. 2.0 is planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.9 is done. 2.0 is in work. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1328,7 +1330,7 @@ A collection that works in Bruno works in Tern with the same requests, the same 
 | 1.7 | All HTTP requests | GraphQL, server-sent events, `file` and `sparql` bodies, body variants. Digest, AWS Signature 4, NTLM, WSSE, OAuth 1, Akamai EdgeGrid, OAuth 2 implicit. |
 | 1.8 | All scripts and runs | The full `bru`, `req` and `res` functions, `require` with the built-in libraries and local files, `jsonSchema` and `jsonBody`. CLI: tags, data files, iterations, parallel, dotenv file, HTML report. |
 | 1.9 | Daily work | Workspaces with more than one collection, global environments, history, timeline, response examples, code generator, preview of HTML and images. Import: Postman, Insomnia, OpenAPI, WSDL. Export: OpenCollection, Postman. |
-| 2.0 | Other protocols and systems | WebSocket, gRPC, `.bru` collections, Windows and Linux. |
+| 2.0 | Other protocols and systems | Conversion of `.bru` collections, WebSocket, gRPC, Windows and Linux. |
 
 Each version gets its own section with a design before its code starts.
 
@@ -1343,7 +1345,7 @@ Each version gets its own section with a design before its code starts.
 | Mock servers, OpenAPI sync, generated HTML documentation | Separate tools, not part of the client. |
 | VS Code extension, Backstage | Separate products. |
 
-Look at this list again after version 1.9.
+Read again on 2027-01-02, after version 1.9: the list stays as it is. Look at it again after version 2.0.
 
 ### 15.4 Version 1.4.1: inherited headers
 
@@ -1490,12 +1492,14 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | 1.7 | All four are complete. The comparison test sends 90 requests with each program and finds no new difference. |
 | 1.8 | All four are complete. The comparison test sends 139 requests with each program and finds no new difference. |
 | 1.9 | All four are complete. The comparison test sends 143 requests with each program and finds no new difference. |
+| 1.9.1 | Targets 1, 1b and 1c of 15.11: the conversion of `.bru` collections, and the corrections from the tests. The comparison test sends 144 requests with Tern and 143 with Bruno, and finds no new difference. |
 
 - [x] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.
 - [x] `release/1.6.0` is merged into `main` (by the owner) and `develop`. Tag `v1.6.0` is on `main`.
 - [x] `release/1.7.0` is merged into `main` (by the owner) and `develop`. Tag `v1.7.0` is on `main`.
 - [x] `release/1.8.0` is merged into `main` (by the owner) and `develop`. Tag `v1.8.0` is on `main`.
-- [ ] `release/1.9.0` is merged into `main` (by the owner) and `develop`. Tag `v1.9.0` is on `main`.
+- [x] `release/1.9.0` is merged into `main` (by the owner) and `develop`. Tag `v1.9.0` is on `main`.
+- [ ] `release/1.9.1` is merged into `main` (by the owner) and `develop`. Tag `v1.9.1` is on `main`.
 
 ### 15.7 Version 1.6: edit all in the window
 
@@ -2104,3 +2108,95 @@ Design of target 9, export:
 | `opencollection_files` | The import of one file, and a file that is only a part of a collection. |
 | `a_collection_for_postman` | Requests, scripts, parameters, URLs, and the notes. |
 | `a_collection_is_exported_in_the_window` | The two entries, the notes, unsaved changes, **Cancel**, and the errors. |
+
+### 15.11 Version 2.0: other protocols and systems
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/convert-bru` | Convert a `.bru` collection to an OpenCollection folder. | Done |
+| 1b | `feature/real-bru` | Correct the faults that large public `.bru` collections show. | Done |
+| 1c | `feature/full-test` | Test the full application as a user does it, and correct the faults. | Done |
+| 2 | `feature/websocket` | WebSocket requests: connect, send messages, and show the messages. | Open |
+| 3 | `feature/grpc` | gRPC: unary calls, `.proto` files, server reflection, metadata and authentication. | Open |
+| 4 | `feature/grpc-streams` | gRPC: client, server and bidirectional streams, and the scripts of a call. | Open |
+| 5 | `feature/platforms` | Windows and Linux: build, tests and packages. | Open |
+
+The design of each target is written before its code starts. Targets 2 to 5 have only their decisions here. The Bruno CLI 4.4.0, the packages in it, and docs.usebruno.com, read on 2027-01-02, are the reference.
+
+Design of target 1, conversion of `.bru` collections:
+
+- Tern does not read and write `.bru` files in place. Bruno marks the format as deprecated, supports it until January 2028, and has **Migrate to YML** in its app. A second format would be in each part of Tern that reads or writes a file.
+- **Open collection** on a folder with `bruno.json` asks: **Convert to YAML** or **Cancel**. The user selects the folder for the new collection, and Tern opens it. `tern import bru --source <folder> --output <folder>` does the same.
+- Bruno removes the old files. Tern makes a new folder and does not change the old one, so nothing is lost after an error.
+- The converter is the one of Bruno: `@usebruno/filestore` 0.15.0, with its `.bru` parser `@usebruno/lang` 0.42.0. `crates/convert/libraries` has both packages already. The parser adds 0.3 MB to the bundle. It starts only for a `.bru` folder.
+- Each `.bru` file becomes a `.yml` file with the same name in the same folder. `bruno.json` and `collection.bru` become `opencollection.yml`. The old format of the proxy in `bruno.json` becomes the new one. Bruno loses it.
+- Tern copies all other files, for example `.js` files, certificates, files of a body and `.env`, because requests point to them. It does not copy `.git` and `node_modules`. It does not copy the entries of `ignore`, links to folders, and `.yml` files, because Bruno and Tern would read them as requests. A note names these. Folders keep their names, so the paths in scripts stay correct.
+- A `.bru` file has the names of secret variables and no values. A note says that the values must be set again. A note names each file that has an error, and the other files are converted.
+- A `.bru` request without the setting `encodeUrl` sends its URL without encoding. The YAML writer of Bruno makes `true` from it, which changes the request. Tern writes `false`.
+- A note names the files that contain the name of a `.bru` file, for example in `bru.runRequest`. Tern does not change scripts.
+- Measured in QuickJS: the parser needs 0.9 s to start and 7.5 ms for each file. So 1,000 requests need about 8 s, in the background, with **Cancel**.
+- Measured with the 112 files of `parity/collection`: after YAML, `.bru` and YAML again, 98 files are the same. In 10 files, only empty or default values are new. 2 files lose spaces at the start of a header value, because `.bru` cannot hold them. In 2 files only the order is different, because `.bru` writes disabled entries last.
+
+| Test | What it checks |
+|---|---|
+| `a_bru_folder_is_converted` | Requests, folders, environments, other files, ignored folders, and no change in the old folder. |
+| `broken_bru_folders` | The errors for a folder without `bruno.json`, or with a broken one. |
+| `a_bru_collection_opens_in_the_window` | The question, the new folder, **Cancel**, and the notes. |
+| `an_import_runs_in_the_terminal` | `tern import bru`, and a run of the converted requests. |
+
+Decisions for target 2, WebSocket:
+
+- Library: `tungstenite`. It works without an async runtime, as the rest of Tern.
+- The request has a URL, headers, authentication, and a list of messages (text, JSON or XML). The response shows the messages in both directions with their times. **Connect**, **Disconnect** and **Send message** control the connection.
+- Subprotocols come from the header `Sec-WebSocket-Protocol`. Timeout, keep alive, certificates and the proxy use the settings that exist.
+- A run does not send WebSocket requests. The Bruno CLI has no WebSocket client.
+
+Decisions for targets 3 and 4, gRPC:
+
+- Libraries: `tonic` for the calls, `prost-reflect` for messages without generated code, and `protox` for `.proto` files. `tokio` is in the program already, through `reqwest`. The runtime stays in the thread of the call.
+- The methods come from server reflection, or from the `.proto` files and import paths in `config.protobuf` and in the request.
+- Messages are JSON. Metadata and Basic, Bearer and API key authentication are as in Bruno.
+- The scripts have four moments: before the start of the call, before a message, after a message, and after the end.
+- A run skips gRPC requests, and the output says so. Bruno does the same. Now, a run shows them as an error.
+
+Decisions for target 5, Windows and Linux:
+
+- Places that are only for macOS: the folder for the preferences, `bundle.sh`, the store for secret values, and tests that use `/usr/bin/openssl`, `sh` and Unix file permissions.
+- The tests must run in CI on `windows-latest` and `ubuntu-latest`. The agent cannot change `.github/workflows`, so the owner adds the two systems.
+- The target starts only when CI runs on the three systems. Without a test on the system, a build is not a supported system.
+
+Findings for target 1b, from a test with public collections (CyberArk, Stripe, Readwise, and the test collections of Bruno). Bruno CLI 4.4.0 sent the `.bru` files and Tern sent the converted files, to a local server:
+
+| No | Fault in Tern | Correction |
+|---|---|---|
+| 1 | An environment value `200_3` without quotes became `2003`. | `_` is not part of a number. This is a rule of YAML 1.2. |
+| 2 | `007` became `7.0`, and `1e3` became `1000.0`. | `7` and `1000`, as in Bruno. |
+| 3 | A number of 23 digits without quotes stopped the run. | It is text, with all its digits. Bruno rounds it. |
+| 4 | A JSON body that is not valid was not sent. | Tern sends the text as it is, and writes a warning in the console. Bruno sends one quoted text, which a server cannot use. |
+| 5 | A multipart body with a `Content-Type` header of the user had two headers. | One header, with the boundary. The header `application/x-www-form-urlencoded` makes a form of text fields. Other types become `multipart/form-data`. |
+| 6 | A `.bru` file of 690 KB was not converted. | The converter takes the text blocks out before the parser runs, and puts them back after it. |
+| 7 | 549 files needed 43 s. | 6 s, by the same change. |
+| 8 | The order was by `seq`, with folders and requests together and capitals first. | The order of Bruno: folders first, then requests. Names without case. **Move up** and **Move down** change places in the same group. |
+| 9 | White space at the end of a JSON body, and the line of a removed comment, stayed. | Tern removes them. |
+| 10 | The query `?name` became `?name=`. | Tern keeps `?name`. |
+
+Differences that stay: a path parameter without a value is empty in Tern, and stays `:name` in Bruno. A multipart body with the header `application/json` is a JSON list in Bruno.
+
+Findings of the full test (target 1c, branch `feature/full-test`). The test sent 212 unusual requests and scripts with Tern and with the Bruno CLI 4.4.0, imported 274 public files, saved and exported all their requests, used public sign-in and TLS test servers, and used the window with large and broken responses:
+
+| No | Fault in Tern | Correction |
+|---|---|---|
+| 1 | A JSON response of about 10 MB stopped `tern run` with a crash when the request had a script or a test. The window lost the response. | The memory limit of a script is 64 MB plus 32 times the size of the bodies. A full memory is a script error. |
+| 2 | Responses with `gzip`, `deflate` or `br` were not readable. | Tern accepts and reads the three formats. |
+| 3 | The character set of a response was ignored. | Tern uses the `charset` of the content type, and a byte order mark. |
+| 4 | A header value with other characters than ASCII, or with a line end, stopped the request. | Latin-1 as in Bruno, UTF-8 for other characters. Line ends are removed. |
+| 5 | A header row without a name stopped the request. | The row is ignored. |
+| 6 | Multipart names such as `prénom` were sent as `name*=`, which most servers do not read. | The name is sent as UTF-8, as browsers and Bruno do. |
+| 7 | The path parameter in `Users(':id')` was not replaced. | It is replaced, by the rules of Bruno for OData. |
+| 8 | A status text such as `200 Fine` became `200 OK`. | Tern shows the text of the server. |
+| 9 | `bru.setGlobalEnvVar` without a selected global environment stopped the request. | The value is for the current request, and for the next requests of a run. Tern does not save it. |
+| 10 | Scripts had no `setTimeout` and `clearTimeout`. | They have both. Tern waits for the timers, 60 seconds at most in total. |
+| 11 | `console.log` stopped the script for a BigInt or a circular object. `undefined` was empty and an error was `{}`. | It shows all values. |
+| 12 | **Save** wrote over a file that another program changed, for example after `git pull`. | Tern does not save, and says why. After **Open collection** on the same folder, the next save writes the file. |
+
+Differences that stay: Tern does not send `Authorization` to another host after a redirect. Too many redirects and a missing body file are errors. `auth-int` of Digest is not supported. `bru.setVar` with a circular object is an error.

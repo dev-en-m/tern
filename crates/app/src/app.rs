@@ -13,9 +13,9 @@ use collection::{
     LoadError, MemoryStore, RequestFile, SaveError, Scopes, SecretStore, ValueChanges, Values,
     Workspace, add_to_workspace, change_values, change_variables, copy_environment,
     create_environment, create_workspace, delete_environment, environment_chain, export_collection,
-    import_collection, import_environment, json_text, load_collection, load_workspace,
-    remove_from_workspace, rename_environment, resolve_environment, save_environment, save_file,
-    slug, workspace_collections,
+    import_environment, json_text, load_collection, load_workspace, remove_from_workspace,
+    rename_environment, resolve_environment, save_environment, save_file, slug,
+    workspace_collections,
 };
 use convert::{Import, Postman};
 use eframe::egui;
@@ -216,6 +216,7 @@ pub struct App {
     session_file: Option<PathBuf>,
     session: Value,
     importing: Option<Receiver<ImportResults>>,
+    bru: Option<PathBuf>,
     exporting: Option<(PathBuf, Receiver<Result<Postman, String>>)>,
     imports: Vec<Import>,
     import_notes: Vec<String>,
@@ -368,6 +369,10 @@ impl App {
     pub fn open(&mut self, dir: &Path) {
         if dir.join("workspace.yml").is_file() && !dir.join("opencollection.yml").exists() {
             self.open_workspace(dir);
+            return;
+        }
+        if dir.join("bruno.json").is_file() && !dir.join("opencollection.yml").exists() {
+            self.bru = Some(dir.to_path_buf());
             return;
         }
         if !self.add(dir) {
@@ -736,6 +741,13 @@ impl App {
         let (Some(tab), Some(collection)) = (self.tabs.get(i), &mut self.collection) else {
             return false;
         };
+        if changed_on_disk(&tab.path, collection.find(&tab.path)) {
+            let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
+            self.error = Some(format!(
+                "{name} changed on the disk. Tern did not save your changes. To read the new file, open the collection again. Your changes stay in the tab, and the next save writes them."
+            ));
+            return false;
+        }
         match collection::save_request(&tab.path, &tab.edit) {
             Ok(()) => {
                 if let Some(file) = collection.find_mut(&tab.path) {
@@ -986,15 +998,15 @@ impl App {
             let store = self.secrets.0.as_ref();
             let environments = &import.environments;
             let result = match (&import.collection, parent, &self.collection) {
-                (Some(document), Some(parent), _) => {
-                    import_collection(parent, document, environments, store)
-                        .map(|root| self.open(&root))
+                (Some(_), Some(parent), _) => {
+                    import.save(parent, store).map(|root| self.open(&root))
                 }
                 (Some(_), None, _) => break,
                 (None, _, Some(collection)) => environments
                     .iter()
                     .try_for_each(|e| import_environment(&collection.root, e, store).map(drop))
-                    .map(|()| _ = self.reload()),
+                    .map(|()| _ = self.reload())
+                    .map_err(|e| e.to_string()),
                 (None, _, None) => {
                     errors.push("Open a collection before you import an environment.".into());
                     continue;
@@ -1003,7 +1015,7 @@ impl App {
             if result.is_ok() {
                 self.import_notes.extend(import.notes);
             }
-            errors.extend(result.err().map(|e| e.to_string()));
+            errors.extend(result.err());
             errors.extend(self.error.take());
         }
         self.error = (!errors.is_empty()).then(|| errors.join("\n"));
@@ -1078,6 +1090,32 @@ impl App {
         match result {
             Ok(notes) => self.import_notes = notes,
             Err(message) => self.error = Some(message),
+        }
+    }
+
+    fn bru_window(&mut self, ctx: &egui::Context) {
+        let Some(folder) = self.bru.clone() else {
+            return;
+        };
+        let (convert, cancel) = egui::Modal::new(egui::Id::unique("bru"))
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.label(format!("{} is a .bru collection.", folder.display()));
+                ui.label(
+                    "Tern converts it to YAML in a new folder. The old folder does not change.",
+                );
+                ui.horizontal(|ui| {
+                    let convert = ui.button("Convert to YAML").clicked();
+                    (convert, ui.button("Cancel").clicked())
+                })
+                .inner
+            })
+            .inner;
+        if convert || cancel {
+            self.bru = None;
+        }
+        if convert {
+            self.import(vec![folder], ctx);
         }
     }
 
@@ -2074,6 +2112,7 @@ impl App {
         if let Some(path) = history::window(ui.ctx(), &mut self.history, &mut self.history_open) {
             self.select(path);
         }
+        self.bru_window(ui.ctx());
         clicked.import_folder = self.import_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
@@ -2332,6 +2371,14 @@ fn environment_selector(
             .response
             .accessible_name(label);
     });
+}
+
+fn changed_on_disk(path: &Path, known: Option<&RequestFile>) -> bool {
+    let Some(known) = known.filter(|_| path.is_file()) else {
+        return false;
+    };
+    let value = |file: &RequestFile| serde_json::to_value(file).ok();
+    collection::load_request(path).map_or(true, |file| value(&file) != value(known))
 }
 
 fn save_changes(
@@ -2594,15 +2641,48 @@ mod tests {
 
     #[test]
     fn open_error_is_shown() {
-        let harness = harness(opened(&fixture("bru")));
-        harness.get_by_label("This is a .bru collection. It is not supported.");
+        let harness = harness(opened(&fixture("sample/users")));
+        harness.get_by_label_contains("opencollection.yml");
+    }
+
+    #[test]
+    fn a_bru_collection_opens_in_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let old = place.join("old");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("bruno.json"), r#"{"name": "Shop"}"#).unwrap();
+        let text = "meta {\n  name: Get\n  type: http\n}\n\nget {\n  url: http://x\n}\n";
+        fs::write(old.join("get.bru"), text).unwrap();
+        fs::write(old.join("broken.bru"), "meta {").unwrap();
+
+        let mut harness = harness(opened(&old));
+        click(&mut harness, "Cancel");
+        assert!(harness.query_by_label("Convert to YAML").is_none());
+        assert!(harness.state().0.importing.is_none());
+        harness.state_mut().0.open(&old);
+        harness.run();
+        harness.get_by_label_contains("old is a .bru collection.");
+        harness.get_by_label("Convert to YAML").click();
+        harness.step();
+        assert!(harness.state().0.importing.is_some());
+        wait_until(&mut harness, |app| app.importing.is_none());
+        assert!(harness.state().1.import_folder);
+        harness.state_mut().0.write_imports(Some(&place));
+        harness.run();
+        harness.get_by_label_contains("Not converted: broken.bru");
+        click(&mut harness, "Close");
+        row(&harness, "Get");
+        let root = &harness.state().0.collection.as_ref().unwrap().root;
+        assert_eq!(*root, place.join("shop"));
+        assert!(root.join("get.yml").exists() && old.join("get.bru").exists());
     }
 
     #[test]
     fn open_reads_the_collection_again_and_clears_the_error() {
         let mut app = opened(&fixture("sample"));
         app.select(fixture("sample/health.yml"));
-        app.open(&fixture("bru"));
+        app.open(&fixture("sample/users"));
         assert!(app.error.is_some());
         assert_eq!(app.tabs.len(), 1);
         app.tabs[0].edit = RequestFile::default();
@@ -2971,6 +3051,32 @@ mod tests {
         app.tabs[0].path = path.clone();
         assert!(app.save(0));
         assert_eq!(file_url(&path).as_deref(), Some("http://ping"));
+    }
+
+    #[test]
+    fn save_keeps_a_file_that_changed_on_the_disk() {
+        let (dir, mut app) = with_request("http://ping");
+        let path = dir.path().join("ping.yml");
+        let edit = |app: &mut App, url: &str| {
+            app.tabs[0].edit.http.as_mut().unwrap().url = Some(url.into());
+        };
+        edit(&mut app, "http://mine");
+        assert!(app.save(0));
+        edit(&mut app, "http://again");
+        for text in ["http:\n  url: http://theirs\n", "http: [broken"] {
+            fs::write(&path, text).unwrap();
+            assert!(!app.save(0));
+            let error = app.error.as_deref().unwrap();
+            assert!(error.contains("ping.yml changed on the disk"), "{error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        fs::write(&path, "http:\n  url: http://theirs\n").unwrap();
+        app.open(dir.path());
+        assert!(app.save(0));
+        assert_eq!(file_url(&path).as_deref(), Some("http://again"));
+        fs::remove_file(&path).unwrap();
+        assert!(app.save(0));
+        assert!(path.exists());
     }
 
     fn name_and_create(harness: &mut Harness<'static, (App, Clicked)>, button: &str, name: &str) {
@@ -4172,11 +4278,11 @@ mod tests {
             let names: Vec<_> = items.iter().map(|item| item.name.clone()).collect();
             names.join(" ")
         };
-        assert_eq!(order(&harness), "r copy r users");
-        tree_menu(&mut harness, "users", &["Move up"]);
-        assert_eq!(order(&harness), "r copy users r");
-        tree_menu(&mut harness, "users", &["Move down"]);
-        assert_eq!(order(&harness), "r copy r users");
+        assert_eq!(order(&harness), "users r copy r");
+        tree_menu(&mut harness, "r copy", &["Move down"]);
+        assert_eq!(order(&harness), "users r r copy");
+        tree_menu(&mut harness, "r copy", &["Move up"]);
+        assert_eq!(order(&harness), "users r copy r");
         tree_menu(&mut harness, "list", &["Move to"]);
         harness.get_by_role_and_label(Role::Button, "T").click();
         harness.run();
@@ -4232,6 +4338,8 @@ mod tests {
         assert!(app.error.take().is_some());
         app.duplicate(&root.join("gone.yml"), "gone");
         assert!(app.error.take().is_some());
+        fs::write(root.join("z.yml"), "info: {name: z}\n").unwrap();
+        app.reload();
         fs::write(root.join("r.yml"), "info: [").unwrap();
         app.shift(&root.join("r.yml"), true);
         assert!(app.error.take().is_some());
@@ -5359,6 +5467,11 @@ mod tests {
         click(&mut harness, "Close");
         assert!(harness.query_by_label("Close").is_none());
         row(&harness, "Get");
+
+        fs::remove_dir_all(place.join("shop/environments")).unwrap();
+        fs::write(place.join("shop/environments"), "").unwrap();
+        assert!(!import(&mut harness, &[&stage]));
+        assert!(error(&harness).contains("environments"));
 
         let root = workspace_in(&place);
         harness.state_mut().0.open(&root);

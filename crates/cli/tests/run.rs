@@ -773,10 +773,10 @@ fn a_data_file_repeats_the_run() {
     let csv = dir.path().join("d.csv");
     let (code, names, logs) = run(&["--csv-file-path", text(&csv)]);
     assert_eq!((code, names), (0, labels.clone()));
-    assert_eq!(logs, ["0 x-1 string ", "1 y,z-2 string 0"]);
+    assert_eq!(logs, ["0 x-1 string undefined", "1 y,z-2 string 0"]);
     let data = dir.path().join("d.json");
     let (_, _, logs) = run(&["--json-file-path", text(&data)]);
-    assert_eq!(logs, ["0 x-1 number ", "1 y-2 number 0"]);
+    assert_eq!(logs, ["0 x-1 number undefined", "1 y-2 number 0"]);
     let (code, names, _) = run(&["--iteration-count", "2"]);
     assert_eq!((code, names), (0, labels.clone()));
     let (code, names, _) = run(&["--iteration-count=2", "--env-var=stop=0"]);
@@ -1026,9 +1026,9 @@ fn parallel_iterations_run_at_the_same_time() {
     assert_eq!(run.code, 0, "{}", run.out);
     for block in [
         "[1/2] A: 200 OK",
-        "  log: /x none \n",
+        "  log: /x none undefined\n",
         "  log: /x cookie: c=x 0\n",
-        "  log: /y none \n",
+        "  log: /y none undefined\n",
         "  log: /y cookie: c=y 1\n",
     ] {
         assert!(run.out.contains(block), "{block}\n{}", run.out);
@@ -1092,10 +1092,16 @@ fn global_environments_in_a_run() {
     let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
     files(place, &mut before);
     let shared = ["--global-env", "shared", "--global-env-var", "key=s3cret"];
-    assert_eq!(logs(&shared), ["one  ***", "changed changed-own ***"]);
+    assert_eq!(
+        logs(&shared),
+        ["one undefined ***", "changed changed-own ***"]
+    );
     let replaced = [&shared[..], &["--global-env-var=a=two"]].concat();
-    assert_eq!(logs(&replaced)[0], "two  ***");
-    assert_eq!(logs(&["--global-env-var", "a=x"])[0], "x  ");
+    assert_eq!(logs(&replaced)[0], "two undefined ***");
+    assert_eq!(
+        logs(&["--global-env-var", "a=x"])[0],
+        "x undefined undefined"
+    );
     files(place, &mut after);
     assert_eq!(before, after);
 
@@ -1189,6 +1195,22 @@ fn an_import_runs_in_the_terminal() {
     let run = tern(&["run", &path("api"), "--env", "Local"]);
     assert_eq!(run.code, 0, "{}{}", run.out, run.err);
     assert!(run.out.contains("getOk"), "{}", run.out);
+
+    let old = path("old");
+    fs::create_dir(&old).unwrap();
+    fs::write(dir.path().join("old/bruno.json"), r#"{"name": "Old"}"#).unwrap();
+    let text = format!(
+        "meta {{\n  name: bruOk\n  type: http\n}}\n\nget {{\n  url: {}/ok\n}}\n\nassert {{\n  res.body.id: eq 7\n}}\n",
+        server.base_url()
+    );
+    fs::write(dir.path().join("old/ok.bru"), text).unwrap();
+    assert!(tern(&["run", &old]).err.contains("tern import bru"));
+    let words = ["import", "bru", "--source", &old, "--output", &out];
+    let result = tern(&[&words[..], &["--collection-name", "New"]].concat());
+    assert_eq!(result.code, 0, "{}", result.err);
+    let run = tern(&["run", &path("new")]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    assert!(run.out.contains("bruOk"), "{}", run.out);
 
     for (words, message) in [
         (vec!["--output", "x"], "--source is missing."),

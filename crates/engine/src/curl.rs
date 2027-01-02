@@ -117,7 +117,7 @@ pub(crate) fn resolve(
 pub(crate) fn raw_body(body: &Body) -> Option<(String, &'static str)> {
     match body {
         Body::Json { data } => {
-            let data = crate::strip_json_comments(data);
+            let data = crate::json_body(data);
             (!data.trim().is_empty()).then_some((data, "application/json"))
         }
         Body::Text { data } => Some((data.clone(), "text/plain")),

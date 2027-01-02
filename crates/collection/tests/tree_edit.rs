@@ -73,7 +73,7 @@ fn a_folder_can_be_duplicated() {
     assert_eq!(info.other["color"], "red");
     assert_eq!(
         now(dir.path()),
-        "A:2 B:5 Users:7(a:- admin:-(List:-)) Users copy:8(a:- admin:-(List:-))"
+        "Users:7(admin:-(List:-) a:-) Users copy:8(admin:-(List:-) a:-) A:2 B:5"
     );
 }
 
@@ -93,7 +93,7 @@ fn items_change_places() {
     let path = |name: &str| dir.path().join(name);
     let users = fs::read_to_string(path("users/folder.yml")).unwrap();
     collection.shift_item(&path("a.yml"), true).unwrap();
-    assert!(now(dir.path()).starts_with("B:2 A:5 Users:7"));
+    assert!(now(dir.path()).ends_with(" B:2 A:5"));
     assert_eq!(fs::read_to_string(path("users/folder.yml")).unwrap(), users);
 
     let collection = load_collection(dir.path()).unwrap();
@@ -105,7 +105,17 @@ fn items_change_places() {
 
     collection.shift_item(&path("users"), false).unwrap();
     collection.shift_item(&path("users/admin"), false).unwrap();
-    assert_eq!(now(dir.path()), "B:2 Users:5(admin:1(List:-) a:2) A:7");
+    assert_eq!(now(dir.path()), before);
+
+    move_item(&path("users/admin"), dir.path()).unwrap();
+    let collection = load_collection(dir.path()).unwrap();
+    collection.shift_item(&path("admin"), false).unwrap();
+    assert_eq!(now(dir.path()), "admin:7(List:-) Users:8(a:-) B:2 A:5");
+
+    fs::write(path("c.yml"), "info: {name: C, seq: 9}\n").unwrap();
+    let collection = load_collection(dir.path()).unwrap();
+    collection.shift_item(&path("b.yml"), true).unwrap();
+    assert!(now(dir.path()).ends_with(" A:2 B:5 C:9"));
 }
 
 #[test]
@@ -122,7 +132,7 @@ fn an_item_moves_to_a_folder() {
     assert_eq!(moved, path("users/a-2.yml"));
     let moved = move_item(&path("users/admin"), dir.path()).unwrap();
     assert_eq!(moved, path("admin"));
-    assert_eq!(now(dir.path()), "B:5 Users:7(A:1 a:-) admin:8(List:-)");
+    assert_eq!(now(dir.path()), "Users:7(A:1 a:-) admin:8(List:-) B:5");
     let error = move_item(&path("users"), &path("users")).unwrap_err();
     assert_eq!(error.to_string(), "A folder cannot move into itself.");
     assert!(move_item(&path("gone.yml"), &path("users")).is_err());

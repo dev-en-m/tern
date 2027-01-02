@@ -163,7 +163,7 @@ fn to_response(response: &engine::Response) -> script::Response {
         status_text: response.status_text.clone(),
         url: response.url.clone(),
         headers: response.headers.clone(),
-        body: String::from_utf8_lossy(&response.body).into_owned(),
+        body: response.text(),
         bytes: response.body.as_slice().into(),
         time_ms: response.duration.as_millis() as u64,
         size: response.size_bytes,
@@ -269,6 +269,16 @@ fn assertions(prepared: &Prepared, variables: &Variables) -> Vec<Assertion> {
         .collect()
 }
 
+fn json_warning(sent: &Sent) -> Option<ConsoleLine> {
+    let kind = sent.headers.iter().find(|(name, _)| name == "content-type");
+    kind.filter(|(_, kind)| kind.contains("json") && !sent.body.is_empty())?;
+    let error = serde_json::from_slice::<Value>(&sent.body).err()?;
+    Some(ConsoleLine {
+        level: Level::Warn,
+        text: format!("The JSON body is not valid: {error}. Tern sent it as it is."),
+    })
+}
+
 pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
     let path_params = prepared.http.params.iter();
     let path_params = path_params.filter(|p| p.kind == ParamKind::Path && p.disabled != Some(true));
@@ -340,6 +350,7 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
             Source::After
         };
     }
+    context.console.extend(sent.as_ref().and_then(json_warning));
     if let Some(sent) = sent.clone() {
         exchanges.insert(earlier, Exchange::new(time, sent, &result));
     }
@@ -938,5 +949,33 @@ mod tests {
                 data: "plain".into()
             }))
         );
+    }
+
+    #[test]
+    fn json_that_is_not_valid_gives_a_warning() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200);
+        });
+        let warnings = |body: &str| {
+            let text = format!(
+                "info:\n  name: r\nhttp:\n  method: POST\n  url: {}\n  body: {body}\n",
+                server.base_url()
+            );
+            let outcome = run(&collection(&text, ""), &Values::default());
+            assert!(outcome.result.is_ok());
+            let lines = outcome.console.into_iter();
+            lines
+                .map(|line| (line.level, line.text))
+                .collect::<Vec<_>>()
+        };
+        let text = "The JSON body is not valid: key must be a string at line 1 column 3. Tern sent it as it is.";
+        assert_eq!(
+            warnings("{type: json, data: '{ a: 1 }'}"),
+            [(Level::Warn, text.to_string())]
+        );
+        assert!(warnings("{type: json, data: '[1]'}").is_empty());
+        assert!(warnings("{type: json, data: ''}").is_empty());
+        assert!(warnings("{type: text, data: '{'}").is_empty());
     }
 }

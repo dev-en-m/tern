@@ -59,12 +59,12 @@ pub fn pretty_json(response: &Response) -> Option<String> {
     if !declared && !matches!(first, Some(b'{' | b'[')) {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&response.text()).ok()?;
     serde_json::to_string_pretty(&value).ok()
 }
 
-fn limited_text(body: &[u8]) -> String {
-    String::from_utf8_lossy(&body[..body.len().min(FORMAT_LIMIT)]).into_owned()
+fn limited_text(response: &Response) -> String {
+    response.text_of(&response.body[..response.body.len().min(FORMAT_LIMIT)])
 }
 
 pub fn raw_text(response: &Response) -> String {
@@ -73,7 +73,7 @@ pub fn raw_text(response: &Response) -> String {
         raw.push_str(&format!("{name}: {value}\n"));
     }
     raw.push('\n');
-    raw.push_str(&limited_text(&response.body));
+    raw.push_str(&limited_text(response));
     raw
 }
 
@@ -183,7 +183,7 @@ impl ResponseView {
         let (pretty, text, raw) = match &result {
             Ok(response) => (
                 pretty_json(response),
-                limited_text(&response.body),
+                limited_text(response),
                 raw_text(response),
             ),
             Err(_) => (None, String::new(), String::new()),
@@ -223,7 +223,7 @@ pub fn show_live(ui: &mut egui::Ui, response: &Response) -> bool {
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show(ui, |ui| {
-            let text = String::from_utf8_lossy(&response.body[start..]);
+            let text = response.text_of(&response.body[start..]);
             ui.label(plain_job(ui, &text));
         });
     stop
@@ -290,7 +290,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut ResponseView, timeline: &[&Entry]) -> 
             action = Some(Action::Example);
         }
         if *page && ui.button("Open in browser").clicked() {
-            let content = String::from_utf8_lossy(&response.body);
+            let content = response.text();
             action = Some(Action::OpenPage(preview::page(&content, &response.url)));
         }
     });

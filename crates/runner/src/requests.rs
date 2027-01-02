@@ -34,7 +34,7 @@ fn answer(response: &Response) -> Value {
         "status": response.status,
         "statusText": response.status_text,
         "headers": response.headers,
-        "body": String::from_utf8_lossy(&response.body),
+        "body": response.text(),
         "url": response.url,
         "time": response.duration.as_millis() as u64,
         "size": response.size_bytes,

@@ -72,6 +72,7 @@ fn receive(url_of: impl FnOnce(&str)) -> Vec<String> {
                 "host",
                 "user-agent",
                 "accept",
+                "accept-encoding",
                 "content-length",
                 "connection",
             ]

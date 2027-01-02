@@ -33,11 +33,11 @@ fn reads_root_file() {
 }
 
 #[test]
-fn tree_is_sorted_by_seq_then_name() {
+fn folders_come_first_and_then_requests() {
     let collection = sample();
     assert_eq!(
         names(&collection.items),
-        ["root", "Auth", "admin", "health", "users"]
+        ["admin", "Auth", "users", "root", "health"]
     );
     assert_eq!(
         names(children(&collection.items, "Auth")),
@@ -160,7 +160,7 @@ fn detects_bru_collection() {
     assert!(matches!(err, LoadError::BruCollection { .. }));
     assert_eq!(
         err.to_string(),
-        "This is a .bru collection. It is not supported."
+        "This is a .bru collection. Convert it with Open collection, or with tern import bru."
     );
 }
 
@@ -205,4 +205,58 @@ fn items_have_their_tags() {
     let requests = children(&collection.items, "f");
     assert_eq!(requests[0].tags, ["b"]);
     assert!(requests[1].tags.is_empty());
+}
+
+#[test]
+fn items_have_the_order_of_bruno() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, seq: Option<u32>| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let seq = seq.map(|seq| format!("seq: {seq}")).unwrap_or_default();
+        std::fs::write(path, format!("info: {{{seq}}}\n")).unwrap();
+    };
+    write("opencollection.yml", None);
+    for (name, seq) in [
+        ("CM", None),
+        ("central", None),
+        ("[x]", None),
+        ("2", None),
+        ("EPM", Some(0)),
+        ("Zed", Some(1)),
+        ("third", Some(3)),
+        ("Also third", Some(3)),
+        ("fourth", Some(4)),
+        ("last", Some(90)),
+    ] {
+        write(&format!("{name}/folder.yml"), seq);
+    }
+    for (name, seq) in [
+        ("none", None),
+        ("b", Some(2)),
+        ("B2", Some(1)),
+        ("a", Some(2)),
+    ] {
+        write(&format!("{name}.yml"), seq);
+    }
+    let collection = load_collection(dir.path()).unwrap();
+    assert_eq!(
+        names(&collection.items),
+        [
+            "Zed",
+            "[x]",
+            "Also third",
+            "third",
+            "fourth",
+            "2",
+            "central",
+            "CM",
+            "EPM",
+            "last",
+            "B2",
+            "a",
+            "b",
+            "none",
+        ]
+    );
 }

@@ -736,7 +736,7 @@ mod tests {
         let all = jobs(&collection, &collection.root, local, &Values::new());
         assert_eq!(
             names(&all),
-            ["Get user", "Stats", "Daily report", "Old orders"]
+            ["Get user", "Daily report", "Stats", "Old orders"]
         );
         assert_eq!(
             all[3].prepared.as_ref().err().map(String::as_str),
@@ -756,7 +756,7 @@ mod tests {
             local,
             &Values::new(),
         );
-        assert_eq!(names(&admin), ["Stats", "Daily report"]);
+        assert_eq!(names(&admin), ["Daily report", "Stats"]);
     }
 
     #[test]

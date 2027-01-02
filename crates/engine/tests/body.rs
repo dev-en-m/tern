@@ -85,15 +85,31 @@ fn disabled_user_content_type_is_ignored() {
 }
 
 #[test]
-fn invalid_json_is_not_sent() {
+fn invalid_json_is_sent_as_it_is() {
     let server = MockServer::start();
-    let mock = server.mock(|_, then| {
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "application/json")
+            .body("{ name: ");
         then.status(200);
     });
-    let err = send_in(here(), &server, "  type: json\n  data: '{ name: '\n").unwrap_err();
-    assert!(matches!(err, EngineError::InvalidJson(_)), "{err:?}");
-    assert!(err.to_string().starts_with("The JSON body is not valid"));
-    mock.assert_calls(0);
+    send_in(here(), &server, "  type: json\n  data: '{ name: '\n").unwrap();
+    mock.assert();
+}
+
+#[test]
+fn valid_json_is_sent_without_outer_space() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.body("{\"a\": 1}");
+        then.status(200);
+    });
+    send_in(
+        here(),
+        &server,
+        "  type: json\n  data: |2+\n     {\"a\": 1}\n\n\n",
+    )
+    .unwrap();
+    mock.assert();
 }
 
 #[test]
@@ -101,16 +117,18 @@ fn json_comments_are_removed() {
     for (text, expected) in [
         ("{\"a\": 1}", "{\"a\": 1}"),
         ("{\n  \"a\": 1 // one\r\n}", "{\n  \"a\": 1 \n}"),
-        ("[1, /* two\n */ 2]", "[1,  \n 2]"),
+        ("[1, /* two\n */ 2]", "[1,  2]"),
         ("[1] // end", "[1] "),
         (
             "{\"u\": \"https://a/*b*/\"} // c",
             "{\"u\": \"https://a/*b*/\"} ",
         ),
         (r#"["a\"//b", "c\\"] // "d""#, r#"["a\"//b", "c\\"] "#),
-        ("[\"é\", /* ü */ 1]", "[\"é\",   1]"),
+        ("[\"é\", /* ü */ 1]", "[\"é\",  1]"),
         ("[1 / 2]", "[1 / 2]"),
         ("[1] /* open", "[1] /* open"),
+        ("[\n  // a\n  /* b */\n  /* c */ 1\n]", "[\n 1\n]"),
+        ("[1]\n// end", "[1]\n"),
         ("[\"open // a", "[\"open // a"),
     ] {
         assert_eq!(engine::strip_json_comments(text), expected, "{text}");
@@ -122,7 +140,7 @@ fn json_with_comments_is_sent_without_them() {
     let server = MockServer::start();
     let mock = server.mock(|when, then| {
         when.header("content-type", "application/json")
-            .body("{\n  \"a\": 1\n\n}");
+            .body("{\n  \"a\": 1\n}");
         then.status(200);
     });
     send_in(
@@ -372,4 +390,74 @@ fn graphql_text_gets_the_variables() {
         serde_json::from_str::<serde_json::Value>(text).is_ok(),
         "{text}"
     );
+}
+
+#[test]
+fn a_multipart_body_has_one_content_type() {
+    for (own, expected) in [
+        (
+            "multipart/form-data",
+            "^multipart/form-data; boundary=[^;]+$",
+        ),
+        ("multipart/mixed", "^multipart/mixed; boundary=[^;]+$"),
+        (
+            "multipart/mixed; charset=utf-8; boundary=\\\"old\\\"",
+            "^multipart/mixed; charset=utf-8; boundary=[^;o]+$",
+        ),
+        ("application/json", "^multipart/form-data; boundary=[^;]+$"),
+    ] {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.header_matches("content-type", expected)
+                .header_count("content-type", ".*", 1)
+                .body_includes("name=\"a\"");
+            then.status(200);
+        });
+        send_with_headers(
+            here(),
+            &server,
+            &format!("headers:\n  - name: Content-Type\n    value: \"{own}\"\n"),
+            "  type: multipart-form\n  data:\n    - {name: a, type: text, value: b}\n",
+        )
+        .unwrap();
+        mock.assert();
+    }
+}
+
+#[test]
+fn a_multipart_body_with_a_form_type_is_a_form() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("content-type", "application/x-www-form-urlencoded")
+            .header_count("content-type", ".*", 1)
+            .body("a=b+c");
+        then.status(200);
+    });
+    send_with_headers(
+        here(),
+        &server,
+        "headers:\n  - name: Content-Type\n    value: application/x-www-form-urlencoded\n",
+        "  type: multipart-form\n  data:\n    - {name: a, type: text, value: b c}\n",
+    )
+    .unwrap();
+    mock.assert();
+}
+
+#[test]
+fn multipart_names_can_have_any_text() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("é\"1.txt"), "AAA").unwrap();
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.body_includes("name=\"prénom\"\r\n")
+            .body_includes("name=\"a%22b%0D%0Ac\"; filename=\"é%221.txt\"");
+        then.status(200);
+    });
+    send_in(
+        dir.path(),
+        &server,
+        "  type: multipart-form\n  data:\n    - {name: prénom, type: text, value: x}\n    - {name: \"a\\\"b\\r\\nc\", type: file, value: 'é\"1.txt'}\n",
+    )
+    .unwrap();
+    mock.assert();
 }

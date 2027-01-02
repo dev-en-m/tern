@@ -86,8 +86,8 @@ fn new_folder_loads_with_next_seq() {
     assert_eq!(load_request(&inner).unwrap().info.unwrap().seq, Some(1));
     let collection = load_collection(&root).unwrap();
     let names: Vec<_> = collection.items.iter().map(|i| i.name.as_str()).collect();
-    assert_eq!(names, ["One", "Admin Tools"]);
-    assert!(matches!(&collection.items[1].kind, ItemKind::Folder(c, _) if c.len() == 1));
+    assert_eq!(names, ["Admin Tools", "One"]);
+    assert!(matches!(&collection.items[0].kind, ItemKind::Folder(c, _) if c.len() == 1));
 }
 
 #[test]

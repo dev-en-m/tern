@@ -1,17 +1,19 @@
 [package]
 name = "engine"
-version = "1.9.0"
+version = "1.9.1"
 edition = "2024"
 
 [dependencies]
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 aws-lc-sys = { version = "0.48.0", default-features = false, features = ["all-bindings"] }
 base64 = "0.23.1"
-collection = { version = "1.9.0", path = "../collection" }
+collection = { version = "1.9.1", path = "../collection" }
 cookie = "0.18.4"
 cookie_store = { version = "0.22.1", default-features = false, features = ["preserve_order"] }
+encoding_rs = "0.8.44"
 fastrand = "2.5.0"
-reqwest = { version = "0.13.5", features = ["blocking", "cookies", "form", "multipart", "socks"] }
+hyper = { version = "1.13.1", default-features = false, features = ["client", "http1"] }
+reqwest = { version = "0.13.5", features = ["blocking", "brotli", "cookies", "deflate", "form", "gzip", "multipart", "socks"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 
