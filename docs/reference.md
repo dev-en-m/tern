@@ -49,6 +49,7 @@ All functions, options and limits of Tern. For a short introduction, see the [RE
 - Preview: the Body tab shows PNG, JPEG, GIF, WebP and ICO images. **Open in browser** opens an HTML or SVG response in the default browser. Its scripts run in a sandbox, without access to files or to the cookies of the browser.
 - Visualizations: `bru.visualize()` shows a table in the **Visualize** tab, or opens HTML or a Handlebars template in the browser.
 - Import: **New collection** → **Import files** reads OpenCollection files, Postman collections (2.0 and 2.1), Postman environments, Insomnia exports (version 4 and 5), OpenAPI 3.0 and 3.1, Swagger 2.0, and WSDL. Postman scripts are translated to the functions of Bruno. The converters are the ones of [Bruno](https://github.com/usebruno/bruno) (MIT license). A note names each part that is not imported.
+- `.bru` collections: **Open collection** asks to convert the collection to YAML. Tern makes a new folder and does not change the old one. Files keep their names. Notes name the files that were not converted, and the secret variables that need a value.
 - Export: **Export**, next to the name of the collection, makes one file of it: an **OpenCollection file**, or a **Postman file** (format 2.1, with the scripts translated to the functions of Postman). Bruno and Tern can import both. A note names each part that is not in the file.
 - Examples: **Save as example** in the response saves the request and the response in the file of the request, in the format of Bruno. **Examples** next to **History** shows, changes, duplicates and deletes them, and copies the request of an example into the editor. The window can also make an example without a send.
 - History: the **History** button shows the last 200 sent requests of the active collection, also those of a run. **Open request** opens the request in a tab.
@@ -95,7 +96,7 @@ Tern opens files with these items without an error and keeps them when it saves.
 - The names of the folders on the disk are not in an exported file. After an import, look at the paths that scripts load with `require()`.
 - Workspace entries with a `remote` whose folder does not exist: Tern does not download them.
 - gRPC and WebSocket requests, and the schema of a GraphQL server.
-- `.bru` collections.
+- Editing of `.bru` files. Tern converts a `.bru` collection to YAML in a new folder.
 - Windows and Linux.
 
 ## Security
@@ -169,16 +170,17 @@ tern run examples/demo scripts --env httpbin --reporter-junit report.xml
 - The value of a secret variable comes from `--env-var` or `--global-env-var`, or from the macOS keychain. macOS can ask for permission the first time.
 - The output and the reports show `***` in place of the value of a secret variable. Mark the variable as secret in the environment. In the output, Tern does not hide other values.
 
-`tern import` makes a collection from an OpenCollection, Postman, Insomnia, OpenAPI, Swagger or WSDL file. It writes the same content as `bru import`, which does not read OpenCollection files. It does not write the values of secret variables.
+`tern import` makes a collection from a `.bru` folder, or from an OpenCollection, Postman, Insomnia, OpenAPI, Swagger or WSDL file. It writes the same content as `bru import`, which does not read `.bru` folders and OpenCollection files. It does not write the values of secret variables.
 
 ```sh
 tern import postman --source shop.json --output ~/collections --env stage.json
 tern import openapi --source api.yml --output ~/collections --group-by path
+tern import bru --source ~/old/shop --output ~/collections
 ```
 
 | Option | Meaning |
 |---|---|
-| `--source <file>` | Import this file. |
+| `--source <file or folder>` | Import this file, or this folder with `bruno.json`. |
 | `--output <folder>` | Create the folder of the collection in this folder. |
 | `--collection-name <name>` | Use this name for the collection. |
 | `--env <file>` | Import this Postman environment too. Can be used more than once. |
@@ -215,7 +217,7 @@ The folders in `fixtures/` are test data. Some files in them are broken on purpo
 | `crates/engine` | Builds and sends one request with the blocking `reqwest` client. No async runtime. Dynamic variables and OAuth 2 tokens. |
 | `crates/script` | Runs scripts, tests, and assertions with QuickJS (`rquickjs`), with a time limit and a memory limit. Includes Chai (MIT license). |
 | `crates/runner` | Runs one request with its scripts and tests, or a list of requests. The window and the command line use it. |
-| `crates/convert` | Imports OpenCollection, Postman, Insomnia, OpenAPI and WSDL files, and exports to Postman. The converters of Bruno (MIT license) run in QuickJS. `bun build.js` in `crates/convert/libraries` builds them. |
+| `crates/convert` | Converts `.bru` folders, imports OpenCollection, Postman, Insomnia, OpenAPI and WSDL files, and exports to Postman. The converters of Bruno (MIT license) run in QuickJS. `bun build.js` in `crates/convert/libraries` builds them. |
 | `crates/cli` | The `tern` command. |
 | `crates/app` | The `egui` desktop application. Tested with `egui_kittest`. |
 

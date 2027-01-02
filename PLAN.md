@@ -2111,7 +2111,7 @@ Design of target 9, export:
 
 | No | Branch | Target | Status |
 |---|---|---|---|
-| 1 | `feature/convert-bru` | Convert a `.bru` collection to an OpenCollection folder. | Open |
+| 1 | `feature/convert-bru` | Convert a `.bru` collection to an OpenCollection folder. | Done |
 | 2 | `feature/websocket` | WebSocket requests: connect, send messages, and show the messages. | Open |
 | 3 | `feature/grpc` | gRPC: unary calls, `.proto` files, server reflection, metadata and authentication. | Open |
 | 4 | `feature/grpc-streams` | gRPC: client, server and bidirectional streams, and the scripts of a call. | Open |
@@ -2124,17 +2124,19 @@ Design of target 1, conversion of `.bru` collections:
 - Tern does not read and write `.bru` files in place. Bruno marks the format as deprecated, supports it until January 2028, and has **Migrate to YML** in its app. A second format would be in each part of Tern that reads or writes a file.
 - **Open collection** on a folder with `bruno.json` asks: **Convert to YAML** or **Cancel**. The user selects the folder for the new collection, and Tern opens it. `tern import bru --source <folder> --output <folder>` does the same.
 - Bruno removes the old files. Tern makes a new folder and does not change the old one, so nothing is lost after an error.
-- The converter is the one of Bruno: `@usebruno/filestore` 0.15.0, with its `.bru` parser `@usebruno/lang` 0.42.0. `crates/convert/libraries` has both packages already. The parser adds about 0.5 MB to the bundle at most.
-- The files are `bruno.json`, `collection.bru`, `folder.bru`, `environments/*.bru`, and the requests. The result goes through `import_collection`.
-- Tern copies all other files, for example `.js` files, certificates, files of a body and `.env`, because requests point to them. It does not copy `.git`, `node_modules` and the folders in `ignore`. Folders keep their names, so the paths in scripts stay correct.
+- The converter is the one of Bruno: `@usebruno/filestore` 0.15.0, with its `.bru` parser `@usebruno/lang` 0.42.0. `crates/convert/libraries` has both packages already. The parser adds 0.3 MB to the bundle. It starts only for a `.bru` folder.
+- Each `.bru` file becomes a `.yml` file with the same name in the same folder. `bruno.json` and `collection.bru` become `opencollection.yml`. The old format of the proxy in `bruno.json` becomes the new one. Bruno loses it.
+- Tern copies all other files, for example `.js` files, certificates, files of a body and `.env`, because requests point to them. It does not copy `.git` and `node_modules`. It does not copy the entries of `ignore`, links to folders, and `.yml` files, because Bruno and Tern would read them as requests. A note names these. Folders keep their names, so the paths in scripts stay correct.
 - A `.bru` file has the names of secret variables and no values. A note says that the values must be set again. A note names each file that has an error, and the other files are converted.
+- A `.bru` request without the setting `encodeUrl` sends its URL without encoding. The YAML writer of Bruno makes `true` from it, which changes the request. Tern writes `false`.
+- A note names the files that contain the name of a `.bru` file, for example in `bru.runRequest`. Tern does not change scripts.
 - Measured in QuickJS: the parser needs 0.9 s to start and 7.5 ms for each file. So 1,000 requests need about 8 s, in the background, with **Cancel**.
 - Measured with the 112 files of `parity/collection`: after YAML, `.bru` and YAML again, 98 files are the same. In 10 files, only empty or default values are new. 2 files lose spaces at the start of a header value, because `.bru` cannot hold them. In 2 files only the order is different, because `.bru` writes disabled entries last.
 
 | Test | What it checks |
 |---|---|
 | `a_bru_folder_is_converted` | Requests, folders, environments, other files, ignored folders, and no change in the old folder. |
-| `broken_bru_files_are_named` | The note for a broken file, and the error for a folder without `bruno.json`. |
+| `broken_bru_folders` | The errors for a folder without `bruno.json`, or with a broken one. |
 | `a_bru_collection_opens_in_the_window` | The question, the new folder, **Cancel**, and the notes. |
 | `an_import_runs_in_the_terminal` | `tern import bru`, and a run of the converted requests. |
 

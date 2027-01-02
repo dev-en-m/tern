@@ -103,7 +103,7 @@ You do not have to move. Click **Open collection** on a YAML collection from Bru
 
 Three things to know first:
 
-- Tern does not open `.bru` collections, only YAML collections.
+- Tern works with YAML files. For an older `.bru` collection, **Open collection** makes a YAML copy in a new folder, and does not change the old one.
 - Enter your secret values in Tern one time. The two apps use different stores.
 - A save in Tern removes YAML comments.
 

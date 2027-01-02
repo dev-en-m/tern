@@ -160,7 +160,7 @@ fn detects_bru_collection() {
     assert!(matches!(err, LoadError::BruCollection { .. }));
     assert_eq!(
         err.to_string(),
-        "This is a .bru collection. It is not supported."
+        "This is a .bru collection. Convert it with Open collection, or with tern import bru."
     );
 }
 

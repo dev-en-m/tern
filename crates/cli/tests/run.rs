@@ -1190,6 +1190,22 @@ fn an_import_runs_in_the_terminal() {
     assert_eq!(run.code, 0, "{}{}", run.out, run.err);
     assert!(run.out.contains("getOk"), "{}", run.out);
 
+    let old = path("old");
+    fs::create_dir(&old).unwrap();
+    fs::write(dir.path().join("old/bruno.json"), r#"{"name": "Old"}"#).unwrap();
+    let text = format!(
+        "meta {{\n  name: bruOk\n  type: http\n}}\n\nget {{\n  url: {}/ok\n}}\n\nassert {{\n  res.body.id: eq 7\n}}\n",
+        server.base_url()
+    );
+    fs::write(dir.path().join("old/ok.bru"), text).unwrap();
+    assert!(tern(&["run", &old]).err.contains("tern import bru"));
+    let words = ["import", "bru", "--source", &old, "--output", &out];
+    let result = tern(&[&words[..], &["--collection-name", "New"]].concat());
+    assert_eq!(result.code, 0, "{}", result.err);
+    let run = tern(&["run", &path("new")]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    assert!(run.out.contains("bruOk"), "{}", run.out);
+
     for (words, message) in [
         (vec!["--output", "x"], "--source is missing."),
         (
