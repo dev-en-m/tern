@@ -598,6 +598,8 @@ Use the `Swatinem/rust-cache` action to make builds faster. Add the status badge
 8. Architecture: the diagram from section 3.2 and one sentence for each crate.
 9. Compatibility: "Tested with collections from Bruno version X."
 
+After version 1.9, the README is a short introduction. The full features list, the full "Not supported" list, the command line options, the architecture and the known limits are in `docs/reference.md`. Each release updates that file.
+
 Tools for the media: macOS screenshot (`Command + Shift + 5`) and Kap or a similar tool for the GIF.
 
 ---
