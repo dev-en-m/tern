@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.8 is done. 1.9 is complete and waits for its release. 2.0 is planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.9 is done. 2.0 is planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1495,7 +1495,7 @@ Design of target 7, PKCS 12 files and encrypted keys:
 - [x] `release/1.6.0` is merged into `main` (by the owner) and `develop`. Tag `v1.6.0` is on `main`.
 - [x] `release/1.7.0` is merged into `main` (by the owner) and `develop`. Tag `v1.7.0` is on `main`.
 - [x] `release/1.8.0` is merged into `main` (by the owner) and `develop`. Tag `v1.8.0` is on `main`.
-- [ ] `release/1.9.0` is merged into `main` (by the owner) and `develop`. Tag `v1.9.0` is on `main`.
+- [x] `release/1.9.0` is merged into `main` (by the owner) and `develop`. Tag `v1.9.0` is on `main`.
 
 ### 15.7 Version 1.6: edit all in the window
 
