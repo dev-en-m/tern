@@ -49,6 +49,10 @@ impl EnvManager {
         }
     }
 
+    pub fn idle(&self) -> bool {
+        self.step == Step::Edit && !self.dirty()
+    }
+
     fn dirty(&self) -> bool {
         self.current
             .as_ref()
@@ -84,8 +88,7 @@ impl EnvManager {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(LIST_WIDTH);
-                let idle = self.step == Step::Edit && !self.dirty();
-                ui.add_enabled_ui(idle, |ui| self.list(ui, environments));
+                ui.add_enabled_ui(self.idle(), |ui| self.list(ui, environments));
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -137,7 +140,7 @@ impl EnvManager {
     fn edit(&mut self, ui: &mut Ui, environments: &[Environment]) -> Option<Action> {
         let dirty = self.dirty();
         let Some((saved, editor)) = &mut self.current else {
-            ui.weak("This collection has no environment.");
+            ui.weak("There is no environment yet.");
             return ui.button("Close").clicked().then_some(Action::Close);
         };
         let parents = possible_parents(environments, &saved.path);
@@ -327,7 +330,7 @@ mod tests {
     fn first_environment_is_created_and_selected() {
         let mut setup = Setup::new(&[]);
         setup.click("Environments");
-        assert!(setup.has("This collection has no environment."));
+        assert!(setup.has("There is no environment yet."));
         assert!(!setup.enabled("Rename"));
         setup.click("New environment");
         setup.type_name("dev");
@@ -344,7 +347,7 @@ mod tests {
         let mut setup = Setup::new(&[]);
         setup.click("Environments");
         setup.click("Close");
-        assert!(!setup.has("This collection has no environment."));
+        assert!(!setup.has("There is no environment yet."));
     }
 
     #[test]

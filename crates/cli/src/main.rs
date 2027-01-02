@@ -1,5 +1,6 @@
 mod data;
 mod html;
+mod import;
 mod mask;
 mod report;
 
@@ -13,7 +14,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::vec::IntoIter;
 use std::{env, fs, io, thread};
 
-use collection::{Environment, Values, Variable, load_collection, load_environment};
+use collection::{
+    Environment, Values, Variable, Workspace, environment_chain, load_collection, load_environment,
+    load_workspace,
+};
 use engine::{Cookies, Tls};
 use runner::{JUMP_LIMIT, Job, Keychain, RunState};
 
@@ -24,11 +28,29 @@ use report::{Entry, Skip, Totals};
 const PARALLEL_LIMIT: usize = 16;
 
 const USAGE: &str = "Usage: tern run <collection> [folder or request] [options]
+       tern import [opencollection, postman, insomnia, openapi or wsdl] --source <file> --output <folder>
 
-Options:
+Options of tern import:
+  --source <file>          Import this Postman, Insomnia, OpenAPI or WSDL file.
+  --output <folder>        Create the folder of the collection in this folder.
+  --collection-name <name> Use this name for the collection.
+  --env <file>             Import this Postman environment too. Can be used more than once.
+  --group-by <tags or path>
+                           Make the folders from the tags or the paths (OpenAPI).
+  --auth-placement <request or collection>
+                           Write the authentication to this place (OpenAPI).
+  --request-name-source <summary, operationId, description or path>
+                           Name the requests after this field (OpenAPI).
+
+Options of tern run:
   --env <name>             Use this environment.
   --env-file <file>        Use the environment in this file.
   --env-var <NAME=value>   Replace one environment variable. Can be used more than once.
+  --global-env <name>      Use this global environment of the workspace.
+  --global-env-var <NAME=value>
+                           Replace one global variable. Can be used more than once.
+  --workspace-path <folder>
+                           Use the workspace in this folder.
   --tags <a,b>             Run only the requests with one of these tags.
   --exclude-tags <a,b>     Do not run the requests with one of these tags.
   --tests-only             Run only the requests with a test or an assertion.
@@ -68,6 +90,9 @@ struct Args {
     iterations: Option<usize>,
     data: Option<(String, bool)>,
     env_vars: Vec<(String, String)>,
+    global_env: Option<String>,
+    global_env_vars: Vec<(String, String)>,
+    workspace: Option<String>,
     parallel: bool,
     bail: bool,
     delay: Duration,
@@ -117,6 +142,9 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--env",
             "--env-file",
             "--env-var",
+            "--global-env",
+            "--global-env-var",
+            "--workspace-path",
             "--tags",
             "--exclude-tags",
             "--iteration-count",
@@ -138,6 +166,8 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             .ok_or_else(|| format!("{flag} needs a value."))?;
         match flag.as_str() {
             "--env" => args.env = Some(value),
+            "--global-env" => args.global_env = Some(value),
+            "--workspace-path" => args.workspace = Some(value),
             "--env-file" => args.env_file = Some(value),
             "--tags" => args.tags.extend(tags(&value)),
             "--exclude-tags" => args.exclude_tags.extend(tags(&value)),
@@ -151,9 +181,14 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
                 }
                 args.data = Some((value, flag == "--csv-file-path"));
             }
-            "--env-var" => {
-                let (name, value) = value.split_once('=').ok_or("--env-var needs NAME=value.")?;
-                args.env_vars.push((name.into(), value.into()));
+            "--env-var" | "--global-env-var" => {
+                let pair = value.split_once('=');
+                let (name, value) = pair.ok_or_else(|| format!("{flag} needs NAME=value."))?;
+                let list = match flag.as_str() {
+                    "--env-var" => &mut args.env_vars,
+                    _ => &mut args.global_env_vars,
+                };
+                list.push((name.into(), value.into()));
             }
             "--delay" => {
                 let ms = value
@@ -206,18 +241,102 @@ fn find_scope(root: &Path, scope: Option<&str>) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("{scope} is not in the collection."))
 }
 
+fn replace(
+    environments: &mut [Environment],
+    known: &[Variable],
+    replaced: Vec<(String, String)>,
+) -> Vec<Variable> {
+    let mut variables: Vec<Variable> = Vec::new();
+    for (name, value) in replaced {
+        let same = |v: &Variable| v.name.as_deref() == Some(name.as_str());
+        let mut all = environments.iter().flat_map(|e| &e.variables);
+        let secret = known
+            .iter()
+            .find(|v| same(v))
+            .or_else(|| all.find(|v| same(v)));
+        let secret = secret.and_then(|v| v.secret);
+        variables.retain(|v| !same(v));
+        for environment in environments.iter_mut() {
+            environment.variables.retain(|v| !same(v));
+        }
+        variables.push(Variable {
+            secret,
+            name: Some(name),
+            value: Some(value.into()),
+            disabled: None,
+            other: Default::default(),
+        });
+    }
+    variables
+}
+
+fn global(
+    found: Option<Workspace>,
+    args: &Args,
+) -> Result<(Option<Workspace>, Option<String>), String> {
+    let found = match &args.workspace {
+        Some(path) => Some(
+            load_workspace(Path::new(path))
+                .ok_or_else(|| format!("The folder {path} has no workspace.yml."))?,
+        ),
+        None => found,
+    };
+    let replaced = args.global_env_vars.clone();
+    let mut warning = None;
+    let mut workspace = match &args.global_env {
+        Some(name) => {
+            let workspace = found.ok_or(
+                "The collection is not in a workspace. Use --workspace-path with --global-env.",
+            )?;
+            if !workspace.errors.is_empty() {
+                return Err(workspace.errors.join("\n"));
+            }
+            let (chain, broken) = environment_chain(&workspace.environments, name);
+            if chain.is_empty() {
+                return Err(format!("The workspace has no environment \"{name}\"."));
+            }
+            warning = broken;
+            Workspace {
+                environments: chain.into_iter().cloned().collect(),
+                selected: Some(name.clone()),
+                ..workspace
+            }
+        }
+        None if replaced.is_empty() => return Ok((None, None)),
+        None => Workspace {
+            environments: vec![no_environment()],
+            selected: Some(String::new()),
+            ..Default::default()
+        },
+    };
+    let known = workspace.environment().map(|e| e.variables);
+    let variables = replace(
+        &mut workspace.environments,
+        &known.unwrap_or_default(),
+        replaced,
+    );
+    workspace.load_secrets(&Keychain);
+    let own = workspace.environments.len() - 1;
+    workspace.environments[own].variables.extend(variables);
+    Ok((Some(workspace), warning))
+}
+
+fn no_environment() -> Environment {
+    Environment {
+        name: String::new(),
+        variables: Vec::new(),
+        path: PathBuf::new(),
+        other: Default::default(),
+    }
+}
+
 fn environment(
     collection: &mut collection::Collection,
     name: Option<&str>,
     file: Option<Environment>,
     replaced: Vec<(String, String)>,
 ) -> Result<(Environment, Option<String>), String> {
-    let mut environment = Environment {
-        name: String::new(),
-        variables: Vec::new(),
-        path: PathBuf::new(),
-        other: Default::default(),
-    };
+    let mut environment = no_environment();
     let mut warning = None;
     if let Some(name) = name {
         let (chain, broken) = collection.environment_chain(name);
@@ -230,25 +349,8 @@ fn environment(
     }
     let has_file = file.is_some();
     collection.environments.extend(file);
-    let mut variables: Vec<Variable> = Vec::new();
-    for (name, value) in replaced {
-        let same = |v: &Variable| v.name.as_deref() == Some(name.as_str());
-        let mut known = environment.variables.iter();
-        let mut all = collection.environments.iter().flat_map(|e| &e.variables);
-        let secret = known.find(|v| same(v)).or_else(|| all.find(|v| same(v)));
-        let secret = secret.and_then(|v| v.secret);
-        variables.retain(|v| !same(v));
-        for environment in &mut collection.environments {
-            environment.variables.retain(|v| !same(v));
-        }
-        variables.push(Variable {
-            secret,
-            name: Some(name),
-            value: Some(value.into()),
-            disabled: None,
-            other: Default::default(),
-        });
-    }
+    let known = environment.variables.clone();
+    let variables = replace(&mut collection.environments, &known, replaced);
     collection.load_secrets(&Keychain);
     let file = has_file.then(|| collection.environments.pop()).flatten();
     if let Some(name) = name {
@@ -311,9 +413,11 @@ fn run(args: Args) -> Result<bool, String> {
     let file = args.env_file.as_deref().map(Path::new);
     let file = file.map(load_environment).transpose();
     let file = file.map_err(|e| e.to_string())?;
+    let (workspace, broken) = global(collection.workspace.take(), &args)?;
     let replaced = args.env_vars.clone();
     let (environment, warning) = environment(&mut collection, args.env.as_deref(), file, replaced)?;
-    if let Some(warning) = warning {
+    collection.workspace = workspace;
+    for warning in warning.into_iter().chain(broken) {
         say(&format!("warning: {warning}"));
     }
     let mut jobs = runner::jobs(&collection, &scope, Some(&environment), &Default::default());
@@ -321,13 +425,16 @@ fn run(args: Args) -> Result<bool, String> {
     if jobs.is_empty() {
         return Err("No requests to run.".into());
     }
+    let globals = collection.workspace.as_ref();
+    let globals = globals.and_then(Workspace::environment);
+    let globals = globals.map(|e| e.variables).unwrap_or_default();
     let run = Run {
         args: &args,
         root: &root,
         jobs: &jobs,
         total: rows.len(),
         rows: Mutex::new(rows.into_iter().enumerate()),
-        mask: Mutex::new(Mask::new(&environment)),
+        mask: Mutex::new(Mask::new(environment.variables.iter().chain(&globals))),
         stopped: AtomicBool::new(false),
         endless: AtomicBool::new(false),
     };
@@ -433,6 +540,7 @@ impl Run<'_> {
         let step = runner::next_job(jobs, index, &flow, state);
         let mut mask = self.mask.lock().unwrap();
         mask.add_changes(&state.changes.environment);
+        mask.add_changes(&state.changes.global);
         let entry = Entry::new(label, result, &self.args.skip, &mask);
         let warnings = [runner::unused_message(job.unused()), step.warning];
         let warnings = warnings.into_iter().flatten();
@@ -464,6 +572,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("run") => parse(words).and_then(run),
+        Some("import") => import::import(words),
         Some(other) => Err(format!("Unknown command: {other}\n\n{USAGE}")),
         None => Err(USAGE.into()),
     };

@@ -1306,7 +1306,7 @@ Global environments, environment `extends`, colors, and import or export of envi
 
 ## 15. Road to the features of Bruno
 
-Status: 1.7 is done. 1.8 is complete and waits for its release. 1.9 and 2.0 are planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
+Status: 1.8 is done. 1.9 is complete and waits for its release. 2.0 is planned. There is no release 1.4.1: its fixes are in 1.5.0. Reference: Bruno CLI 4.4.0 and docs.usebruno.com, read on 2026-12-28.
 
 ### 15.1 Goal and order
 
@@ -1339,7 +1339,7 @@ Each version gets its own section with a design before its code starts.
 | License portal, SSO, SCIM, billing | They manage paid Bruno licenses. |
 | Secret managers (Vault, AWS, Azure, Google, 1Password) | Part of the paid edition. Each one needs an account to test. |
 | Git window | Tern files work with each Git tool. |
-| AI, MCP server, Apps, response visualization | Not needed to run a collection. |
+| AI, MCP server, Apps | Not needed to run a collection. |
 | Mock servers, OpenAPI sync, generated HTML documentation | Separate tools, not part of the client. |
 | VS Code extension, Backstage | Separate products. |
 
@@ -1489,11 +1489,13 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | 1.6 | All four are complete. The comparison test finds no new difference. |
 | 1.7 | All four are complete. The comparison test sends 90 requests with each program and finds no new difference. |
 | 1.8 | All four are complete. The comparison test sends 139 requests with each program and finds no new difference. |
+| 1.9 | All four are complete. The comparison test sends 143 requests with each program and finds no new difference. |
 
 - [x] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.
 - [x] `release/1.6.0` is merged into `main` (by the owner) and `develop`. Tag `v1.6.0` is on `main`.
 - [x] `release/1.7.0` is merged into `main` (by the owner) and `develop`. Tag `v1.7.0` is on `main`.
-- [ ] `release/1.8.0` is merged into `main` (by the owner) and `develop`. Tag `v1.8.0` is on `main`.
+- [x] `release/1.8.0` is merged into `main` (by the owner) and `develop`. Tag `v1.8.0` is on `main`.
+- [ ] `release/1.9.0` is merged into `main` (by the owner) and `develop`. Tag `v1.9.0` is on `main`.
 
 ### 15.7 Version 1.6: edit all in the window
 
@@ -1924,3 +1926,181 @@ Design of target 7, run reports:
 | `reports_leave_out_parts` | Each option that removes headers or bodies. |
 | `parallel_iterations_run_at_the_same_time` | Two requests that wait for each other, separate variables and cookies, and the order. |
 | `a_failure_stops_parallel_iterations` | `--bail`, and the limit of 16. |
+
+### 15.10 Version 1.9: daily work
+
+| No | Branch | Target | Status |
+|---|---|---|---|
+| 1 | `feature/global-environments` | Global environments of a workspace: in the window, in `tern run` and in scripts. | Done |
+| 2 | `feature/workspaces` | Workspaces: create and open a `workspace.yml`, and more than one collection in the window. | Done |
+| 3 | `feature/history` | Request history, a timeline with the sent request of each response, and the last collections after a restart. | Done |
+| 4 | `feature/examples` | Response examples: show, save and delete them. | Done |
+| 5 | `feature/code-generator` | Code for a request in other languages. | Done |
+| 6 | `feature/preview` | Preview of images and HTML, and `bru.visualize`. | Done |
+| 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Done |
+| 8 | `feature/import-specifications` | Import of OpenAPI and WSDL. | Done |
+| 9 | `feature/export` | Export to one OpenCollection file and to Postman. | Done |
+
+The design of each target is written before its code starts. The Bruno CLI 4.4.0 and the packages in it are the reference.
+
+Design of target 1, global environments:
+
+- A workspace is a folder with the file `workspace.yml`. Its global environments are in `environments/*.yml`, in the same format as the environments of a collection, with `extends` and secret variables.
+- `collection`: `load_collection` finds the workspace in the collection folder or in the nearest parent folder, as the Bruno CLI does. `Collection.workspace` holds the environments and the name of the selected one. `Collection::scopes` adds its variables, so the window, the runner, `tern run` and "Copy as cURL" get them with no other change.
+- Global variables have the lowest precedence. A collection variable with the same name wins, as in Bruno.
+- Scripts: `bru.getGlobalEnvVar`, `setGlobalEnvVar`, `hasGlobalEnvVar`, `deleteGlobalEnvVar`, `getAllGlobalEnvVars` and `deleteAllGlobalEnvVars`. A set with no selected global environment is an error, as for `bru.setEnvVar`. Bruno keeps the value for the run.
+- `getAllGlobalEnvVars` in the Bruno CLI also gives its internal name `__name__`. Tern does not.
+- The window has a second selector for the global environment when the collection is in a workspace. The environment manager switches between the two lists. Changes of scripts go into the file of the global environment.
+- `tern run`: `--global-env <name>`, `--global-env-var <NAME=value>` and `--workspace-path <folder>`, with the names of Bruno. The values of secret variables are hidden in the output and in the reports. The command does not write files. Bruno writes the changes of scripts into them.
+- A broken file in the workspace shows in the window. It stops `tern run` only together with `--global-env`.
+
+| Test | What it checks |
+|---|---|
+| `a_collection_finds_its_workspace` | The nearest parent folder, precedence, `extends`, secret values, and broken files. |
+| `scripts_use_global_variables` | Each function, and the error without a global environment. |
+| `global_environments_in_a_run` | The three options, hidden values, and the errors. |
+| `global_environments_in_the_window` | The selector, the manager, and a change by a script. |
+| `variables/global` | Comparison with the Bruno CLI. |
+
+Design of target 2, workspaces:
+
+- The window can have more than one collection open. One of them is active: the tree, the tabs and the environment selector belong to it. A list above the tree selects the active collection.
+- Each collection keeps its tabs, responses, environment, runtime variables, filter and run when another collection is active. A request or a run that is in work goes on. Its result appears when the collection is active again. A run stops when its collection closes. The cookies and the preferences are the same for all collections, as in Bruno.
+- **Open collection** adds a collection. Before, it replaced the open one. When the collection is open already, Tern makes it active and reads its files again. Tabs with unsaved changes stay.
+- **Open collection** on a folder with `workspace.yml` opens all collections of the workspace. The dialog of **New collection** can also make a workspace: a folder with `workspace.yml`, `collections` and `environments`, as in Bruno.
+- When a workspace is open, Tern adds each opened or new collection to `workspace.yml`. New collections go into the folder `collections`. **Remove from workspace** removes the entry. The files of the collection stay.
+- `workspace.yml` has the format of Bruno. A path is relative to the workspace when it needs two `..` at most, and absolute if not. Unknown fields stay in the file, for example `specs`, `docs` and `remote`.
+- All collections of a workspace use its global environments, also when their folder is outside the workspace.
+- To close a workspace, to open another one, and to close a collection, there must be no unsaved change in them. Tern shows a message and does nothing if there is one.
+- Tern does not download a collection with `remote`, and does not change the order of the list.
+
+| Test | What it checks |
+|---|---|
+| `a_workspace_file_lists_its_collections` | Reading, adding and removing entries, paths, unknown fields, and a new workspace. |
+| `collections_stay_open` | The list, the state of each collection, and closing. |
+| `a_run_goes_on_in_the_background` | A run and its changes, while another collection is active. |
+| `a_workspace_opens_its_collections` | Open, add, create, remove, a missing folder, and the global environment. |
+| `unsaved_changes_keep_a_workspace_open` | The message, and that nothing closes. |
+
+Design of target 3, history and timeline:
+
+- An exchange is one request that Tern sent, together with its response or its error. `runner::Outcome.exchanges` holds the exchanges of one send: the request, and each `bru.sendRequest` and `bru.runRequest` of its scripts. The source of an exchange is the request, a script before it, or a script after it.
+- The **Timeline** tab of the response shows the exchanges of the request, the newest first. Each one shows the sent method, URL, headers and body, and the status, time, size, headers and body of the response. When a send fails, the timeline shows below the error.
+- **History** opens a window with the exchanges of the active collection, also those of a run. A button opens the request in a tab. **Clear history** removes all entries, and the timeline with them.
+- Each collection keeps its last 200 exchanges, with 64 KB of each body at most. They stay in memory only, because headers and bodies hold secret values. Bruno does not document if its history stays after a restart.
+- A request that Tern did not send has no entry. Token requests of OAuth 2, single redirects, and the times of DNS and TLS are not in the timeline.
+- After a restart, Tern opens the last workspace or the last collections, with the selected environments. The list is in `session.json`, next to `preferences.json`. Open request tabs do not come back. A folder that does not exist shows a message, and Tern removes it from the list.
+
+| Test | What it checks |
+|---|---|
+| `exchanges_hold_the_requests_of_scripts` | The order, the source, a failed send, and the limit of the body. |
+| `the_timeline_shows_each_send` | The tab, the sent request, a failed send, and a rename. |
+| `the_history_shows_all_requests_of_a_collection` | A run, the button for the request, clearing, and the limit. |
+| `the_last_collections_open_again` | Collections, environments, a workspace, a missing folder, and errors. |
+
+Design of target 4, response examples:
+
+- An example is a saved request together with a response. It is an entry of `examples` in the file of the request, in the format of OpenCollection: `name`, `description`, `request` (`url`, `method`, `headers`, `params`, `body`) and `response` (`status`, `statusText`, `headers`, `body` with `type` and `data`).
+- **Examples** next to **History** opens a window with the examples of the active request. It shows the request and the response of each one. Bruno shows them in the tree. The window keeps the tree short.
+- **Save as example** in the response asks for a name and adds an example. The request part is the text of the editor, so `{{variables}}` stay as names and their secret values do not go into the file. The response part can hold secret values, so the dialog says that the file keeps the headers and the body.
+- **Add example** makes an example from the request with no send, with the status 200 and an empty body.
+- An example can be changed (name, description, status and body of the response), duplicated and deleted. A header of the response can be removed, for example a cookie. **Use in request** copies the request part into the editor. Bruno has **Try**, which sends it from a temporary tab.
+- Each of these changes is a change of the request. **Save** writes the file, and closing the tab asks first.
+- The type of the body comes from the content type: JSON, XML, HTML or text. A binary response and a body of more than 2 MB cannot be an example.
+- Only HTTP requests have examples. The YAML reader of Bruno drops the examples of a GraphQL request. Unknown fields of an example stay in the file.
+
+| Test | What it checks |
+|---|---|
+| `examples_stay_the_same_after_a_save` | Reading and writing, unknown fields, and an example that Bruno wrote. |
+| `a_response_becomes_an_example` | The name, the parts, the body types, variables, and a binary response. |
+| `examples_can_be_changed` | Add, change, duplicate, delete, use in the request, and Save. |
+
+Design of target 5, code for a request:
+
+- **Code** next to **Examples** opens a window with the code of the active request, a list of languages, and **Copy code**. The window keeps the request of the click, so dynamic variables do not change while it is open. Click **Code** again after a change.
+- Languages: JavaScript (fetch), Node.js (axios), Python (requests, http.client), Go, Java, Kotlin (OkHttp), C#, PHP (cURL), Ruby, Rust (reqwest), Swift, PowerShell, HTTPie and Wget. **Copy as cURL** stays as it is. Tern keeps the last selected language until it closes.
+- Bruno uses the library httpsnippet, with 39 variants. A test of version 3.0.10 showed wrong code: in JavaScript a quote in a JSON body loses its escape, in PHP `true` becomes `null`, and files are only text. So `engine` has its own templates: one for each language, with one function for a correct text in that language.
+- The values are the ones of **Copy as cURL**: variables have their values, and secret variables, missing variables and the OAuth 2 token stay as `{{name}}`. Scripts do not run.
+- Basic, Bearer and API key authentication are in the code. For Digest, NTLM, WSSE, AWS, EdgeGrid and OAuth 1 the window says that the code does not have them.
+- A multipart body without files is in the code as text with a fixed boundary. For a request with a file, the window says to use **Copy as cURL**.
+- Headers with the same name become one header, because many languages keep them in a map.
+
+| Test | What it checks |
+|---|---|
+| `code_sends_the_same_request` | Python and Ruby run the code, and the server gets the same method, path, headers and body, with quotes, `$`, `#{}` and Unicode. |
+| `each_language_has_correct_text` | The code of each language, with a body and without one. |
+| `code_keeps_secret_names` | `{{name}}` in a URL, a header, a body and Basic authentication. |
+| `the_code_window_shows_and_copies_code` | The button, the languages, the messages and the clipboard. |
+
+Design of target 6, preview:
+
+- The Body tab shows an image in place of text: PNG, JPEG, GIF (the first picture), WebP and ICO. The size in pixels is above it. The first bytes of the body select the format, and the content type must not name another type. An image of more than 16384 pixels on a side, or that needs more than 256 MB, shows an error. The Raw tab and **Save response** stay as they are.
+- egui cannot draw HTML. A web view would add a second window system to Tern. So **Open in browser** writes the page to a file in the temporary folder of the user and opens it in the default browser. There is one file, and the next page replaces it. The button shows for HTML and SVG.
+- The page is in a frame with the attribute `sandbox="allow-scripts"`. Its scripts run, but they cannot read files or cookies of the browser, and they cannot open other windows. Relative links use the address of the response.
+- `bru.visualize` is a part of this target. It was not in the plan (section 15.3) because a run does not need it, but the preview makes it small, and the import of Postman collections (target 7) needs it for `pm.visualizer.set`.
+- `bru.visualize("table", ...)` with the provider `ag-grid` or `react-table` shows a table in the new tab **Visualize** of the response. Tern draws it with its own table: no filters, no sorting, no cell functions, and 500 rows at most. `bru.visualize("html", ...)` with `content`, or with a Handlebars `template` and `data`, shows a button that opens the page in the browser. `bru.clearVisualizations()` removes all.
+- Handlebars 4.7.10, the version of Bruno, is in the library file of the scripts. Only the safe options work without `dangerouslyAllowAllOptions`, as in Bruno.
+- `tern run` and a run in the window ignore the visualizations. PDF, audio and video have no preview. Save the response to open them.
+
+| Test | What it checks |
+|---|---|
+| `an_image_shows_in_the_body` | The formats, a large image, a broken image, and text that looks like an image. |
+| `a_page_opens_in_the_browser` | The file, the frame, the address, and the error for the file. |
+| `scripts_make_visualizations` | Tables, HTML, templates, options, the errors, and clearing. |
+| `visualizations_show_in_the_response` | The tab, a table, columns, the limit, and a wrong table. |
+
+Design of target 7, import of Postman and Insomnia:
+
+- The converters are the ones of Bruno: `@usebruno/converters` 0.26.0 (MIT license), with its translation of Postman scripts. They run in QuickJS, without access to files or to the network. So the result is the same as in Bruno. Targets 8 and 9 use the same package.
+- New crate `convert`: `convert(text)` finds the type of the file and returns the collection, the environments and a list of notes. `crates/convert/libraries` builds `vendor/converters.js`. The parts that the import does not need are not in the file.
+- Types: Postman collections 2.0 and 2.1, Postman environments, Insomnia exports of version 4 (JSON) and version 5 (YAML).
+- The notes name the parts that are not in the result: script functions and packages that Tern does not have, and the parts of an Insomnia file that the converter of Bruno drops. Bruno drops these parts of Insomnia without a message.
+- The bundle uses the source files of the converters, and the authentication writer of `@usebruno/filestore` 0.15.0, as the Bruno CLI does. The authentication writer of the converters loses `akamai-edgegrid`.
+- The translation of one script needs about 20 ms. So the window converts in the background, with **Cancel**. A conversion stops after 5 minutes, or when it needs more than 512 MB of memory.
+- `collection`: the module `bundle.rs` writes a collection in one document as a folder with one file for each request. File names follow the rules of Tern. When a file cannot be written, Tern deletes the new folder.
+- A file name has 60 letters at most, because the name of a Postman request can be a long URL. The names `folder.yml`, `opencollection.yml` and `environments` are not used for an item, because Tern does not read them as items.
+- The window: **Import files** in the dialog of **New collection**. It takes more than one file. Collections come first. The environments then go into the active collection. The values of secret variables go into the keychain.
+- `tern import postman|insomnia --source <file> --output <folder>`, with `--collection-name` and `--env` of the Bruno CLI. The content of the file selects the converter. The command does not write the values of secret variables, as in Bruno. It does not read a URL.
+
+| Test | What it checks |
+|---|---|
+| `postman_collections`, `postman_environments`, `insomnia_exports` | The result and the notes for each type. |
+| `files_that_are_not_valid` | Other files, and the time limit. |
+| `a_document_becomes_a_folder` | Files, names, order, environments, secret values, and no folder after an error. |
+| `files_are_imported_in_the_window` | The button, more than one file, a workspace, the notes, and the errors. |
+| `an_import_runs_in_the_terminal` | The options, the errors, and a run of the imported requests against a test server. |
+
+Design of target 8, import of OpenAPI and WSDL:
+
+- The same button, **Import files**, and the same command, `tern import`, read OpenAPI 3.0 and 3.1, Swagger 2.0 (JSON or YAML), and WSDL. The converters are the ones of Bruno, in the same bundle. Each server of an OpenAPI file becomes an environment with `baseUrl`.
+- A specification can have more than one file. An OpenAPI file points to other files with `$ref`, and a WSDL file to schemas with `schemaLocation`. Tern reads files in the folder of the specification, and `.xsd` and `.wsdl` files in all local folders, as Bruno does. The limit is 10 MB for each file. It reads no URL.
+- A note names each file that Tern did not read. That part of the specification is then empty.
+- A date in a YAML file stays a text. Bruno writes `{}` for it in an example.
+- Bruno uses a package to follow `$ref`. It needs the class `URL`, which QuickJS does not have. Tern has its own module, `files.js`, for it.
+- `tern import openapi` has the options `--group-by tags|path`, `--auth-placement request|collection` and `--request-name-source summary|operationId|description|path` of the Bruno CLI. The window uses the first value of each option.
+
+| Test | What it checks |
+|---|---|
+| `openapi_files`, `swagger_files`, `wsdl_files` | The requests, the environments, the options, and the notes. |
+| `a_specification_can_have_more_files` | Files in the folder, files that point to files, circles, and the files that Tern does not read. |
+| `an_import_runs_in_the_terminal` | The options, and a run of the imported requests. |
+
+Design of target 9, export:
+
+- **Export** next to **Settings** of the collection has two entries: **OpenCollection file** and **Postman file**. The Bruno CLI has no export, so `tern` has none.
+- Tern exports the saved files. A note tells when an open tab has unsaved changes, and names each file that Tern cannot read.
+- `bundle.rs` makes one document of the folder, in the format of the Bruno export: `bundled: true`, the requests in `items`, the environments in `config.environments`, and each `.js` file as an item of type `script`. Unknown fields stay. Bruno drops them.
+- The values of secret variables are not in the file. The values of `.env` are not in the file. Files that a request sends, certificates and global environments are also not in the file.
+- **Import files** and `tern import` also read an OpenCollection file. So an export can go back into a folder. The name of a script file cannot point outside the folder.
+- An OpenCollection file cannot go into a folder of a collection, because Tern and Bruno would read it as a request.
+- The Postman export uses the converters of Bruno, in the same bundle: collection format 2.1, with the scripts translated to `pm`. It runs in the background, with **Cancel**.
+- Postman has no place for some parts, and Bruno drops them without a message. The notes name them: gRPC and WebSocket requests, script files, environments, headers and variables of folders, headers of the collection, variables, actions and assertions of requests, WSSE, files as a body, and script functions that Postman does not have.
+- The build corrects three errors of the converter. A disabled query parameter becomes active in Postman. A URL with `https://` in its query becomes empty. `res.body` becomes `pm.response.body`, which Postman does not have.
+- The names of the folders on the disk are not in the file, as in Bruno. So a path in `require()` can be wrong after an import.
+
+| Test | What it checks |
+|---|---|
+| `a_folder_becomes_a_document` | Order, folders, script files, unknown fields, no secret values, and the same files after an import. |
+| `opencollection_files` | The import of one file, and a file that is only a part of a collection. |
+| `a_collection_for_postman` | Requests, scripts, parameters, URLs, and the notes. |
+| `a_collection_is_exported_in_the_window` | The two entries, the notes, unsaved changes, **Cancel**, and the errors. |

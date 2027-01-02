@@ -1,9 +1,10 @@
+mod exchange;
 mod keychain;
 mod pipeline;
 mod requests;
 mod select;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use collection::{
@@ -13,6 +14,7 @@ use collection::{
 };
 use engine::{Cookies, Options, Tls};
 
+pub use exchange::{BODY_LIMIT, Exchange, Source};
 pub use keychain::Keychain;
 pub use pipeline::{Outcome, execute};
 use script::Flow;
@@ -49,6 +51,7 @@ impl Library {
 
 #[derive(Clone)]
 pub struct Job {
+    pub path: PathBuf,
     pub name: String,
     pub label: String,
     pub tags: Vec<String>,
@@ -287,6 +290,7 @@ pub fn jobs(
         .into_iter()
         .filter(|(item, ..)| item.path.starts_with(scope))
         .map(|(item, label, tags, file)| Job {
+            path: item.path.clone(),
             name: item.name.clone(),
             label,
             tags,
@@ -352,7 +356,6 @@ pub fn run_job(job: &Job, base_dir: &Path, state: &mut RunState) -> Result<Outco
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     use collection::load_collection;
     use httpmock::prelude::*;
@@ -453,6 +456,7 @@ mod tests {
             assert_eq!(jobs[0].unused(), expected);
         }
         let skipped = Job {
+            path: PathBuf::new(),
             name: String::new(),
             label: String::new(),
             tags: Vec::new(),
@@ -645,6 +649,7 @@ mod tests {
     #[test]
     fn a_script_selects_the_next_request() {
         let job = |name: &str| Job {
+            path: PathBuf::new(),
             name: name.into(),
             label: String::new(),
             tags: Vec::new(),
@@ -783,6 +788,7 @@ mod tests {
         runtime.insert("token".into(), "t0k".into());
         let outcome = run_job(
             &Job {
+                path: PathBuf::new(),
                 name: "Get current user".into(),
                 label: "Users/Get current user".into(),
                 tags: Vec::new(),

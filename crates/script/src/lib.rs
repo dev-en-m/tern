@@ -93,6 +93,7 @@ pub struct Context {
     pub phase_start: usize,
     pub assertions: Vec<Value>,
     pub flow: Flow,
+    pub visuals: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,6 +321,7 @@ fn input(context: &Context) -> String {
         "res": response,
         "scopes": {
             "process": scopes.process_env,
+            "global": scopes.global,
             "collection": scopes.collection,
             "environment": scopes.environment,
             "folder": scopes.folder,
@@ -328,11 +330,12 @@ fn input(context: &Context) -> String {
             "iteration": scopes.iteration,
             "prompts": scopes.prompts,
         },
-        "changes": { "runtime": {}, "environment": {}, "collection": {}, "iteration": {} },
+        "changes": { "runtime": {}, "global": {}, "environment": {}, "collection": {}, "iteration": {} },
         "console": [],
         "tests": [],
         "earlier": earlier,
         "assertions": context.assertions,
+        "visuals": context.visuals,
         "flow": {
             "skip": context.flow.skip,
             "stop": context.flow.stop,
@@ -373,12 +376,15 @@ fn apply(state: &Value, context: &mut Context) {
     }
     let changes = Changes {
         runtime: value_changes(&state["changes"]["runtime"]),
+        global: value_changes(&state["changes"]["global"]),
         environment: value_changes(&state["changes"]["environment"]),
         collection: value_changes(&state["changes"]["collection"]),
         iteration: value_changes(&state["changes"]["iteration"]),
     };
     changes.apply(&mut context.scopes);
     context.changes.extend(changes);
+    let visuals = state["visuals"].as_array();
+    context.visuals = visuals.cloned().unwrap_or_default();
     let flow = &state["flow"];
     context.flow = Flow {
         skip: flow["skip"] == true,

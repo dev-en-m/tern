@@ -16,6 +16,7 @@ use reqwest::header::CONTENT_TYPE;
 mod authorization;
 mod certificate;
 mod client;
+mod code;
 mod cookies;
 mod curl;
 mod digest;
@@ -31,6 +32,7 @@ mod signed;
 
 pub use authorization::{Authorization, code_challenge, start_authorization};
 pub use client::Tls;
+pub use code::{Code, languages, to_code};
 pub use cookies::Cookies;
 pub use curl::to_curl;
 pub use dynamic::iso_timestamp;

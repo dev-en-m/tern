@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use collection::{
     Auth, AuthField, Body, BodyField, Changes, GraphqlBody, HttpDetails, KeyValue, ParamKind,
@@ -12,7 +12,8 @@ use script::{
 };
 use serde_json::Value;
 
-use crate::{Prepared, requests};
+use crate::exchange::Log;
+use crate::{Exchange, Prepared, Source, requests};
 
 pub struct Outcome {
     pub result: Result<Response, EngineError>,
@@ -22,6 +23,8 @@ pub struct Outcome {
     pub changes: Changes,
     pub flow: Flow,
     pub sent: Option<Sent>,
+    pub exchanges: Vec<Exchange>,
+    pub visuals: Vec<Value>,
 }
 
 impl Outcome {
@@ -269,6 +272,7 @@ fn assertions(prepared: &Prepared, variables: &Variables) -> Vec<Assertion> {
 pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
     let path_params = prepared.http.params.iter();
     let path_params = path_params.filter(|p| p.kind == ParamKind::Path && p.disabled != Some(true));
+    let log = Log::default();
     let mut context = Context {
         info: script::Info {
             auth: auth_mode(prepared.http.auth.as_ref()).into(),
@@ -282,10 +286,12 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
             ..to_request(&prepared.http)
         },
         scopes: prepared.scopes.clone(),
-        host: Some(requests::host(prepared, base_dir)),
+        host: Some(requests::host(prepared, base_dir, &log)),
         ..Default::default()
     };
     let before = run_before(&prepared.scripts.before, &mut context);
+    let earlier = log.borrow().len();
+    let time = SystemTime::now();
     let mut http = prepared.http.clone();
     let mut options = prepared.options.clone();
     let sent = SentSlot::default();
@@ -325,6 +331,18 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         errors.extend(run_all(&prepared.scripts.tests, "tests", &mut context).err());
     }
     tests.append(&mut context.tests);
+    let sent = sent.lock().unwrap().take();
+    let mut exchanges = log.take();
+    for (i, exchange) in exchanges.iter_mut().enumerate() {
+        exchange.source = if i < earlier {
+            Source::Before
+        } else {
+            Source::After
+        };
+    }
+    if let Some(sent) = sent.clone() {
+        exchanges.insert(earlier, Exchange::new(time, sent, &result));
+    }
     Outcome {
         result,
         tests,
@@ -332,7 +350,9 @@ pub fn execute(prepared: &Prepared, base_dir: &Path) -> Outcome {
         script_error: (!errors.is_empty()).then(|| errors.join("\n")),
         changes: context.changes,
         flow: context.flow,
-        sent: sent.lock().unwrap().take(),
+        sent,
+        exchanges,
+        visuals: context.visuals,
     }
 }
 

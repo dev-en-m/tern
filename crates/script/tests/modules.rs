@@ -296,3 +296,45 @@ fn json_checks() {
         );
     }
 }
+
+#[test]
+fn scripts_make_visualizations() {
+    let mut c = Context::default();
+    let table = json!({"provider": "ag-grid", "props": {"rowData": [{"a": 1}], "columnDefinitions": [{"field": "a"}]}});
+    run(
+        &format!("const t = {table}; bru.visualize('table', t); t.props = 0; bru.visualize('table', {{ provider: 'x' }}); bru.visualize('other', {{}});"),
+        &mut c,
+    )
+    .unwrap();
+    assert_eq!(c.visuals, [json!({"type": "table", "data": table})]);
+    run(
+        "bru.visualize('html', { name: 'n', content: '<b>1</b>' });
+         bru.visualize('html', { template: '{{#each l}}<i>{{this}}</i>{{/each}}', data: { l: ['<', 2] } });
+         bru.visualize('html', { template: '{{a}}', data: { a: '<' }, options: { noEscape: true, compat: true } });
+         bru.visualize('html', { template: '{{#with b}}{{a}}{{/with}}', data: { a: 1, b: {} }, options: { compat: true, dangerouslyAllowAllOptions: true } });
+         bru.visualize('html', { template: '' });",
+        &mut c,
+    )
+    .unwrap();
+    let content = c.visuals[1..].iter().map(|v| v["data"]["content"].clone());
+    let content: Vec<_> = content.collect();
+    assert_eq!(content, ["<b>1</b>", "<i>&lt;</i><i>2</i>", "<", "1", ""]);
+    assert_eq!(c.visuals[1]["data"]["name"], "n");
+    assert_eq!(c.console.len(), 1);
+    assert!(c.console[0].text.contains("ignores the options compat."));
+    for (code, message) in [
+        ("bru.visualize()", "visualization type is required"),
+        (
+            "bru.visualize('html')",
+            "html content or template is required",
+        ),
+        (
+            "bru.visualize('html', { template: 'x'.repeat(1000001) })",
+            "template exceeds maximum length of 1000000 characters",
+        ),
+    ] {
+        assert!(error(code, &mut c).contains(message), "{code}");
+    }
+    run("bru.clearVisualizations()", &mut c).unwrap();
+    assert!(c.visuals.is_empty());
+}

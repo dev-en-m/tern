@@ -1,0 +1,24 @@
+info:
+  name: global
+  type: http
+  seq: 20
+  tags:
+    - global
+
+http:
+  method: GET
+  url: "{{baseUrl}}/variables/global"
+  headers:
+    - name: X-Values
+      value: "{{fromCommon}} {{both}} {{replaced}} {{userId}} {{count}}"
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const values = [bru.getGlobalEnvVar("count") + 1, bru.hasGlobalEnvVar("both"), bru.hasGlobalEnvVar("none"), bru.getGlobalEnvVar("none")];
+        if (bru.hasGlobalEnvVar("both")) {
+          bru.setGlobalEnvVar("both", { a: 1 });
+          bru.deleteGlobalEnvVar("replaced");
+        }
+        values.push(bru.getGlobalEnvVar("both"), bru.hasGlobalEnvVar("replaced"), Object.keys(bru.getAllGlobalEnvVars()).filter((name) => name !== "__name__").sort());
+        req.setHeader("X-Script", encodeURIComponent(JSON.stringify(values)));

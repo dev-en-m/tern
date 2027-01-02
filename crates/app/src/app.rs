@@ -10,22 +10,32 @@ use std::time::Duration;
 use collection::OAuth2;
 use collection::{
     Auth, AuthField, AuthSource, BodyField, Changes, Collection, Environment, HttpDetails,
-    LoadError, MemoryStore, RequestFile, Scopes, SecretStore, Values, change_values,
-    change_variables, copy_environment, create_environment, delete_environment, json_text,
-    load_collection, rename_environment, save_environment,
+    LoadError, MemoryStore, RequestFile, SaveError, Scopes, SecretStore, ValueChanges, Values,
+    Workspace, add_to_workspace, change_values, change_variables, copy_environment,
+    create_environment, create_workspace, delete_environment, environment_chain, export_collection,
+    import_collection, import_environment, json_text, load_collection, load_workspace,
+    remove_from_workspace, rename_environment, resolve_environment, save_environment, save_file,
+    slug, workspace_collections,
 };
+use convert::{Import, Postman};
 use eframe::egui;
 use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
-use runner::{Library, Outcome, Prepared, unsupported_kind};
+use runner::{Exchange, Library, Outcome, Prepared, unsupported_kind};
+use serde_json::{Value, json};
 
+use crate::code_window::CodeWindow;
 use crate::editor;
 use crate::env_manager::{self, EnvManager};
+use crate::examples;
+use crate::history;
 use crate::item_settings::{Closed, ItemSettings};
 use crate::preferences::{self, Preferences};
+use crate::preview;
 use crate::response::{self, ResponseView};
 use crate::run_window::{self, Runner};
 use crate::tree::{self, Action};
 
+const COLLECTIONS_HEIGHT: f32 = 120.0;
 const SIGN_IN_WAIT: Duration = Duration::from_secs(180);
 
 pub struct RequestTab {
@@ -124,14 +134,16 @@ impl RequestTab {
             })
     }
 
-    fn poll(&mut self) -> Option<Changes> {
+    fn poll(&mut self) -> Option<(Changes, Vec<Exchange>)> {
         let in_flight = self.in_flight.as_ref()?;
         let (view, changes) = match in_flight.receiver.try_recv() {
             Ok(outcome) => {
                 let mut view = ResponseView::new(outcome.tests, outcome.result);
                 view.console = outcome.console;
                 view.script_error = outcome.script_error;
-                (view, Some(outcome.changes))
+                view.visuals = outcome.visuals;
+                view.can_be_example = !self.edit.is_graphql();
+                (view, Some((outcome.changes, outcome.exchanges)))
             }
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => (
@@ -172,8 +184,12 @@ impl Default for Store {
 
 #[derive(Default)]
 pub struct App {
+    spaces: Vec<Space>,
+    current: usize,
+    workspace: Option<Workspace>,
     secrets: Store,
     env_manager: Option<EnvManager>,
+    manages_global: bool,
     logo: Option<egui::TextureHandle>,
     collection: Option<Collection>,
     error: Option<String>,
@@ -192,6 +208,41 @@ pub struct App {
     asking: Option<Asking>,
     item_settings: Option<ItemSettings>,
     filter: String,
+    history: Vec<history::Entry>,
+    history_open: bool,
+    examples_open: bool,
+    code: Option<CodeWindow>,
+    code_language: usize,
+    session_file: Option<PathBuf>,
+    session: Value,
+    importing: Option<Receiver<ImportResults>>,
+    exporting: Option<(PathBuf, Receiver<Result<Postman, String>>)>,
+    imports: Vec<Import>,
+    import_notes: Vec<String>,
+}
+
+type ImportResults = Vec<Result<Import, String>>;
+
+enum ListAction {
+    Select(usize),
+    Close(usize),
+    CloseWorkspace,
+}
+
+#[derive(Default)]
+struct Space {
+    env_manager: Option<EnvManager>,
+    manages_global: bool,
+    collection: Option<Collection>,
+    tabs: Vec<RequestTab>,
+    active: usize,
+    environment: Option<String>,
+    runtime: Values,
+    runner: Option<Runner>,
+    asking: Option<Asking>,
+    item_settings: Option<ItemSettings>,
+    filter: String,
+    history: Vec<history::Entry>,
 }
 
 struct Asking {
@@ -205,14 +256,29 @@ pub struct Clicked {
     pub open: bool,
     pub save_response: bool,
     pub new_collection: Option<String>,
+    pub new_workspace: Option<String>,
+    pub import: bool,
+    pub import_folder: bool,
+    pub export: Option<ExportKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    OpenCollection,
+    Postman,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewKind {
     Collection,
+    Import,
+    Workspace,
     Folder,
     Request,
     Graphql,
+    Example {
+        from_response: bool,
+    },
     Curl {
         folder: Option<PathBuf>,
         text: String,
@@ -233,38 +299,356 @@ impl App {
         }
     }
 
-    pub fn open(&mut self, dir: &Path) {
-        match load_collection(dir) {
-            Ok(mut collection) => {
-                collection.load_secrets(self.secrets.0.as_ref());
-                self.env_manager = None;
-                self.filter.clear();
-                self.runtime.clear();
-                self.environment = self
-                    .environment
-                    .take()
-                    .filter(|name| collection.environment(name).is_some());
-                self.collection = Some(collection);
-                self.tabs.clear();
-                self.active = 0;
-                self.closing = None;
-                self.deleting = None;
-                self.error = None;
-            }
-            Err(e) => self.error = Some(e.to_string()),
+    fn swap(&mut self, space: &mut Space) {
+        std::mem::swap(&mut self.env_manager, &mut space.env_manager);
+        std::mem::swap(&mut self.manages_global, &mut space.manages_global);
+        std::mem::swap(&mut self.collection, &mut space.collection);
+        std::mem::swap(&mut self.tabs, &mut space.tabs);
+        std::mem::swap(&mut self.active, &mut space.active);
+        std::mem::swap(&mut self.environment, &mut space.environment);
+        std::mem::swap(&mut self.runtime, &mut space.runtime);
+        std::mem::swap(&mut self.runner, &mut space.runner);
+        std::mem::swap(&mut self.asking, &mut space.asking);
+        std::mem::swap(&mut self.item_settings, &mut space.item_settings);
+        std::mem::swap(&mut self.filter, &mut space.filter);
+        std::mem::swap(&mut self.history, &mut space.history);
+    }
+
+    fn park(&mut self) {
+        let mut space = Space::default();
+        self.swap(&mut space);
+        if let Some(place) = self.spaces.get_mut(self.current) {
+            *place = space;
         }
     }
 
-    fn reload(&mut self) {
-        let Some(root) = self.collection.as_ref().map(|c| c.root.clone()) else {
+    fn switch(&mut self, index: usize) {
+        if index == self.current {
+            return;
+        }
+        let workspace = self.collection.as_ref().and_then(|c| c.workspace.clone());
+        self.park();
+        self.enter(index);
+        let own = self.collection.as_mut().and_then(|c| c.workspace.as_mut());
+        if let (Some(own), Some(workspace)) = (own, workspace)
+            && own.root == workspace.root
+        {
+            *own = workspace;
+        }
+    }
+
+    fn enter(&mut self, index: usize) {
+        self.current = index;
+        let mut space = self.spaces.get_mut(index).map(std::mem::take);
+        if let Some(space) = &mut space {
+            self.swap(space);
+        }
+    }
+
+    fn collections(&self) -> Vec<&Collection> {
+        let spaces = self.spaces.iter().enumerate();
+        spaces
+            .filter_map(|(i, space)| match i == self.current {
+                true => self.collection.as_ref(),
+                false => space.collection.as_ref(),
+            })
+            .collect()
+    }
+
+    fn load(&self, dir: &Path) -> Result<Collection, LoadError> {
+        let mut collection = load_collection(dir)?;
+        if let Some(workspace) = &self.workspace {
+            collection.workspace = load_workspace(&workspace.root);
+        }
+        collection.load_secrets(self.secrets.0.as_ref());
+        self.keep_global(&mut collection);
+        Ok(collection)
+    }
+
+    pub fn open(&mut self, dir: &Path) {
+        if dir.join("workspace.yml").is_file() && !dir.join("opencollection.yml").exists() {
+            self.open_workspace(dir);
+            return;
+        }
+        if !self.add(dir) {
+            return;
+        }
+        self.error = None;
+        let name = self.collection.as_ref().map(Collection::name);
+        if let (Some(workspace), Some(name)) = (&self.workspace, name)
+            && let Err(e) = add_to_workspace(&workspace.root, &name, dir)
+        {
+            self.error = Some(e.to_string());
+        }
+    }
+
+    fn add(&mut self, dir: &Path) -> bool {
+        let roots = self.collections().into_iter().map(|c| c.root.as_path());
+        let known = roots.enumerate().find(|(_, root)| *root == dir);
+        if let Some((index, _)) = known {
+            self.switch(index);
+            let dirty: Vec<bool> = (0..self.tabs.len()).map(|i| self.dirty(i)).collect();
+            if !self.reload() {
+                return false;
+            }
+            let mut dirty = dirty.into_iter();
+            let collection = self.collection.as_ref();
+            self.tabs.retain_mut(|tab| {
+                if dirty.next() == Some(true) {
+                    return true;
+                }
+                let saved = collection.and_then(|c| c.find(&tab.path));
+                if let Some(saved) = saved {
+                    tab.edit = saved.clone();
+                }
+                saved.is_some()
+            });
+            self.active = self.active.min(self.tabs.len().saturating_sub(1));
+            return true;
+        }
+        match self.load(dir) {
+            Ok(collection) => {
+                let environment = self.environment.clone();
+                self.park();
+                self.spaces.push(Space::default());
+                self.current = self.spaces.len() - 1;
+                self.environment =
+                    environment.filter(|name| collection.environment(name).is_some());
+                self.collection = Some(collection);
+                true
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
+        }
+    }
+
+    fn unsaved(&mut self) -> bool {
+        let start = self.current;
+        let found = (0..self.spaces.len()).any(|i| {
+            self.switch(i);
+            self.is_changed()
+        });
+        self.switch(start);
+        found
+    }
+
+    fn is_changed(&mut self) -> bool {
+        let changed = (0..self.tabs.len()).any(|i| self.dirty(i))
+            || self.env_manager.as_ref().is_some_and(|m| !m.idle())
+            || self.item_settings.is_some();
+        if changed {
+            let name = self.collection.as_ref().map(Collection::name);
+            let name = name.unwrap_or_default();
+            self.error = Some(format!("Save or discard the changes in {name} first."));
+        }
+        changed
+    }
+
+    fn close_workspace(&mut self) -> bool {
+        if self.unsaved() {
+            return false;
+        }
+        self.swap(&mut Space::default());
+        self.spaces.clear();
+        self.current = 0;
+        self.workspace = None;
+        self.error = None;
+        true
+    }
+
+    fn open_workspace(&mut self, root: &Path) {
+        let folders = match workspace_collections(root) {
+            Ok(folders) => folders,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        if !self.close_workspace() {
+            return;
+        }
+        self.workspace = load_workspace(root);
+        self.add_all(&folders);
+    }
+
+    fn add_all(&mut self, folders: &[PathBuf]) {
+        let mut errors = Vec::new();
+        for folder in folders {
+            if !self.add(folder) {
+                errors.extend(self.error.take());
+            }
+        }
+        self.switch(0);
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    }
+
+    pub fn with_session(mut self, path: PathBuf) -> Self {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let session: Value = serde_json::from_str(&text).unwrap_or_default();
+        let saved = session["collections"].as_array();
+        let saved = saved.map(Vec::as_slice).unwrap_or_default();
+        let folder = |value: &Value| value.as_str().map(PathBuf::from);
+        match folder(&session["workspace"]) {
+            Some(root) => self.open_workspace(&root),
+            None => {
+                let folders = saved.iter().filter_map(|c| folder(&c["path"]));
+                self.add_all(&folders.collect::<Vec<_>>());
+            }
+        }
+        for i in 0..self.spaces.len() {
+            self.switch(i);
+            self.select_environments(saved);
+        }
+        let mut roots = self.collections().into_iter().map(|c| c.root.clone());
+        let active = folder(&session["active"]);
+        let active = roots.position(|root| Some(root) == active);
+        self.switch(active.unwrap_or(0));
+        self.select_environments(saved);
+        self.session_file = Some(path);
+        self
+    }
+
+    fn select_environments(&mut self, saved: &[Value]) {
+        let Some(collection) = &mut self.collection else {
             return;
         };
-        match load_collection(&root) {
-            Ok(mut collection) => {
-                collection.load_secrets(self.secrets.0.as_ref());
+        let Some(saved) = saved
+            .iter()
+            .find(|c| c["path"].as_str().map(Path::new) == Some(&collection.root))
+        else {
+            return;
+        };
+        let known = |environments: &[Environment], name: &Value| {
+            let mut names = environments.iter().map(|e| &e.name);
+            names.find(|n| Some(n.as_str()) == name.as_str()).cloned()
+        };
+        self.environment = known(&collection.environments, &saved["environment"]);
+        if let Some(workspace) = &mut collection.workspace {
+            workspace.selected = known(&workspace.environments, &saved["globalEnvironment"]);
+        }
+    }
+
+    fn current_session(&self) -> Value {
+        let spaces = self.spaces.iter().enumerate();
+        let collections = spaces.filter_map(|(i, space)| {
+            let (collection, environment) = match i == self.current {
+                true => (&self.collection, &self.environment),
+                false => (&space.collection, &space.environment),
+            };
+            let collection = collection.as_ref()?;
+            let workspace = collection.workspace.as_ref();
+            Some(json!({
+                "path": collection.root.to_string_lossy(),
+                "environment": environment,
+                "globalEnvironment": workspace.and_then(|w| w.selected.as_ref()),
+            }))
+        });
+        let collections: Vec<Value> = collections.collect();
+        let active = self.collection.as_ref().map(|c| c.root.to_string_lossy());
+        let workspace = self.workspace.as_ref().map(|w| w.root.to_string_lossy());
+        json!({ "workspace": workspace, "active": active, "collections": collections })
+    }
+
+    fn save_session(&mut self) {
+        let Some(path) = &self.session_file else {
+            return;
+        };
+        let session = self.current_session();
+        if session == self.session {
+            return;
+        }
+        let folder = path.parent().map_or(Ok(()), fs::create_dir_all);
+        if let Err(e) = folder.and_then(|()| fs::write(path, format!("{session:#}\n"))) {
+            self.error = Some(format!("Could not save the list of open collections: {e}"));
+        }
+        self.session = session;
+    }
+
+    fn close_collection(&mut self, index: usize) {
+        self.switch(index);
+        if self.is_changed() {
+            return;
+        }
+        if let (Some(workspace), Some(collection)) = (&self.workspace, &self.collection)
+            && let Err(e) = remove_from_workspace(&workspace.root, &collection.root)
+        {
+            self.error = Some(e.to_string());
+            return;
+        }
+        self.swap(&mut Space::default());
+        self.spaces.remove(index);
+        self.enter(index.min(self.spaces.len().saturating_sub(1)));
+    }
+
+    fn reload(&mut self) -> bool {
+        let root = self.collection.as_ref().map(|c| c.root.clone());
+        match root.map(|root| self.load(&root)) {
+            Some(Ok(collection)) => {
                 self.collection = Some(collection);
+                true
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Some(Err(e)) => {
+                self.error = Some(e.to_string());
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn collection_list(&self, ui: &mut egui::Ui) -> Option<ListAction> {
+        let mut action = None;
+        if let Some(workspace) = &self.workspace {
+            ui.horizontal(|ui| {
+                ui.label(format!("Workspace: {}", workspace.name));
+                if ui.button("Close workspace").clicked() {
+                    action = Some(ListAction::CloseWorkspace);
+                }
+            });
+        }
+        let names = self.collections().into_iter().map(Collection::name);
+        let names: Vec<String> = names.collect();
+        if names.len() < 2 && self.workspace.is_none() {
+            return action;
+        }
+        let remove = match &self.workspace {
+            Some(_) => "Remove from workspace",
+            None => "Close collection",
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("collections")
+            .max_height(COLLECTIONS_HEIGHT)
+            .show(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    let row = egui::Button::selectable(i == self.current, name).truncate();
+                    let row = ui.push_id(i, |ui| ui.add(row)).inner;
+                    if row.clicked() {
+                        action = Some(ListAction::Select(i));
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button(remove).clicked() {
+                            action = Some(ListAction::Close(i));
+                        }
+                    });
+                }
+            });
+        ui.separator();
+        action
+    }
+
+    fn global_environment(&self) -> Option<Environment> {
+        let workspace = self.collection.as_ref()?.workspace.as_ref()?;
+        workspace.environment()
+    }
+
+    fn keep_global(&self, collection: &mut Collection) {
+        if let Some(workspace) = &mut collection.workspace {
+            let environments = &workspace.environments;
+            workspace.selected = self
+                .global_environment()
+                .map(|environment| environment.name)
+                .filter(|name| environments.iter().any(|e| e.name == *name));
         }
     }
 
@@ -447,11 +831,13 @@ impl App {
     }
 
     fn relocate(&mut self, old: &Path, new: &Path) {
-        for tab in &mut self.tabs {
-            if tab.path == old {
-                tab.path = new.to_path_buf();
-            } else if let Ok(rest) = tab.path.strip_prefix(old) {
-                tab.path = new.join(rest);
+        let tabs = self.tabs.iter_mut().map(|tab| &mut tab.path);
+        let entries = self.history.iter_mut().map(|entry| &mut entry.path);
+        for path in tabs.chain(entries) {
+            if path == old {
+                *path = new.to_path_buf();
+            } else if let Ok(rest) = path.strip_prefix(old) {
+                *path = new.join(rest);
             }
         }
         self.reload();
@@ -549,13 +935,227 @@ impl App {
         }
     }
 
-    fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
+    pub fn create_workspace_in(&mut self, parent: &Path, name: &str) {
+        match create_workspace(parent, name) {
+            Ok(root) => self.open(&root),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub fn import(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = sender.send(
+                files
+                    .iter()
+                    .map(|file| convert::read(file, &Value::Null))
+                    .collect(),
+            );
+            ctx.request_repaint();
+        });
+        self.importing = Some(receiver);
+    }
+
+    fn poll_import(&mut self) -> bool {
+        let Some(results) = self.importing.as_ref().and_then(|r| r.try_recv().ok()) else {
+            return false;
+        };
+        self.importing = None;
+        let (imports, errors): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+        let errors: Vec<String> = errors.into_iter().filter_map(Result::err).collect();
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+        self.imports = imports.into_iter().flatten().collect();
+        self.imports
+            .sort_by_key(|import| import.collection.is_none());
+        let workspace = self.workspace.as_ref().map(|w| w.root.join("collections"));
+        let needs_folder = self
+            .imports
+            .iter()
+            .any(|import| import.collection.is_some());
+        if needs_folder && workspace.is_none() {
+            return true;
+        }
+        self.write_imports(workspace.as_deref());
+        false
+    }
+
+    pub fn write_imports(&mut self, parent: Option<&Path>) {
+        let mut errors: Vec<String> = self.error.take().into_iter().collect();
+        for import in std::mem::take(&mut self.imports) {
+            let store = self.secrets.0.as_ref();
+            let environments = &import.environments;
+            let result = match (&import.collection, parent, &self.collection) {
+                (Some(document), Some(parent), _) => {
+                    import_collection(parent, document, environments, store)
+                        .map(|root| self.open(&root))
+                }
+                (Some(_), None, _) => break,
+                (None, _, Some(collection)) => environments
+                    .iter()
+                    .try_for_each(|e| import_environment(&collection.root, e, store).map(drop))
+                    .map(|()| _ = self.reload()),
+                (None, _, None) => {
+                    errors.push("Open a collection before you import an environment.".into());
+                    continue;
+                }
+            };
+            if result.is_ok() {
+                self.import_notes.extend(import.notes);
+            }
+            errors.extend(result.err().map(|e| e.to_string()));
+            errors.extend(self.error.take());
+        }
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    }
+
+    fn export_name(&self, kind: ExportKind) -> String {
+        let name = self.collection.as_ref().map(Collection::name);
+        let extension = match kind {
+            ExportKind::OpenCollection => "yml",
+            ExportKind::Postman => "json",
+        };
+        format!("{}.{extension}", slug(&name.unwrap_or_default()))
+    }
+
+    pub fn export(&mut self, path: &Path, kind: ExportKind, ctx: &egui::Context) {
+        let Some(collection) = &self.collection else {
+            return;
+        };
+        let document = match export_collection(collection) {
+            Ok(document) => document,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        let mut notes: Vec<String> = collection
+            .errors
+            .iter()
+            .map(|e| format!("Not in the file: {e}"))
+            .collect();
+        if (0..self.tabs.len()).any(|i| self.dirty(i)) {
+            notes.push("Not in the file: changes that are not saved.".into());
+        }
+        if kind == ExportKind::OpenCollection {
+            let mut folders = path.ancestors().skip(1);
+            if folders.any(|dir| dir.join("opencollection.yml").exists()) {
+                self.error = Some("Select a folder that is not in a collection.".into());
+                return;
+            }
+            match save_file(path, &document) {
+                Ok(()) => self.import_notes = notes,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = convert::to_postman(&document).map(|mut postman| {
+                postman.notes.splice(0..0, notes);
+                postman
+            });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.exporting = Some((path.to_path_buf(), receiver));
+    }
+
+    fn poll_export(&mut self) {
+        let Some((path, receiver)) = &self.exporting else {
+            return;
+        };
+        let Ok(result) = receiver.try_recv() else {
+            return;
+        };
+        let result = result.and_then(|postman| {
+            fs::write(path, postman.file)
+                .map(|()| postman.notes)
+                .map_err(|e| format!("Could not save {}: {e}", path.display()))
+        });
+        self.exporting = None;
+        match result {
+            Ok(notes) => self.import_notes = notes,
+            Err(message) => self.error = Some(message),
+        }
+    }
+
+    fn import_window(&mut self, ctx: &egui::Context) -> bool {
+        let needs_folder = self.poll_import();
+        self.poll_export();
+        let busy = self.importing.is_some() || self.exporting.is_some();
+        if !busy && self.import_notes.is_empty() {
+            return needs_folder;
+        }
+        let close = egui::Modal::new(egui::Id::unique("import"))
+            .show(ctx, |ui| {
+                if busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(match self.exporting {
+                            Some(_) => "Exporting the collection",
+                            None => "Importing the files",
+                        });
+                    });
+                    return ui.button("Cancel").clicked();
+                }
+                ui.set_width(440.0);
+                ui.label("Complete, with these notes:");
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for note in &self.import_notes {
+                            ui.label(note);
+                        }
+                    });
+                ui.button("Close").clicked()
+            })
+            .inner;
+        if close {
+            self.importing = None;
+            self.exporting = None;
+            self.import_notes.clear();
+        }
+        needs_folder
+    }
+
+    fn add_example(&mut self, name: &str, from_response: bool) {
+        let response = self.response().filter(|_| from_response);
+        let http = self.tab().map(|tab| tab.edit.request());
+        match examples::build(name, &http.unwrap_or_default(), response) {
+            Ok(example) => {
+                examples::add(&mut self.tabs[self.active].edit, example);
+                self.examples_open = true;
+                self.error = None;
+            }
+            Err(message) => self.error = Some(message.into()),
+        }
+    }
+
+    fn examples_window(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        if !tab.edit.is_graphql() && examples::window(ctx, &mut tab.edit, &mut self.examples_open) {
+            self.naming = Some(Naming {
+                kind: NewKind::Example {
+                    from_response: false,
+                },
+                name: String::new(),
+            });
+        }
+    }
+
+    fn naming_dialog(&mut self, ctx: &egui::Context) -> Option<Naming> {
         let naming = self.naming.as_mut()?;
         let (title, button) = match &naming.kind {
-            NewKind::Collection => ("Name of the new collection", "Create"),
+            NewKind::Collection | NewKind::Import => ("Name of the new collection", "Create"),
+            NewKind::Workspace => ("Name of the new workspace", "Create"),
             NewKind::Folder => ("Name of the new folder", "Create"),
             NewKind::Request | NewKind::Graphql => ("Name of the new request", "Create"),
             NewKind::Curl { .. } => ("Import a cURL command as a new request", "Create"),
+            NewKind::Example { .. } => ("Name of the new example", "Create"),
             NewKind::Rename(_) => ("New name", "Rename"),
         };
         let (create, cancel) = egui::Modal::new(egui::Id::unique("naming"))
@@ -563,6 +1163,26 @@ impl App {
                 ui.label(title);
                 ui.add(egui::TextEdit::singleline(&mut naming.name).hint_text("Name"))
                     .accessible_name("Name");
+                if naming.kind == (NewKind::Example { from_response: true }) {
+                    ui.weak("The file keeps the headers and the body of the response. They can hold secret values.");
+                }
+                let mut workspace = naming.kind == NewKind::Workspace;
+                if matches!(naming.kind, NewKind::Collection | NewKind::Workspace)
+                    && ui.checkbox(&mut workspace, "Workspace").changed()
+                {
+                    naming.kind = if workspace {
+                        NewKind::Workspace
+                    } else {
+                        NewKind::Collection
+                    };
+                }
+                if naming.kind == NewKind::Collection {
+                    let import = ui.button("Import files");
+                    let import = import.on_hover_text("OpenCollection, Postman, Insomnia, OpenAPI and WSDL files");
+                    if import.clicked() {
+                        naming.kind = NewKind::Import;
+                    }
+                }
                 let mut graphql = naming.kind == NewKind::Graphql;
                 if matches!(naming.kind, NewKind::Request | NewKind::Graphql)
                     && ui.checkbox(&mut graphql, "GraphQL request").changed()
@@ -594,13 +1214,25 @@ impl App {
         if cancel {
             self.naming = None;
         }
+        if self
+            .naming
+            .as_ref()
+            .is_some_and(|n| n.kind == NewKind::Import)
+        {
+            return self.naming.take();
+        }
         if !create {
             return None;
         }
         let Naming { kind, name } = self.naming.take()?;
         let name = name.trim().to_string();
         match kind {
-            NewKind::Collection => return Some(name),
+            NewKind::Collection if let Some(workspace) = &self.workspace => {
+                let root = workspace.root.clone();
+                self.create_collection_in(&root.join("collections"), &name);
+            }
+            NewKind::Collection | NewKind::Workspace => return Some(Naming { kind, name }),
+            NewKind::Example { from_response } => self.add_example(&name, from_response),
             NewKind::Rename(path) => self.rename(&path, &name),
             kind => self.create(&kind, &name),
         }
@@ -714,44 +1346,86 @@ impl App {
         if let Err(e) = collection.change_variables(&changes.collection) {
             self.error = Some(e.to_string());
         }
-        let secrets = self
-            .environment
-            .as_deref()
-            .and_then(|name| collection.resolved_environment(name))
-            .map(|environment| secret_names(&environment))
-            .unwrap_or_default();
-        let Some(environment) = self
-            .environment
-            .as_deref()
-            .and_then(|name| collection.environments.iter_mut().find(|e| e.name == name))
-            .filter(|_| !changes.environment.is_empty())
-        else {
-            return;
-        };
-        change_variables(&mut environment.variables, &changes.environment, &secrets);
-        if let Err(e) = save_environment(&collection.root, environment, self.secrets.0.as_ref()) {
-            self.error = Some(e.to_string());
+        let store = self.secrets.0.as_ref();
+        let mut results = vec![save_changes(
+            &collection.root,
+            &mut collection.environments,
+            self.environment.as_deref(),
+            &changes.environment,
+            store,
+        )];
+        if let Some(workspace) = &mut collection.workspace {
+            results.push(save_changes(
+                &workspace.root,
+                &mut workspace.environments,
+                workspace.selected.as_deref(),
+                &changes.global,
+                store,
+            ));
         }
+        for error in results.into_iter().filter_map(Result::err) {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    fn open_manager(&mut self, global: bool) {
+        self.env_manager = self.collection.as_ref().map(|collection| {
+            let (environments, selected) = match &collection.workspace {
+                Some(workspace) if global => (&workspace.environments, &workspace.selected),
+                _ => (&collection.environments, &self.environment),
+            };
+            let mut all = environments.iter();
+            let path = all.find(|e| Some(&e.name) == selected.as_ref());
+            EnvManager::new(environments, path.map(|e| e.path.as_path()))
+        });
+        self.manages_global = global;
     }
 
     fn env_manager_window(&mut self, ctx: &egui::Context) {
         let (Some(manager), Some(collection)) = (&mut self.env_manager, &self.collection) else {
             return;
         };
-        let Some(action) = egui::Window::new("Environment manager")
+        let workspace = collection.workspace.as_ref();
+        let (root, environments, selected) = match workspace.filter(|_| self.manages_global) {
+            Some(workspace) => (
+                &workspace.root,
+                &workspace.environments,
+                workspace.selected.as_deref(),
+            ),
+            None => (
+                &collection.root,
+                &collection.environments,
+                self.environment.as_deref(),
+            ),
+        };
+        let mut global = self.manages_global;
+        let action = egui::Window::new("Environment manager")
             .collapsible(false)
-            .show(ctx, |ui| manager.show(ui, &collection.environments))
+            .show(ctx, |ui| {
+                if workspace.is_some() {
+                    ui.add_enabled_ui(manager.idle(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut global, false, "Collection environments");
+                            ui.selectable_value(&mut global, true, "Global environments");
+                        });
+                    });
+                    ui.separator();
+                }
+                manager.show(ui, environments)
+            })
             .and_then(|r| r.inner)
-            .flatten()
-        else {
+            .flatten();
+        if global != self.manages_global {
+            self.open_manager(global);
+            return;
+        }
+        let Some(action) = action else {
             return;
         };
-        let root = &collection.root;
         let store = self.secrets.0.as_ref();
-        let mut active = self
-            .environment
-            .as_deref()
-            .and_then(|name| collection.environment(name))
+        let mut active = environments
+            .iter()
+            .find(|e| Some(e.name.as_str()) == selected)
             .map(|e| e.path.clone());
         let result = match action {
             env_manager::Action::Close => {
@@ -785,15 +1459,19 @@ impl App {
         match result {
             Ok(path) => {
                 self.reload();
-                let environments = self
-                    .collection
-                    .as_ref()
-                    .map_or(&[][..], |c| &c.environments);
-                self.environment = environments
-                    .iter()
-                    .find(|e| Some(&e.path) == active.as_ref())
-                    .map(|e| e.name.clone());
-                self.env_manager = Some(EnvManager::new(environments, path.as_deref()));
+                self.env_manager = self.collection.as_mut().map(|collection| {
+                    let (environments, selected) = match &mut collection.workspace {
+                        Some(workspace) if self.manages_global => {
+                            (&workspace.environments, &mut workspace.selected)
+                        }
+                        _ => (&collection.environments, &mut self.environment),
+                    };
+                    *selected = environments
+                        .iter()
+                        .find(|e| Some(&e.path) == active.as_ref())
+                        .map(|e| e.name.clone());
+                    EnvManager::new(environments, path.as_deref())
+                });
             }
             Err(e) => manager.error = Some(e.to_string()),
         }
@@ -809,6 +1487,9 @@ impl App {
             .and_then(|r| r.inner)
             .unwrap_or(false);
         let changes = std::mem::take(&mut runner.changes);
+        for (path, name, exchanges) in std::mem::take(&mut runner.exchanges) {
+            history::add(&mut self.history, path, name, exchanges);
+        }
         if close {
             self.runner = None;
         }
@@ -851,9 +1532,15 @@ impl App {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Clicked {
-        let changes: Vec<_> = self.tabs.iter_mut().filter_map(RequestTab::poll).collect();
-        for change in changes {
-            self.apply_changes(change);
+        let mut finished = Vec::new();
+        for tab in &mut self.tabs {
+            if let Some((changes, exchanges)) = tab.poll() {
+                history::add(&mut self.history, tab.path.clone(), tab.name(), exchanges);
+                finished.push(changes);
+            }
+        }
+        for changes in finished {
+            self.apply_changes(changes);
         }
         let mut clicked = Clicked::default();
         let mut run = None;
@@ -897,7 +1584,10 @@ impl App {
                                 .alt_text("Tern logo"),
                         );
                     });
-                clicked.open = ui.button("Open collection").clicked();
+                clicked.open = ui
+                    .button("Open collection")
+                    .on_hover_text("Select the folder of a collection or of a workspace.")
+                    .clicked();
                 let mut new = None;
                 if ui.button("New collection").clicked() {
                     new = Some(NewKind::Collection);
@@ -921,16 +1611,15 @@ impl App {
                         name: String::new(),
                     });
                 }
-                if let Some(collection) = &self.collection {
-                    environment_selector(ui, collection, &mut self.environment);
+                if let Some(collection) = &mut self.collection {
+                    environment_selector(
+                        ui,
+                        ("Environment", "No environment"),
+                        &collection.environments,
+                        &mut self.environment,
+                    );
                     if ui.button("Environments").clicked() {
-                        let selected = self
-                            .environment
-                            .as_deref()
-                            .and_then(|name| collection.environment(name))
-                            .map(|e| e.path.as_path());
-                        self.env_manager =
-                            Some(EnvManager::new(&collection.environments, selected));
+                        self.open_manager(false);
                     }
                 }
                 if ui
@@ -944,6 +1633,18 @@ impl App {
                     ));
                 }
             });
+            let collection = self.collection.as_mut();
+            if let Some(workspace) = collection.and_then(|c| c.workspace.as_mut()) {
+                ui.horizontal(|ui| {
+                    ui.label("Global environment");
+                    environment_selector(
+                        ui,
+                        ("Select the global environment", "No global environment"),
+                        &workspace.environments,
+                        &mut workspace.selected,
+                    );
+                });
+            }
         });
         if let Some((scope, title)) = run {
             self.start_run(scope, title, ui.ctx());
@@ -951,10 +1652,12 @@ impl App {
         let variables = self.variables();
         let mut action = None;
         let mut collection_settings = false;
+        let mut list_action = None;
+        let mut code_clicked = false;
         let mut runtime = std::mem::take(&mut self.runtime);
         egui::Panel::left("tree").show(ui, |ui| {
             egui::Panel::bottom("preferences").show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("Preferences")
                         .on_hover_text("Command+,")
@@ -970,8 +1673,23 @@ impl App {
                     {
                         self.cookies_open = true;
                     }
+                    if ui.button("History").clicked() {
+                        self.history_open = true;
+                    }
+                    let request = self.tab().map(|tab| &tab.edit);
+                    if let Some(file) = request.filter(|file| !file.is_graphql()) {
+                        let label = match examples::count(file) {
+                            0 => "Examples".to_string(),
+                            count => format!("Examples ({count})"),
+                        };
+                        if ui.button(label).clicked() {
+                            self.examples_open = true;
+                        }
+                    }
+                    code_clicked = self.tab().is_some() && ui.button("Code").clicked();
                 });
             });
+            list_action = self.collection_list(ui);
             match &self.collection {
                 None => {
                     ui.weak("No collection open");
@@ -986,6 +1704,16 @@ impl App {
                         {
                             collection_settings = true;
                         }
+                        ui.menu_button("Export", |ui| {
+                            for (kind, label) in [
+                                (ExportKind::OpenCollection, "OpenCollection file"),
+                                (ExportKind::Postman, "Postman file"),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    clicked.export = Some(kind);
+                                }
+                            }
+                        });
                     });
                     ui.horizontal(|ui| {
                         let clear = !self.filter.is_empty() && ui.button("Clear").clicked();
@@ -1018,14 +1746,18 @@ impl App {
                         );
                         ui.separator();
                         runtime_panel(ui, &mut runtime);
-                        if !collection.errors.is_empty() {
+                        let errors = collection.errors.iter().map(ToString::to_string);
+                        let workspace = collection.workspace.as_ref();
+                        let global = workspace.map(|w| w.errors.clone()).unwrap_or_default();
+                        let errors: Vec<String> = errors.chain(global).collect();
+                        if !errors.is_empty() {
                             ui.separator();
                             ui.colored_label(
                                 ui.visuals().error_fg_color,
-                                format!("{} files could not load", collection.errors.len()),
+                                format!("{} files could not load", errors.len()),
                             );
-                            for error in &collection.errors {
-                                ui.small(error.to_string());
+                            for error in &errors {
+                                ui.small(error);
                             }
                         }
                     });
@@ -1077,7 +1809,24 @@ impl App {
                 .min_size(120.0)
                 .show(ui, |ui| {
                     if let Some(view) = &mut tab.response {
-                        clicked.save_response = response::show(ui, view);
+                        let entries = self.history.iter();
+                        let timeline: Vec<_> = entries.filter(|e| e.path == tab.path).collect();
+                        match response::show(ui, view, &timeline) {
+                            Some(response::Action::Save) => clicked.save_response = true,
+                            Some(response::Action::OpenPage(page)) => {
+                                let folder = std::env::temp_dir();
+                                self.error = preview::open(ui.ctx(), &page, &folder).err();
+                            }
+                            Some(response::Action::Example) => {
+                                self.naming = Some(Naming {
+                                    kind: NewKind::Example {
+                                        from_response: true,
+                                    },
+                                    name: String::new(),
+                                });
+                            }
+                            None => {}
+                        }
                     } else {
                         ui.set_min_height(ui.available_height());
                         let live = tab.in_flight.as_ref().map(|f| f.live.clone());
@@ -1181,15 +1930,21 @@ impl App {
                 .as_deref()
                 .map(|name| collection.environment_chain(name))
                 .unwrap_or_default();
-            if let Some(message) = broken {
+            let workspace = collection.workspace.as_ref();
+            let (global_chain, broken_global) = workspace
+                .and_then(|w| Some(environment_chain(&w.environments, w.selected.as_deref()?)))
+                .unwrap_or_default();
+            for message in broken.into_iter().chain(broken_global) {
                 ui.colored_label(ui.visuals().warn_fg_color, message);
             }
             let missing = engine::missing_variables(&sent, &variables);
             if !missing.is_empty() {
-                let secret = chain.iter().rev().find(|e| {
+                let has_missing = |e: &&&Environment| {
                     let names = secret_names(e);
                     missing.iter().any(|name| names.contains(name))
-                });
+                };
+                let secret = chain.iter().rev().find(has_missing);
+                let global_secret = global_chain.iter().rev().find(has_missing);
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
@@ -1198,13 +1953,15 @@ impl App {
                             missing.join(", ")
                         ),
                     );
-                    if let Some(environment) = secret
+                    let environments = match (secret, workspace) {
+                        (None, Some(workspace)) => &workspace.environments,
+                        _ => &collection.environments,
+                    };
+                    if let Some(environment) = secret.or(global_secret)
                         && ui.button("Edit secrets").clicked()
                     {
-                        open_manager = Some(EnvManager::new(
-                            &collection.environments,
-                            Some(&environment.path),
-                        ));
+                        let manager = EnvManager::new(environments, Some(&environment.path));
+                        open_manager = Some((manager, secret.is_none()));
                     }
                 });
             }
@@ -1250,7 +2007,7 @@ impl App {
                 }
             });
             let send_now = send_clicked || (send_key && !busy);
-            if send_now || copy_clicked {
+            if send_now || copy_clicked || code_clicked {
                 let mut file = tab.edit.clone();
                 file.set_request(http.clone());
                 let prepared = prepare(&file).map(|prepared| Prepared {
@@ -1258,10 +2015,16 @@ impl App {
                     ..prepared
                 });
                 tab.notice = None;
-                if let (true, Ok(prepared)) = (copy_clicked, &prepared) {
-                    let secrets = environment.as_ref().map(secret_names).unwrap_or_default();
-                    let notice = copy_curl(ui.ctx(), prepared, &collection.root, &secrets);
-                    tab.notice = Some(notice);
+                if let (true, Ok(prepared)) = (copy_clicked || code_clicked, &prepared) {
+                    let global = workspace.and_then(Workspace::environment);
+                    let secrets = environment.iter().chain(&global);
+                    let secrets = secrets.flat_map(secret_names).collect();
+                    if copy_clicked {
+                        let notice = copy_curl(ui.ctx(), prepared, &collection.root, &secrets);
+                        tab.notice = Some(notice);
+                    } else {
+                        self.code = Some(CodeWindow::new(tab.name(), prepared, &secrets));
+                    }
                 }
                 if send_now {
                     tab.response = None;
@@ -1292,21 +2055,43 @@ impl App {
                 self.save(self.active);
             }
         });
-        if open_manager.is_some() {
-            self.env_manager = open_manager;
+        if let Some((manager, global)) = open_manager {
+            self.env_manager = Some(manager);
+            self.manages_global = global;
         }
         if asking.is_some() {
             self.asking = asking;
         }
+        self.examples_window(ui.ctx());
+        let language = &mut self.code_language;
+        self.code.take_if(|code| !code.show(ui.ctx(), language));
         self.prompt_dialog(ui.ctx());
         self.runner_window(ui.ctx());
         self.env_manager_window(ui.ctx());
         self.preferences_window(ui.ctx());
         self.settings_window(ui.ctx(), settings_key);
         cookies_window(ui.ctx(), &self.cookies, &mut self.cookies_open);
+        if let Some(path) = history::window(ui.ctx(), &mut self.history, &mut self.history_open) {
+            self.select(path);
+        }
+        clicked.import_folder = self.import_window(ui.ctx());
         self.unsaved_dialog(ui.ctx());
         self.delete_dialog(ui.ctx());
-        clicked.new_collection = self.naming_dialog(ui.ctx());
+        match self.naming_dialog(ui.ctx()) {
+            Some(new) if new.kind == NewKind::Workspace => clicked.new_workspace = Some(new.name),
+            Some(new) if new.kind == NewKind::Import => clicked.import = true,
+            new => clicked.new_collection = new.map(|new| new.name),
+        }
+        if list_action.is_some() {
+            ui.ctx().request_repaint();
+        }
+        match list_action {
+            Some(ListAction::Select(index)) => self.switch(index),
+            Some(ListAction::Close(index)) => self.close_collection(index),
+            Some(ListAction::CloseWorkspace) => _ = self.close_workspace(),
+            None => {}
+        }
+        self.save_session();
         clicked
     }
 }
@@ -1522,16 +2307,21 @@ fn runtime_panel(ui: &mut egui::Ui, runtime: &mut Values) {
 
 const ENVIRONMENT_WIDTH: f32 = 128.0;
 
-fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &mut Option<String>) {
+fn environment_selector(
+    ui: &mut egui::Ui,
+    (label, none): (&str, &str),
+    environments: &[Environment],
+    selected: &mut Option<String>,
+) {
     ui.scope(|ui| {
         ui.set_max_width(ENVIRONMENT_WIDTH);
-        egui::ComboBox::from_id_salt("environment")
+        egui::ComboBox::from_id_salt(label)
             .width(ENVIRONMENT_WIDTH)
             .truncate()
-            .selected_text(selected.as_deref().unwrap_or("No environment"))
+            .selected_text(selected.as_deref().unwrap_or(none))
             .show_ui(ui, |ui| {
-                ui.selectable_value(selected, None, "No environment");
-                for environment in &collection.environments {
+                ui.selectable_value(selected, None, none);
+                for environment in environments {
                     ui.selectable_value(
                         selected,
                         Some(environment.name.clone()),
@@ -1540,8 +2330,29 @@ fn environment_selector(ui: &mut egui::Ui, collection: &Collection, selected: &m
                 }
             })
             .response
-            .accessible_name("Environment");
+            .accessible_name(label);
     });
+}
+
+fn save_changes(
+    root: &Path,
+    environments: &mut [Environment],
+    selected: Option<&str>,
+    changes: &ValueChanges,
+    store: &dyn SecretStore,
+) -> Result<(), SaveError> {
+    let secrets = selected
+        .and_then(|name| resolve_environment(environments, name))
+        .map(|environment| secret_names(&environment))
+        .unwrap_or_default();
+    let mut environments = environments.iter_mut();
+    match environments.find(|e| Some(e.name.as_str()) == selected) {
+        Some(environment) if !changes.is_empty() => {
+            change_variables(&mut environment.variables, changes, &secrets);
+            save_environment(root, environment, store)
+        }
+        _ => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1563,6 +2374,29 @@ impl eframe::App for App {
             && let Some(parent) = rfd::FileDialog::new().pick_folder()
         {
             self.create_collection_in(&parent, name);
+        }
+        if let Some(name) = &clicked.new_workspace
+            && let Some(parent) = rfd::FileDialog::new().pick_folder()
+        {
+            self.create_workspace_in(&parent, name);
+        }
+        if clicked.import
+            && let Some(files) = rfd::FileDialog::new()
+                .add_filter("API files", &["json", "yaml", "yml", "wsdl", "xml"])
+                .pick_files()
+        {
+            self.import(files, ui.ctx());
+        }
+        if clicked.import_folder {
+            let dialog = rfd::FileDialog::new().set_title("Folder for the new collection");
+            self.write_imports(dialog.pick_folder().as_deref());
+        }
+        if let Some(kind) = clicked.export
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name(self.export_name(kind))
+                .save_file()
+        {
+            self.export(&path, kind, ui.ctx());
         }
         if clicked.save_response
             && let Some(path) = rfd::FileDialog::new()
@@ -1593,8 +2427,14 @@ mod tests {
     fn record(clicked: &mut Clicked, now: Clicked) {
         clicked.open |= now.open;
         clicked.save_response |= now.save_response;
+        clicked.import |= now.import;
+        clicked.import_folder |= now.import_folder;
+        clicked.export = now.export.or(clicked.export);
         if now.new_collection.is_some() {
             clicked.new_collection = now.new_collection;
+        }
+        if now.new_workspace.is_some() {
+            clicked.new_workspace = now.new_workspace;
         }
     }
 
@@ -1759,15 +2599,17 @@ mod tests {
     }
 
     #[test]
-    fn open_replaces_collection_and_clears_error() {
+    fn open_reads_the_collection_again_and_clears_the_error() {
         let mut app = opened(&fixture("sample"));
         app.select(fixture("sample/health.yml"));
         app.open(&fixture("bru"));
         assert!(app.error.is_some());
         assert_eq!(app.tabs.len(), 1);
+        app.tabs[0].edit = RequestFile::default();
         app.open(&fixture("sample"));
         assert!(app.error.is_none());
-        assert!(app.tabs.is_empty());
+        assert_eq!((app.tabs.len(), app.spaces.len()), (1, 1));
+        assert!(app.dirty(0));
         assert_eq!(app.collection.unwrap().name(), "Sample API");
     }
 
@@ -2727,7 +3569,7 @@ mod tests {
         harness.get_by_label("Scripts set runtime variables. They are kept until Tern closes.");
         harness.state_mut().0.runtime.insert("a".into(), "b".into());
         harness.state_mut().0.open(dir.path());
-        assert!(harness.state().0.runtime.is_empty());
+        assert_eq!(harness.state().0.runtime.len(), 1);
     }
 
     fn chain(server: &MockServer, store: MemoryStore) -> (tempfile::TempDir, App) {
@@ -3830,5 +4672,781 @@ mod tests {
             ));
             assert!(harness.query_by_label("Send").is_none());
         }
+    }
+
+    #[test]
+    fn global_environments_in_the_window() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/one/s3cret");
+            then.status(200);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path();
+        let root = place.join("shop");
+        for folder in [&root, &place.join("environments")] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::write(place.join("workspace.yml"), "info:\n  name: W\n").unwrap();
+        let file = place.join("environments/shared.yml");
+        fs::write(&file, "name: shared\nextends: gone\nvariables:\n  - name: a\n    value: one\n  - name: key\n    secret: true\n").unwrap();
+        fs::write(place.join("environments/bad.yml"), "name: [").unwrap();
+        fs::write(root.join("opencollection.yml"), "info:\n  name: T\n").unwrap();
+        fs::write(
+            root.join("r.yml"),
+            format!("info:\n  name: r\nhttp:\n  url: \"{}/{{{{a}}}}/{{{{key}}}}\"\nruntime:\n  scripts:\n    - type: after-response\n      code: bru.setGlobalEnvVar(\"a\", \"two\"); bru.setGlobalEnvVar(\"key\", \"new\");\n", server.base_url()),
+        )
+        .unwrap();
+        let store = MemoryStore::default();
+        let mut app = App::with_store(Box::new(store.clone()));
+        app.open(&root);
+        app.select(root.join("r.yml"));
+        let mut harness = harness(app);
+        harness.get_by_label("1 files could not load");
+        harness.get_by_label("Missing variables: a, key. Tern sends them as {{name}}.");
+        pick(&mut harness, "Select the global environment", "shared");
+        harness.get_by_label("Missing variables: key. Tern sends them as {{name}}.");
+        harness.get_by_label("The parent environment \"gone\" was not found.");
+        let copied = copy_curl(&mut harness).unwrap();
+        assert!(copied.contains("/one/{{key}}"), "{copied}");
+        harness.get_by_label("Edit secrets").click();
+        harness.run();
+        harness.get_by_label("Environment: shared");
+        harness.get_by_label("Collection environments").click();
+        harness.run();
+        harness.get_by_label("There is no environment yet.");
+        harness.get_by_label("Global environments").click();
+        harness.run();
+        harness.get_by_label("Rename").click();
+        harness.run();
+        let name = harness
+            .get_all_by_label("Environment name")
+            .find(|n| n.accesskit_node().role() == Role::TextInput)
+            .unwrap();
+        name.type_text("2");
+        harness.run();
+        harness.get_by_label("Rename environment").click();
+        harness.run();
+        let selected = |harness: &Harness<'static, (App, Clicked)>| {
+            let environment = harness.state().0.global_environment();
+            environment.map(|e| (e.name.clone(), e.path.clone()))
+        };
+        let (name, file) = selected(&harness).unwrap();
+        assert!(name != "shared" && file.exists(), "{name}");
+        harness.get_by_label("Close").click();
+        harness.run();
+
+        store
+            .set(&secret_key(place, &name, "key"), "s3cret")
+            .unwrap();
+        harness.state_mut().0.reload();
+        assert_eq!(selected(&harness).unwrap().0, name);
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        assert!(harness.state().0.error.is_none());
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("two") && !text.contains("new"), "{text}");
+        let saved = store.get(&secret_key(place, &name, "key"));
+        assert_eq!(saved.as_deref(), Some("new"));
+
+        fs::remove_file(&file).unwrap();
+        harness.state_mut().0.reload();
+        assert_eq!(selected(&harness), None);
+    }
+
+    fn small(place: &Path, name: &str, url: &str) -> PathBuf {
+        let root = place.join(name);
+        fs::create_dir_all(root.join("environments")).unwrap();
+        fs::write(
+            root.join("opencollection.yml"),
+            format!("info:\n  name: {name}\n"),
+        )
+        .unwrap();
+        for environment in ["local", &format!("only-{name}")] {
+            let file = root.join(format!("environments/{environment}.yml"));
+            fs::write(file, format!("name: {environment}\nvariables: []\n")).unwrap();
+        }
+        let code = "bru.setVar('last', req.getName()); bru.setEnvVar('seen', 'yes');";
+        let request = format!(
+            "info:\n  name: {name}-request\nhttp:\n  url: \"{url}\"\nruntime:\n  scripts:\n    - type: after-response\n      code: {code}\n"
+        );
+        fs::write(root.join("r.yml"), request).unwrap();
+        root
+    }
+
+    fn names(app: &App) -> Vec<String> {
+        app.collections()
+            .into_iter()
+            .map(Collection::name)
+            .collect()
+    }
+
+    fn click(harness: &mut Harness<'static, (App, Clicked)>, label: &str) {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+
+    fn row<'a>(
+        harness: &'a Harness<'static, (App, Clicked)>,
+        name: &'a str,
+    ) -> egui_kittest::Node<'a> {
+        harness.get_by_role_and_label(Role::Button, name)
+    }
+
+    fn row_menu(harness: &mut Harness<'static, (App, Clicked)>, name: &str, entry: &str) {
+        row(harness, name).click_secondary();
+        harness.run();
+        click(harness, entry);
+    }
+
+    fn create(harness: &mut Harness<'static, (App, Clicked)>, name: &str) {
+        harness.get_by_label("Name").focus();
+        harness.run();
+        harness.get_by_label("Name").type_text(name);
+        harness.run();
+        click(harness, "Create");
+    }
+
+    #[test]
+    fn collections_stay_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path();
+        let roots = ["one", "two", "three"].map(|name| small(place, name, "http://h"));
+        let mut app = App::default();
+        app.open(&roots[0]);
+        app.environment = Some("local".into());
+        app.select(roots[0].join("r.yml"));
+        app.runtime.insert("a".into(), 1.into());
+        app.filter = "one".into();
+        app.open(&roots[1]);
+        assert_eq!(app.environment.as_deref(), Some("local"));
+        assert!(app.tabs.is_empty() && app.runtime.is_empty() && app.filter.is_empty());
+        app.environment = Some("only-two".into());
+        app.open(&roots[2]);
+        assert_eq!(app.environment, None);
+        assert_eq!(names(&app), ["one", "two", "three"]);
+
+        let mut harness = harness(app);
+        harness.get_by_label("three-request");
+        row(&harness, "one").click();
+        harness.run();
+        let app = &mut harness.state_mut().0;
+        assert_eq!((app.current, app.tabs.len()), (0, 1));
+        assert_eq!(app.environment.as_deref(), Some("local"));
+        assert_eq!((app.runtime.len(), app.filter.as_str()), (1, "one"));
+        app.tabs[0].edit.set_request(HttpDetails::default());
+        harness.run();
+        row_menu(&mut harness, "one", "Close collection");
+        harness.get_by_label("Save or discard the changes in one first.");
+        row_menu(&mut harness, "three", "Close collection");
+        assert_eq!(names(&harness.state().0), ["one", "two"]);
+        assert_eq!(harness.state().0.current, 1);
+
+        fs::remove_file(roots[0].join("r.yml")).unwrap();
+        let app = &mut harness.state_mut().0;
+        app.open(&roots[0]);
+        assert_eq!((app.current, app.tabs.len()), (0, 1));
+        fs::remove_file(roots[0].join("opencollection.yml")).unwrap();
+        app.open(&roots[0]);
+        assert!(app.error.is_some());
+        app.tabs.clear();
+        app.close_collection(0);
+        app.close_collection(0);
+        assert!(app.collection.is_none() && app.spaces.is_empty());
+        app.open(&roots[2]);
+        assert_eq!(names(app), ["three"]);
+        app.select(roots[2].join("r.yml"));
+        fs::remove_file(roots[2].join("r.yml")).unwrap();
+        app.open(&roots[2]);
+        assert!(app.tabs.is_empty());
+    }
+
+    #[test]
+    fn a_run_goes_on_in_the_background() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.any_request();
+            then.status(200).delay(Duration::from_millis(100));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let roots = ["one", "two"].map(|name| small(dir.path(), name, &server.base_url()));
+        let mut app = App::default();
+        app.open(&roots[1]);
+        app.environment = Some("local".into());
+        app.open(&roots[0]);
+        app.environment = Some("local".into());
+        let mut harness = harness(app);
+        harness.get_by_label("Run collection").click();
+        harness.step();
+        assert!(harness.state().0.runner.is_some());
+        harness.state_mut().0.switch(0);
+        harness.step();
+        assert!(harness.state().0.runner.is_none());
+        std::thread::sleep(Duration::from_millis(300));
+        harness.step();
+        assert!(harness.state().0.runtime.is_empty());
+        harness.state_mut().0.switch(1);
+        wait_for_run(&mut harness);
+        assert_eq!(harness.state().0.runtime["last"], "one-request");
+        let seen = roots.map(|root| {
+            let text = fs::read_to_string(root.join("environments/local.yml")).unwrap();
+            text.contains("seen")
+        });
+        assert_eq!(seen, [true, false]);
+    }
+
+    fn workspace_in(place: &Path) -> PathBuf {
+        let mut app = App::default();
+        app.create_workspace_in(&place.join("none"), "W");
+        assert!(app.error.is_some());
+        app.create_workspace_in(place, "W");
+        assert!(app.error.is_none() && app.collection.is_none());
+        app.workspace.unwrap().root
+    }
+
+    #[test]
+    fn a_workspace_opens_its_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let root = workspace_in(&place);
+        let outside = small(&place, "outside", "http://h/{{a}}");
+        fs::write(
+            root.join("environments/shared.yml"),
+            "name: shared\nvariables:\n  - name: a\n    value: global\n",
+        )
+        .unwrap();
+        let mut app = App::default();
+        app.open(&root);
+        app.open(&outside);
+        let mut harness = harness(app);
+        harness.get_by_label("Workspace: W");
+        click(&mut harness, "New collection");
+        harness.get_by_label("Workspace").click();
+        harness.run();
+        harness.get_by_label("Name of the new workspace");
+        harness.get_by_label("Workspace").click();
+        harness.run();
+        create(&mut harness, "Inside");
+        assert!(harness.state().1.new_collection.is_none());
+        assert_eq!(names(&harness.state().0), ["outside", "Inside"]);
+        let listed = workspace_collections(&root).unwrap();
+        assert_eq!(listed, [outside.clone(), root.join("collections/inside")]);
+        pick(&mut harness, "Select the global environment", "shared");
+        row(&harness, "outside").click();
+        harness.run();
+        let app = &mut harness.state_mut().0;
+        app.select(outside.join("r.yml"));
+        assert_eq!(app.variables()["a"], "global");
+
+        fs::remove_dir_all(&listed[1]).unwrap();
+        let file = root.join("workspace.yml");
+        app.open(&root);
+        assert_eq!(names(app), ["outside"]);
+        assert!(app.error.as_ref().is_some_and(|e| e.contains("inside")));
+        harness.run();
+        fs::rename(&file, root.join("kept")).unwrap();
+        row_menu(&mut harness, "outside", "Remove from workspace");
+        assert!(harness.state().0.error.is_some());
+        assert_eq!(names(&harness.state().0), ["outside"]);
+        harness.state_mut().0.open(&place.join("outside"));
+        assert!(harness.state().0.error.is_some());
+        fs::rename(root.join("kept"), &file).unwrap();
+        harness.state_mut().0.close_collection(0);
+        harness.run();
+        assert_eq!(workspace_collections(&root).unwrap().len(), 1);
+        assert!(outside.join("r.yml").exists());
+        harness.get_by_label("No collection open");
+        click(&mut harness, "Close workspace");
+        assert!(harness.state().0.workspace.is_none());
+        fs::write(&file, "collections: 5").unwrap();
+        harness.state_mut().0.open(&root);
+        assert!(harness.state().0.error.is_some());
+        click(&mut harness, "New collection");
+        click(&mut harness, "Workspace");
+        create(&mut harness, "New");
+        assert_eq!(harness.state().1.new_workspace.as_deref(), Some("New"));
+    }
+
+    #[test]
+    fn unsaved_changes_keep_a_workspace_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let root = workspace_in(&place);
+        let mut app = App::default();
+        app.open(&root);
+        for name in ["one", "two"] {
+            app.open(&small(&place, name, "http://h"));
+        }
+        app.switch(0);
+        app.select(place.join("one/r.yml"));
+        app.tabs[0].edit = RequestFile::default();
+        app.switch(1);
+        assert!(!app.close_workspace());
+        app.open(&root);
+        assert_eq!((names(&app).len(), app.current), (2, 1));
+        let error = app.error.clone().unwrap();
+        assert_eq!(error, "Save or discard the changes in one first.");
+        app.switch(0);
+        app.tabs.clear();
+        assert!(app.close_workspace());
+        assert!(app.collections().is_empty() && app.workspace.is_none());
+    }
+
+    #[test]
+    fn the_timeline_shows_each_send() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/ping");
+            then.status(201).header("x-answer", "yes").body("hello");
+        });
+        server.mock(|when, then| {
+            when.path("/script");
+            then.status(200);
+        });
+        let (dir, mut app) = with_request(&server.url("/ping"));
+        app.tabs[0].edit.runtime = Some(
+            serde_saphyr::from_str(&format!(
+                "scripts:\n  - type: before-request\n    code: \"await bru.sendRequest('{0}')\"\n  - type: after-response\n    code: \"await bru.sendRequest('{0}')\"\n",
+                server.url("/script")
+            ))
+            .unwrap(),
+        );
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        click(&mut harness, "Timeline");
+        harness.get_by_label_contains("script before the request");
+        harness.get_by_label_contains("script after the request");
+        let main = format!("201 Created · GET {} · ", server.url("/ping"));
+        harness.get_by_label_contains(&main).click();
+        harness.run();
+        harness.get_by_label("Sent request");
+        harness.get_by_label("x-answer: yes");
+        harness.get_by_label("hello");
+        assert!(harness.query_by_label("Open request").is_none());
+        let app = &mut harness.state_mut().0;
+        app.rename(&dir.path().join("ping.yml"), "Renamed");
+        harness.run();
+        harness.get_by_label_contains(&main);
+        harness.state_mut().0.history.clear();
+        harness.run();
+        harness.get_by_label("No requests");
+        let app = &mut harness.state_mut().0;
+        app.tabs[0].edit.runtime = None;
+        let mut http = app.tabs[0].edit.request();
+        http.url = Some("http://127.0.0.1:1/gone".into());
+        app.tabs[0].edit.set_request(http);
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness
+            .get_by_label_contains("Failed · GET http://127.0.0.1:1/gone")
+            .click();
+        harness.run();
+        harness.get_by_label("Sent request");
+    }
+
+    #[test]
+    fn the_history_shows_all_requests_of_a_collection() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/big");
+            then.status(200).body("x".repeat(runner::BODY_LIMIT));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let root = small(&place, "one", &server.url("/big"));
+        let mut app = opened(&small(&place, "two", "http://h"));
+        app.open(&root);
+        let mut harness = harness(app);
+        click(&mut harness, "History");
+        harness.get_by_label_contains("No requests.");
+        harness.get_by_label("Run collection").click();
+        wait_for_run(&mut harness);
+        harness.state_mut().0.runner = None;
+        harness.run();
+        harness.get_by_label_contains(" · one-request").click();
+        harness.run();
+        harness.get_by_label("Showing the first 64 KB.");
+        click(&mut harness, "Open request");
+        assert_eq!(harness.state().0.selected(), Some(&*root.join("r.yml")));
+        let app = &mut harness.state_mut().0;
+        let exchange = app.history[0].exchange.clone();
+        history::add(
+            &mut app.history,
+            root,
+            "new".into(),
+            vec![exchange; history::LIMIT],
+        );
+        assert_eq!(app.history.len(), history::LIMIT);
+        assert_eq!(app.history[0].name, "new");
+        app.switch(0);
+        assert!(app.history.is_empty());
+        app.switch(1);
+        app.history.truncate(1);
+        harness.run();
+        click(&mut harness, "Clear history");
+        assert!(harness.state().0.history.is_empty());
+    }
+
+    #[test]
+    fn the_last_collections_open_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let file = place.join("settings/session.json");
+        let (one, two) = (small(&place, "one", "x"), small(&place, "two", "x"));
+        let restart = || App::default().with_session(file.clone());
+        let mut app = restart();
+        assert!(app.error.is_none() && app.collection.is_none());
+        app.open(&one);
+        app.environment = Some("local".into());
+        app.open(&two);
+        app.environment = Some("only-two".into());
+        app.switch(0);
+        harness(app).run();
+        let mut app = restart();
+        assert_eq!(
+            (names(&app), app.current),
+            (vec!["one".into(), "two".into()], 0)
+        );
+        assert_eq!(app.environment.as_deref(), Some("local"));
+        app.switch(1);
+        assert_eq!(app.environment.as_deref(), Some("only-two"));
+        harness(app).run();
+        fs::remove_dir_all(&one).unwrap();
+        let app = restart();
+        assert!(app.error.is_some());
+        assert_eq!((names(&app), app.current), (vec!["two".into()], 0));
+        assert_eq!(app.environment.as_deref(), Some("only-two"));
+
+        let root = workspace_in(&place);
+        for name in ["first", "second"] {
+            let text = format!("name: {name}\nvariables: []\n");
+            fs::write(root.join(format!("environments/{name}.yml")), text).unwrap();
+        }
+        let mut app = App::default().with_session(file.clone());
+        app.open(&root);
+        app.open(&two);
+        app.open(&small(&place, "three", "x"));
+        let selected = |app: &App| app.global_environment().map(|e| e.name);
+        let choose = |app: &mut App, name: &str| {
+            let collection = app.collection.as_mut().unwrap();
+            collection.workspace.as_mut().unwrap().selected = Some(name.into());
+        };
+        choose(&mut app, "first");
+        app.switch(0);
+        choose(&mut app, "second");
+        harness(app).run();
+        let app = restart();
+        assert_eq!(app.workspace.as_ref().unwrap().root, root);
+        assert_eq!(
+            (names(&app), app.current),
+            (vec!["two".into(), "three".into()], 0)
+        );
+        assert_eq!(selected(&app).as_deref(), Some("second"));
+
+        fs::write(root.join("workspace.yml"), "opencollection: 1.0.0\ninfo:\n  name: W\n  type: workspace\ncollections:\n  - name: new\n    path: ../one\n").unwrap();
+        small(&place, "one", "x");
+        let app = restart();
+        assert_eq!(names(&app), ["one"]);
+        assert!(app.environment.is_none());
+
+        fs::write(place.join("blocked"), "").unwrap();
+        let mut app = App::default().with_session(place.join("blocked/session.json"));
+        app.open(&two);
+        let mut harness = harness(app);
+        harness.run();
+        harness.get_by_label_contains("Could not save the list of open collections");
+    }
+
+    #[test]
+    fn examples_stay_the_same_after_a_save() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/text");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body("{}");
+        });
+        server.mock(|when, then| {
+            when.path("/binary");
+            then.status(200).body([0xff_u8]);
+        });
+        let (dir, app) = with_request(&server.url("/text"));
+        let path = dir.path().join("ping.yml");
+        let mut harness = harness(app);
+        click(&mut harness, "Examples");
+        click(&mut harness, "Add example");
+        create(&mut harness, "empty");
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        click(&mut harness, "Save as example");
+        harness.get_by_label_contains("They can hold secret values.");
+        create(&mut harness, "real");
+        harness.get_by_label("Examples (2)");
+        harness.get_by_label("200 real");
+        let app = &mut harness.state_mut().0;
+        assert!(app.dirty(0) && app.save(0) && !app.dirty(0));
+        let edit = app.tabs[0].edit.clone();
+        assert_eq!(
+            opened(dir.path()).collection.unwrap().find(&path),
+            Some(&edit)
+        );
+        assert_eq!(
+            edit.other["examples"][1]["response"]["body"]["type"],
+            "json"
+        );
+        let mut http = edit.request();
+        http.url = Some(server.url("/binary"));
+        app.tabs[0].edit.set_request(http);
+        app.examples_open = false;
+        let tofu = egui::MissingGlyphPolicy::Tofu;
+        harness.ctx.set_missing_glyph_policy(tofu);
+        harness.run();
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        click(&mut harness, "Save as example");
+        create(&mut harness, "bytes");
+        harness.get_by_label("A binary response cannot be an example.");
+        assert_eq!(examples::count(&harness.state().0.tabs[0].edit), 2);
+    }
+
+    #[test]
+    fn the_code_window_shows_and_copies_code() {
+        let (_dir, mut app) = with_secret(MemoryStore::default());
+        app.select(app.collection.as_ref().unwrap().root.join("r.yml"));
+        let mut harness = harness(app);
+        click(&mut harness, "Code");
+        harness.get_by_label("Replace {{token}} before you run the code.");
+        pick(&mut harness, "Language", "Go");
+        harness.get_by_label("Copy code").click();
+        harness.step();
+        let copied = harness.output().platform_output.commands.clone();
+        assert!(
+            format!("{copied:?}").contains("http://h/{{token}}"),
+            "{copied:?}"
+        );
+        harness.run();
+        harness.get_by_label("Close window").click();
+        harness.run();
+        assert!(harness.state().0.code.is_none());
+        for (request, message) in [
+            (
+                "url: http://h\nauth: { type: digest, username: a, password: b }",
+                "The code does not have the Digest authentication.",
+            ),
+            (
+                "url: http://h\nbody: { type: file, data: [{ filePath: a, contentType: a/b, selected: true }] }",
+                "The request sends a file. Use Copy as cURL.",
+            ),
+            ("url: 'http://['", "The URL is not valid"),
+        ] {
+            let app = &mut harness.state_mut().0;
+            let request = serde_saphyr::from_str(request).unwrap();
+            app.tabs[0].edit.set_request(request);
+            harness.run();
+            click(&mut harness, "Code");
+            harness.get_by_label_contains(message);
+        }
+        assert_eq!(harness.state().0.code_language, 4);
+    }
+
+    #[test]
+    fn a_page_opens_in_the_browser() {
+        let server = MockServer::start();
+        server.mock(|_, then| {
+            then.status(200)
+                .header("content-type", "text/html")
+                .body("<img src=\"a.png?b=1&amp;c\">");
+        });
+        let (dir, mut app) = with_request(&server.url("/x/page"));
+        app.tabs[0].edit.runtime = Some(
+            serde_saphyr::from_str(
+                "scripts:\n  - type: after-response\n    code: \"bru.visualize('html', { content: 'v' })\"\n",
+            )
+            .unwrap(),
+        );
+        let mut harness = harness(app);
+        harness.get_by_label("Send").click();
+        wait_for_response(&mut harness);
+        harness.get_by_label("Visualize");
+        harness.get_by_label("Open in browser").click();
+        harness.step();
+        let commands = harness.output().platform_output.commands.clone();
+        let file = std::env::temp_dir().join("tern-preview.html");
+        let expected = format!("file://{}", file.display());
+        assert!(format!("{commands:?}").contains(&expected), "{commands:?}");
+        let page = fs::read_to_string(file).unwrap();
+        assert!(page.contains("<iframe sandbox=\"allow-scripts\" srcdoc=\""));
+        let base = format!("<base href=&quot;{}&quot;>", server.url("/x/page"));
+        assert!(page.contains(&base), "{page}");
+        assert!(
+            page.contains("<img src=&quot;a.png?b=1&amp;amp;c&quot;>"),
+            "{page}"
+        );
+        let error = preview::open(&harness.ctx, "", &dir.path().join("none"));
+        assert!(error.unwrap_err().starts_with("Could not write the page"));
+    }
+
+    #[test]
+    fn files_are_imported_in_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = place.join(name);
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let schema = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+        let shop = file(
+            "shop.json",
+            &format!(
+                r#"{{"info": {{"name": "Shop", "schema": "{schema}"}}, "auth": {{"type": "hawk"}},
+                "item": [{{"name": "Get", "request": {{"method": "GET", "url": "{{{{host}}}}"}}}}]}}"#
+            ),
+        );
+        let stage = file(
+            "stage.json",
+            r#"{"name": "Stage", "values": [{"key": "host", "value": "http://x"}, {"key": "key", "value": "s3", "type": "secret"}]}"#,
+        );
+        let broken = file("broken.json", "{}");
+
+        let import = |harness: &mut Harness<'static, (App, Clicked)>, files: &[&PathBuf]| {
+            harness.state_mut().1.import_folder = false;
+            let ctx = harness.ctx.clone();
+            let files = files.iter().map(|file| file.to_path_buf()).collect();
+            harness.state_mut().0.import(files, &ctx);
+            wait_until(harness, |app| app.importing.is_none());
+            harness.run();
+            harness.state().1.import_folder
+        };
+        let error = |harness: &Harness<'static, (App, Clicked)>| {
+            harness.state().0.error.clone().unwrap_or_default()
+        };
+
+        let mut harness = harness(App::default());
+        assert!(!import(&mut harness, &[&stage]));
+        let message = "Open a collection before you import an environment.";
+        assert_eq!(error(&harness), message);
+        assert!(import(&mut harness, &[&shop]));
+        harness.state_mut().0.write_imports(None);
+        assert!(harness.state().0.collection.is_none() && error(&harness).is_empty());
+        import(&mut harness, &[&shop]);
+        let none = place.join("none");
+        harness.state_mut().0.write_imports(Some(&none));
+        assert!(error(&harness).contains("cannot write"));
+        assert!(harness.state().0.import_notes.is_empty());
+
+        harness.run();
+        click(&mut harness, "New collection");
+        click(&mut harness, "Import files");
+        assert!(harness.state().1.import);
+        assert!(harness.query_by_label("Import files").is_none());
+        assert!(import(&mut harness, &[&stage, &broken, &shop]));
+        harness.state_mut().0.write_imports(Some(&place));
+        let message = error(&harness);
+        assert!(
+            message.contains("broken.json: The file is not"),
+            "{message}"
+        );
+        let collection = harness.state().0.collection.as_ref().unwrap();
+        assert_eq!(collection.root, place.join("shop"));
+        let key = collection.environments[0].variables[1].text();
+        assert_eq!(key.as_deref(), Some("s3"));
+        harness.run();
+        harness.get_by_label("The authentication hawk is not imported.");
+        click(&mut harness, "Close");
+        assert!(harness.query_by_label("Close").is_none());
+        row(&harness, "Get");
+
+        let root = workspace_in(&place);
+        harness.state_mut().0.open(&root);
+        assert!(!import(&mut harness, &[&shop]));
+        assert!(error(&harness).is_empty());
+        let listed = workspace_collections(&root).unwrap();
+        assert_eq!(listed, [root.join("collections/shop")]);
+        click(&mut harness, "Close");
+
+        let (_sender, receiver) = mpsc::channel();
+        harness.state_mut().0.importing = Some(receiver);
+        harness.run_steps(3);
+        harness.get_by_label("Importing the files");
+        harness.get_by_label("Cancel").click();
+        harness.step();
+        assert!(harness.state().0.importing.is_none());
+    }
+
+    #[test]
+    fn a_collection_is_exported_in_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let root = collection::create_collection(&place, "My Shop").unwrap();
+        let request = collection::create_request(&root, "Get").unwrap();
+        let mut harness = harness(opened(&root));
+        let export = |harness: &mut Harness<'static, (App, Clicked)>, path: &Path, kind| {
+            let ctx = harness.ctx.clone();
+            harness.state_mut().0.error = None;
+            harness.state_mut().0.export(path, kind, &ctx);
+            wait_until(harness, |app| app.exporting.is_none());
+            harness.run();
+            harness.state().0.error.clone().unwrap_or_default()
+        };
+        for (label, kind, name) in [
+            (
+                "OpenCollection file",
+                ExportKind::OpenCollection,
+                "my-shop.yml",
+            ),
+            ("Postman file", ExportKind::Postman, "my-shop.json"),
+        ] {
+            click(&mut harness, "Export");
+            click(&mut harness, label);
+            assert_eq!(harness.state().1.export, Some(kind));
+            assert_eq!(harness.state().0.export_name(kind), name);
+            assert_eq!(export(&mut harness, &place.join(name), kind), "");
+            assert!(harness.query_by_label("Close").is_none());
+            let text = fs::read_to_string(place.join(name)).unwrap();
+            assert!(text.contains("My Shop") && text.contains("Get"), "{text}");
+            let error = export(&mut harness, &place.join("none").join(name), kind);
+            assert!(error.contains("none"), "{error}");
+        }
+        let inside = root.join("users.yml");
+        let error = export(&mut harness, &inside, ExportKind::OpenCollection);
+        assert_eq!(error, "Select a folder that is not in a collection.");
+        assert!(!inside.exists());
+
+        fs::write(root.join("broken.yml"), "info: [").unwrap();
+        harness.state_mut().0.reload();
+        harness.state_mut().0.select(request);
+        harness.state_mut().0.tabs[0].edit.http = None;
+        for kind in [ExportKind::OpenCollection, ExportKind::Postman] {
+            export(&mut harness, &place.join("again"), kind);
+            harness.get_by_label("Complete, with these notes:");
+            harness.get_by_label_contains("Not in the file: cannot parse");
+            harness.get_by_label("Not in the file: changes that are not saved.");
+            click(&mut harness, "Close");
+        }
+
+        fs::write(root.join("bad.js"), [0xff]).unwrap();
+        let error = export(
+            &mut harness,
+            &place.join("more"),
+            ExportKind::OpenCollection,
+        );
+        assert!(error.contains("bad.js"), "{error}");
+
+        let (_sender, receiver) = mpsc::channel();
+        let path = place.join("cancelled");
+        harness.state_mut().0.exporting = Some((path.clone(), receiver));
+        harness.run_steps(3);
+        harness.get_by_label("Exporting the collection");
+        harness.get_by_label("Cancel").click();
+        harness.step();
+        assert!(harness.state().0.exporting.is_none() && !path.exists());
+
+        let ctx = harness.ctx.clone();
+        App::default().export(&path, ExportKind::Postman, &ctx);
+        assert!(!path.exists());
     }
 }

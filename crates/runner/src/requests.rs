@@ -1,24 +1,26 @@
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use collection::{Auth, AuthField, Body, BodyField, HttpDetails, KeyValue, ValueChanges, Values};
-use engine::{EngineError, Options, Response};
+use engine::{EngineError, Options, Response, SentSlot};
 use script::{ConsoleLine, Host, Level};
 use serde_json::{Map, Value, json};
 
-use crate::{Prepared, execute, prepare, unanswered};
+use crate::exchange::Log;
+use crate::{Exchange, Prepared, execute, prepare, unanswered};
 
 const DEPTH_LIMIT: usize = 5;
 const REDIRECTS: u64 = 21;
 
-pub fn host(prepared: &Prepared, base_dir: &Path) -> Host {
+pub(crate) fn host(prepared: &Prepared, base_dir: &Path, log: &Log) -> Host {
+    let log = log.clone();
     let prepared = prepared.clone();
     let base_dir = base_dir.to_path_buf();
     let cookies = prepared.options.cookies.clone().unwrap_or_default();
     Rc::new(move |call, input| match call {
-        "send" => send(&prepared, &base_dir, input),
-        "run" => run(&prepared, &base_dir, input),
+        "send" => send(&prepared, &base_dir, &log, input),
+        "run" => run(&prepared, &base_dir, &log, input),
         _ => cookies.from_script(call, input),
     })
 }
@@ -39,7 +41,7 @@ fn answer(response: &Response) -> Value {
     })
 }
 
-fn send(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, String> {
+fn send(prepared: &Prepared, base_dir: &Path, log: &Log, input: &Value) -> Result<Value, String> {
     let headers = input["headers"].as_array().into_iter().flatten();
     let auth = input["auth"].is_object().then(|| {
         AuthField::Known(Auth::Basic {
@@ -64,7 +66,9 @@ fn send(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, St
     };
     let redirects = input["maxRedirects"].as_u64().unwrap_or(REDIRECTS);
     let timeout = input["timeout"].as_u64().filter(|ms| *ms > 0);
+    let sent = SentSlot::default();
     let options = Options {
+        sent: Some(sent.clone()),
         timeout: timeout.map_or(prepared.options.timeout, Duration::from_millis),
         follow_redirects: redirects > 0,
         max_redirects: redirects as usize,
@@ -72,11 +76,15 @@ fn send(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, St
         tls: prepared.options.tls.clone(),
         ..Default::default()
     };
-    let response = engine::send(&http, base_dir, &options).map_err(|e| e.to_string())?;
-    Ok(answer(&response))
+    let time = SystemTime::now();
+    let result = engine::send(&http, base_dir, &options);
+    if let Some(sent) = sent.lock().unwrap().take() {
+        log.borrow_mut().push(Exchange::new(time, sent, &result));
+    }
+    result.map(|r| answer(&r)).map_err(|e| e.to_string())
 }
 
-fn run(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, String> {
+fn run(prepared: &Prepared, base_dir: &Path, log: &Log, input: &Value) -> Result<Value, String> {
     let name = input["path"].as_str().unwrap_or_default();
     let missing = || format!("The request \"{name}\" was not found.");
     let library = prepared.library.as_ref().ok_or_else(missing)?;
@@ -100,6 +108,7 @@ fn run(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, Str
     let scope = |name: &str| serde_json::from_value(input["scopes"][name].clone());
     next.scopes.runtime = scope("runtime").unwrap_or_default();
     next.scopes.collection = scope("collection").unwrap_or_default();
+    next.scopes.global = scope("global").ok();
     next.scopes.environment = scope("environment").ok();
     next.scopes.iteration = scope("iteration").unwrap_or_default();
     next.info.mode = prepared.info.mode.clone();
@@ -109,6 +118,7 @@ fn run(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, Str
     next.options.tls = prepared.options.tls.clone();
     next.options.cookies = prepared.options.cookies.clone();
     let mut outcome = execute(&next, base_dir);
+    log.borrow_mut().append(&mut outcome.exchanges);
     outcome
         .console
         .extend(outcome.script_error.map(|text| ConsoleLine {
@@ -136,6 +146,7 @@ fn run(prepared: &Prepared, base_dir: &Path, input: &Value) -> Result<Value, Str
         "response": response,
         "changes": {
             "runtime": changes(outcome.changes.runtime),
+            "global": changes(outcome.changes.global),
             "environment": changes(outcome.changes.environment),
             "collection": changes(outcome.changes.collection),
             "iteration": changes(outcome.changes.iteration),
@@ -159,7 +170,7 @@ mod tests {
     use collection::load_collection;
     use httpmock::prelude::*;
 
-    use crate::{Outcome, RunState, jobs, run_job};
+    use crate::{BODY_LIMIT, Outcome, RunState, Source, jobs, run_job};
 
     fn run_first(files: &[(&str, &str, &str)]) -> (tempfile::TempDir, Outcome) {
         let dir = tempfile::tempdir().unwrap();
@@ -213,6 +224,51 @@ mod tests {
         assert_eq!(outcome.changes.runtime["gone"], None);
         assert_eq!(outcome.changes.runtime["row"], Some(json!({"row": 0})));
         assert_eq!(outcome.console[0].level, Level::Warn);
+    }
+
+    #[test]
+    fn exchanges_hold_the_requests_of_scripts() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/big");
+            then.status(200).body("x".repeat(BODY_LIMIT + 1));
+        });
+        server.mock(|_, then| {
+            then.status(201);
+        });
+        let code = format!(
+            "await bru.sendRequest('{}'); await bru.runRequest('inner'); await bru.sendRequest('http://[', () => {{}}); req.onFail(() => {{}});",
+            server.url("/first")
+        );
+        let after = format!("await bru.sendRequest('{}');", server.url("/last"));
+        let (_dir, outcome) = run_first(&[
+            ("a", &server.url("/big"), &code),
+            ("inner", "http://127.0.0.1:1/inner", ""),
+        ]);
+        let rows: Vec<_> = outcome
+            .exchanges
+            .iter()
+            .map(|e| (e.source, e.sent.url.rsplit('/').next().unwrap()))
+            .collect();
+        let before = Source::Before;
+        assert_eq!(
+            rows,
+            [
+                (before, "first"),
+                (before, "inner"),
+                (Source::Request, "big")
+            ]
+        );
+        let error = outcome.exchanges[1].result.as_ref().unwrap_err();
+        assert!(error.starts_with("Could not connect"), "{error}");
+        let big = outcome.exchanges[2].result.as_ref().unwrap();
+        assert_eq!(
+            (big.body.len(), big.size_bytes),
+            (BODY_LIMIT, BODY_LIMIT + 1)
+        );
+        let (_dir, outcome) = run_first(&[("later", &server.url("/main"), &after)]);
+        let sources: Vec<_> = outcome.exchanges.iter().map(|e| e.source).collect();
+        assert_eq!(sources, [Source::Request, Source::After]);
     }
 
     #[test]

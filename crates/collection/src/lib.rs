@@ -8,14 +8,21 @@ use serde_json::Value;
 
 pub type Other = BTreeMap<String, Value>;
 
+mod bundle;
 mod curl;
 mod graphql;
 mod scopes;
+mod workspace;
 
+pub use bundle::{export_collection, import_collection, import_environment};
 pub use curl::from_curl;
 use scopes::typed_value;
 pub use scopes::{
     Changes, Scopes, ValueChanges, Values, change_values, change_variables, json_text,
+};
+pub use workspace::{
+    Workspace, add_to_workspace, create_workspace, load_workspace, remove_from_workspace,
+    workspace_collections,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -307,6 +314,46 @@ impl Environment {
     }
 }
 
+pub fn environment_chain<'a>(
+    environments: &'a [Environment],
+    name: &str,
+) -> (Vec<&'a Environment>, Option<String>) {
+    let mut chain: Vec<&Environment> = environments
+        .iter()
+        .find(|e| e.name == name)
+        .into_iter()
+        .collect();
+    while let Some(parent) = chain.last().and_then(|e| e.parent()) {
+        let Some(found) = environments.iter().find(|e| e.is_named(parent)) else {
+            chain.reverse();
+            let warning = format!("The parent environment \"{parent}\" was not found.");
+            return (chain, Some(warning));
+        };
+        let start = chain.iter().position(|e| e.path == found.path);
+        if let Some(start) = start {
+            let mut names: Vec<&str> = chain[start..].iter().map(|e| e.name.as_str()).collect();
+            names.push(&found.name);
+            let warning = format!("The environments extend each other: {}.", names.join(", "));
+            chain.reverse();
+            return (chain, Some(warning));
+        }
+        chain.push(found);
+    }
+    chain.reverse();
+    (chain, None)
+}
+
+pub fn resolve_environment(environments: &[Environment], name: &str) -> Option<Environment> {
+    let (mut chain, _) = environment_chain(environments, name);
+    let mut environment = chain.pop()?.clone();
+    let own = std::mem::take(&mut environment.variables);
+    for parent in chain {
+        merge_variables(&mut environment.variables, &parent.variables);
+    }
+    merge_variables(&mut environment.variables, &own);
+    Some(environment)
+}
+
 fn merge_variables(merged: &mut Vec<Variable>, variables: &[Variable]) {
     for variable in variables.iter().filter(|v| v.disabled != Some(true)) {
         merged.retain(|v| v.name != variable.name);
@@ -383,9 +430,13 @@ pub fn save_environment(
     save_file(&environment.path, &file)
 }
 
+fn is_invalid(c: char) -> bool {
+    c.is_control() || r#"/\:*?"<>|"#.contains(c)
+}
+
 fn environment_path(root: &Path, name: &str, current: Option<&Path>) -> Result<PathBuf, SaveError> {
-    let invalid = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
-    if name.is_empty() || name.starts_with('.') || name.ends_with('.') || name.contains(invalid) {
+    if name.is_empty() || name.starts_with('.') || name.ends_with('.') || name.contains(is_invalid)
+    {
         return Err(SaveError::Name(
             r#"The name is not valid. Do not use / \ : * ? " < > | or a dot at the start or the end."#
                 .into(),
@@ -1011,6 +1062,7 @@ pub struct Collection {
     pub items: Vec<Item>,
     pub environments: Vec<Environment>,
     pub process_env: BTreeMap<String, String>,
+    pub workspace: Option<Workspace>,
     pub errors: Vec<LoadError>,
 }
 
@@ -1046,6 +1098,7 @@ impl Collection {
             items: self.items.clone(),
             environments: self.environments.clone(),
             process_env: self.process_env.clone(),
+            workspace: self.workspace.clone(),
             errors: Vec::new(),
         }
     }
@@ -1135,12 +1188,9 @@ impl Collection {
     }
 
     pub fn load_secrets(&mut self, store: &dyn SecretStore) {
-        for environment in &mut self.environments {
-            for variable in environment.variables.iter_mut().filter(|v| v.is_secret()) {
-                let name = variable.name.as_deref().unwrap_or_default();
-                let key = secret_key(&self.root, &environment.name, name);
-                variable.value = store.get(&key).map(Value::String);
-            }
+        workspace::load_secrets(&self.root, &mut self.environments, store);
+        if let Some(workspace) = &mut self.workspace {
+            workspace.load_secrets(store);
         }
     }
 
@@ -1149,36 +1199,11 @@ impl Collection {
     }
 
     pub fn environment_chain(&self, name: &str) -> (Vec<&Environment>, Option<String>) {
-        let mut chain: Vec<&Environment> = self.environment(name).into_iter().collect();
-        while let Some(parent) = chain.last().and_then(|e| e.parent()) {
-            let Some(found) = self.environments.iter().find(|e| e.is_named(parent)) else {
-                chain.reverse();
-                let warning = format!("The parent environment \"{parent}\" was not found.");
-                return (chain, Some(warning));
-            };
-            let start = chain.iter().position(|e| e.path == found.path);
-            if let Some(start) = start {
-                let mut names: Vec<&str> = chain[start..].iter().map(|e| e.name.as_str()).collect();
-                names.push(&found.name);
-                let warning = format!("The environments extend each other: {}.", names.join(", "));
-                chain.reverse();
-                return (chain, Some(warning));
-            }
-            chain.push(found);
-        }
-        chain.reverse();
-        (chain, None)
+        environment_chain(&self.environments, name)
     }
 
     pub fn resolved_environment(&self, name: &str) -> Option<Environment> {
-        let (mut chain, _) = self.environment_chain(name);
-        let mut environment = chain.pop()?.clone();
-        let own = std::mem::take(&mut environment.variables);
-        for parent in chain {
-            merge_variables(&mut environment.variables, &parent.variables);
-        }
-        merge_variables(&mut environment.variables, &own);
-        Some(environment)
+        resolve_environment(&self.environments, name)
     }
 
     pub fn folders(&self, path: &Path) -> Vec<(&str, &RequestDefaults)> {
@@ -1354,6 +1379,11 @@ impl Collection {
         let collection = self.root_file.request.as_ref();
         Scopes {
             process_env: self.process_env.clone(),
+            global: self
+                .workspace
+                .as_ref()
+                .and_then(Workspace::environment)
+                .map(|e| variable_values(&e.variables)),
             collection: variable_values(collection.map_or(&[], |defaults| &defaults.variables)),
             environment: environment.map(|e| variable_values(&e.variables)),
             folder: self
@@ -1438,7 +1468,7 @@ pub fn save_request(path: &Path, file: &RequestFile) -> Result<(), SaveError> {
     save_file(path, file)
 }
 
-fn save_file<T: Serialize>(path: &Path, file: &T) -> Result<(), SaveError> {
+pub fn save_file<T: Serialize>(path: &Path, file: &T) -> Result<(), SaveError> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.tmp"));
     serde_saphyr::to_string(file)
@@ -1514,6 +1544,7 @@ pub fn load_collection(root: &Path) -> Result<Collection, LoadError> {
         items,
         environments,
         process_env,
+        workspace: root.ancestors().find_map(load_workspace),
         errors,
     })
 }
@@ -1634,6 +1665,9 @@ fn load_dir(dir: &Path, skip: &[String], errors: &mut Vec<LoadError>) -> Vec<Ite
     items
 }
 
+const NAME_LIMIT: usize = 60;
+const RESERVED: [&str; 3] = ["folder.yml", "opencollection.yml", "environments"];
+
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.trim().chars().flat_map(char::to_lowercase) {
@@ -1643,6 +1677,7 @@ pub fn slug(name: &str) -> String {
             out.push('-');
         }
     }
+    let out: String = out.chars().take(NAME_LIMIT).collect();
     match out.trim_end_matches('-') {
         "" => "untitled".to_string(),
         slug => slug.to_string(),
@@ -1655,7 +1690,7 @@ fn free_path(dir: &Path, base: &str, extension: &str) -> PathBuf {
             1 => dir.join(format!("{base}{extension}")),
             n => dir.join(format!("{base}-{n}{extension}")),
         })
-        .find(|path| !path.exists())
+        .find(|path| !path.exists() && !RESERVED.iter().any(|name| path.ends_with(name)))
         .unwrap_or_default()
 }
 

@@ -14,7 +14,7 @@ use crate::{
 const TOKEN: &str = "access_token";
 const RAW: &str = "--data-raw";
 
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "-._~/:=@%+,".contains(c);
     if !text.is_empty() && text.chars().all(safe) {
         text.to_string()
@@ -23,7 +23,7 @@ fn quote(text: &str) -> String {
     }
 }
 
-fn form(data: &[collection::KeyValue]) -> String {
+pub(crate) fn form(data: &[collection::KeyValue]) -> String {
     let mut url = Url::parse("http://form").expect("the URL is valid");
     for entry in data.iter().filter(|e| enabled(e.disabled)) {
         url.query_pairs_mut().append_pair(&entry.name, &entry.value);
@@ -68,12 +68,26 @@ fn header(name: &str, value: &str) -> String {
     }
 }
 
-pub fn to_curl(
+pub(crate) struct Marks(Vec<(String, String)>);
+
+impl Marks {
+    pub(crate) fn restore(&self, text: &str, kept: &mut BTreeSet<String>) -> String {
+        let mut text = text.to_string();
+        for (mark, name) in &self.0 {
+            if text.contains(mark) {
+                kept.insert(name.clone());
+                text = text.replace(mark, &format!("{{{{{name}}}}}"));
+            }
+        }
+        text
+    }
+}
+
+pub(crate) fn resolve(
     http: &HttpDetails,
-    base_dir: &Path,
     options: &Options,
     secrets: &BTreeSet<String>,
-) -> Result<(String, Vec<String>), EngineError> {
+) -> Result<(HttpDetails, Url, Marks), EngineError> {
     let mut names: BTreeSet<String> = secrets.clone();
     names.extend(missing_variables(http, &options.variables));
     names.insert(TOKEN.into());
@@ -97,7 +111,31 @@ pub fn to_curl(
     crate::drop_replaced_header(&mut http);
     crate::place_file_type(&mut http);
     let url = build_url(&http, options.encode_url)?;
+    Ok((http, url, Marks(marks)))
+}
 
+pub(crate) fn raw_body(body: &Body) -> Option<(String, &'static str)> {
+    match body {
+        Body::Json { data } => {
+            let data = crate::strip_json_comments(data);
+            (!data.trim().is_empty()).then_some((data, "application/json"))
+        }
+        Body::Text { data } => Some((data.clone(), "text/plain")),
+        Body::Xml { data } => Some((data.clone(), "application/xml")),
+        Body::Sparql { data } => Some((data.clone(), crate::SPARQL_TYPE)),
+        Body::Graphql(body) => Some((crate::graphql_text(body), "application/json")),
+        Body::FormUrlencoded { data } => Some((form(data), "application/x-www-form-urlencoded")),
+        Body::MultipartForm { .. } | Body::File { .. } => Some((String::new(), crate::FILE_TYPE)),
+    }
+}
+
+pub fn to_curl(
+    http: &HttpDetails,
+    base_dir: &Path,
+    options: &Options,
+    secrets: &BTreeSet<String>,
+) -> Result<(String, Vec<String>), EngineError> {
+    let (http, url, marks) = resolve(http, options, secrets)?;
     let mut args: Vec<(&str, String)> = Vec::new();
     if url.as_str().contains(['[', ']', '{', '}']) {
         args.push(("--globoff", String::new()));
@@ -186,33 +224,25 @@ pub fn to_curl(
         args.push((flag, data.to_string()));
     };
     match &http.body {
-        Some(BodyField::Known(Body::Json { data })) => {
-            let data = crate::strip_json_comments(data);
-            if !data.trim().is_empty() {
-                raw(RAW, &data, "application/json");
-            }
+        Some(BodyField::Known(Body::File { data }))
+            if let Some(file) = crate::selected_file(data) =>
+        {
+            let path = base_dir.join(&file.file_path);
+            raw(
+                "--data-binary",
+                &format!("@{}", path.display()),
+                crate::FILE_TYPE,
+            );
         }
-        Some(BodyField::Known(Body::Text { data })) => raw(RAW, data, "text/plain"),
-        Some(BodyField::Known(Body::Xml { data })) => raw(RAW, data, "application/xml"),
-        Some(BodyField::Known(Body::Sparql { data })) => raw(RAW, data, crate::SPARQL_TYPE),
-        Some(BodyField::Known(Body::Graphql(body))) => {
-            raw(RAW, &crate::graphql_text(body), "application/json");
-        }
-        Some(BodyField::Known(Body::File { data })) => match crate::selected_file(data) {
-            Some(file) => {
-                let path = base_dir.join(&file.file_path);
-                raw(
-                    "--data-binary",
-                    &format!("@{}", path.display()),
-                    crate::FILE_TYPE,
-                );
-            }
-            None => raw(RAW, "", crate::FILE_TYPE),
-        },
         Some(BodyField::Known(Body::FormUrlencoded { data })) => args.push((RAW, form(data))),
         Some(BodyField::Known(Body::MultipartForm { data })) => {
             for entry in data.iter().filter(|e| enabled(e.disabled)) {
                 args.extend(parts(entry, base_dir));
+            }
+        }
+        Some(BodyField::Known(body)) => {
+            if let Some((data, kind)) = raw_body(body) {
+                raw(RAW, &data, kind);
             }
         }
         Some(BodyField::Variants(_) | BodyField::Unsupported(_)) | None => {}
@@ -227,16 +257,7 @@ pub fn to_curl(
     }
 
     let mut kept = BTreeSet::new();
-    let mut restore = |text: &str| {
-        let mut text = text.to_string();
-        for (mark, name) in &marks {
-            if text.contains(mark) {
-                kept.insert(name.clone());
-                text = text.replace(mark, &format!("{{{{{name}}}}}"));
-            }
-        }
-        quote(&text)
-    };
+    let mut restore = |text: &str| quote(&marks.restore(text, &mut kept));
     let mut lines = vec![format!("curl {}", restore(url.as_str()))];
     for (flag, value) in &args {
         let takes_value = !matches!(

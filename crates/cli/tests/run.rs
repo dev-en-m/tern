@@ -1059,3 +1059,166 @@ fn a_failure_stops_parallel_iterations() {
     assert!((1..=16).contains(&sent), "{}", run.out);
     assert!(!run.out.contains("] B: "), "{}", run.out);
 }
+
+#[test]
+fn global_environments_in_a_run() {
+    let server = server();
+    let code = "console.log(bru.getGlobalEnvVar('a'), bru.getVar('last'), bru.getGlobalEnvVar('key')); bru.setGlobalEnvVar('a', 'changed'); bru.setVar('last', bru.interpolate('{{a}}-{{b}}'))";
+    let dir = collection(&[
+        (
+            "c/opencollection.yml",
+            "info:\n  name: C\nrequest:\n  variables:\n    - name: b\n      value: own\n",
+        ),
+        ("c/a.yml", &request("A", 1, &server.url("/ok"), code)),
+        ("c/b.yml", &request("B", 2, &server.url("/ok"), code)),
+        ("workspace.yml", "info:\n  name: W\n"),
+        (
+            "environments/base.yml",
+            "name: base\nvariables:\n  - name: b\n    value: hidden\n",
+        ),
+        (
+            "environments/shared.yml",
+            "name: shared\nextends: base\nvariables:\n  - name: a\n    value: one\n  - name: key\n    secret: true\n",
+        ),
+    ]);
+    let place = dir.path();
+    let root = place.join("c");
+    let logs = |options: &[&str]| {
+        let run = tern(&[&["run", text(&root)], options].concat());
+        assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+        let logs = run.out.lines().filter_map(|l| l.strip_prefix("  log: "));
+        logs.map(String::from).collect::<Vec<_>>()
+    };
+    let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+    files(place, &mut before);
+    let shared = ["--global-env", "shared", "--global-env-var", "key=s3cret"];
+    assert_eq!(logs(&shared), ["one  ***", "changed changed-own ***"]);
+    let replaced = [&shared[..], &["--global-env-var=a=two"]].concat();
+    assert_eq!(logs(&replaced)[0], "two  ***");
+    assert_eq!(logs(&["--global-env-var", "a=x"])[0], "x  ");
+    files(place, &mut after);
+    assert_eq!(before, after);
+
+    fs::remove_file(place.join("workspace.yml")).unwrap();
+    let fails = |options: &[&str], message: &str| {
+        let run = tern(&[&["run", text(&root)], options].concat());
+        assert_eq!(run.code, 2, "{}", run.out);
+        assert!(run.err.contains(message), "{}", run.err);
+    };
+    fails(&shared, "Use --workspace-path");
+    fails(&["--workspace-path", text(place)], "has no workspace.yml");
+    let other = tempfile::tempdir().unwrap();
+    fs::create_dir(other.path().join("environments")).unwrap();
+    fs::write(other.path().join("workspace.yml"), "").unwrap();
+    let file = other.path().join("environments/shared.yml");
+    fs::write(&file, "name: shared\nextends: gone\nvariables: []\n").unwrap();
+    let path = ["--workspace-path", text(other.path())];
+    let run = tern(&[&["run", text(&root), "--global-env=shared"], &path[..]].concat());
+    assert_eq!(run.code, 0, "{}", run.out);
+    assert!(run.out.contains("\"gone\" was not found"), "{}", run.out);
+    fails(
+        &[&path[..], &["--global-env=none"]].concat(),
+        "The workspace has no environment \"none\".",
+    );
+    fs::write(&file, "name: [").unwrap();
+    fails(
+        &[&path[..], &["--global-env=shared"]].concat(),
+        "shared.yml",
+    );
+}
+
+#[test]
+fn an_import_runs_in_the_terminal() {
+    let server = server();
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let source = path("shop.json");
+    let environment = path("stage.json");
+    fs::write(&source, r#"{
+        "info": {"name": "Shop", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "item": [{"name": "Users", "item": [{
+            "name": "Get",
+            "event": [
+                {"listen": "prerequest", "script": {"exec": ["pm.environment.set('place', 'ok');"]}},
+                {"listen": "test", "script": {"exec": [
+                    "pm.test('status', () => pm.response.to.have.status(200));",
+                    "pm.test('id', () => pm.expect(pm.response.json().id).to.eql(7));",
+                    "pm.test('header', () => pm.expect(pm.response.headers.get('none')).to.be.undefined);",
+                    "pm.sendRequest(pm.environment.get('host') + '/ok', (error, response) => {",
+                    "  pm.test('second', () => pm.expect(response.json().id).to.eql(7));",
+                    "});"
+                ]}}
+            ],
+            "request": {"method": "GET", "url": "{{host}}/{{place}}"}
+        }]}]
+    }"#).unwrap();
+    let values = format!(
+        r#"{{"name": "Stage", "values": [{{"key": "host", "value": "{}"}}, {{"key": "key", "value": "s3", "type": "secret"}}]}}"#,
+        server.base_url()
+    );
+    fs::write(&environment, values).unwrap();
+    let out = path("");
+    let name = ["--collection-name=My Shop", "--env", &environment];
+    let words = ["import", "postman", "--source", &source, "--output", &out];
+    let result = tern(&[&words[..], &name].concat());
+    assert_eq!((result.code, result.err.as_str()), (0, ""));
+    assert!(result.out.contains("my-shop"), "{}", result.out);
+    assert!(result.out.contains("note: The values of secret variables"));
+    let run = tern(&["run", &path("my-shop"), "--env", "Stage"]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    for test in ["status", "id", "header", "second"] {
+        assert!(run.out.contains(test), "{}", run.out);
+    }
+
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(&source, text.replace("pm.sendRequest", "pm.other")).unwrap();
+    let result = tern(&words);
+    assert!(result.out.contains("note: The scripts use functions"));
+    assert!(dir.path().join("shop").is_dir());
+
+    let api = path("api.yml");
+    let text = format!(
+        "openapi: 3.0.0\ninfo: {{title: Api}}\nservers: [{{url: '{}', description: Local}}]\npaths:\n  /ok:\n    get: {{operationId: getOk, responses: {{}}}}\n",
+        server.base_url()
+    );
+    fs::write(&api, text).unwrap();
+    let options = ["--group-by", "path", "--request-name-source=operationId"];
+    let words = ["import", "openapi", "--source", &api, "--output", &out];
+    let result = tern(&[&words[..], &options].concat());
+    assert_eq!(result.code, 0, "{}", result.err);
+    let run = tern(&["run", &path("api"), "--env", "Local"]);
+    assert_eq!(run.code, 0, "{}{}", run.out, run.err);
+    assert!(run.out.contains("getOk"), "{}", run.out);
+
+    for (words, message) in [
+        (vec!["--output", "x"], "--source is missing."),
+        (
+            vec!["--group-by", "x"],
+            "--group-by needs one of: tags, path.",
+        ),
+        (vec!["--auth-placement"], "--auth-placement needs a value."),
+        (vec!["--source", "x"], "--output is missing."),
+        (vec!["--source"], "--source needs a value."),
+        (vec!["--other"], "Unknown argument: --other"),
+        (
+            vec!["--source", "none", "--output", "x"],
+            "cannot import none",
+        ),
+        (
+            vec!["--source", &environment, "--output", "x"],
+            "has no collection.",
+        ),
+        (
+            vec!["--source", &source, "--output", "none"],
+            "cannot write",
+        ),
+        (
+            vec!["--source", &source, "--output", &out, "--env", "none"],
+            "cannot import none",
+        ),
+    ] {
+        let result = tern(&[&["import"], &words[..]].concat());
+        assert_eq!(result.code, 2, "{message}");
+        assert!(result.err.contains(message), "{}", result.err);
+    }
+}

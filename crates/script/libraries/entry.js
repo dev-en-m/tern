@@ -24,6 +24,7 @@ module.exports = {
   btoa: () => (text) => Buffer.from(String(text), "binary").toString("base64"),
   buffer: () => ({ Buffer }),
   "crypto-js": () => require("crypto-js"),
+  handlebars: () => require("handlebars/dist/cjs/handlebars").default,
   jsonwebtoken: () => {
     const jwt = require("jsonwebtoken");
     return { ...jwt, sign: withCallback(jwt.sign), verify: withCallback(jwt.verify) };

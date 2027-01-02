@@ -17,6 +17,7 @@ import urllib.parse
 
 RUNS = (
     [],
+    ["--tags", "global", "--global-env", "shared", "--global-env-var", "replaced=yes"],
     ["--tags", "data", "--exclude-tags", "off", "--csv-file-path", "data.csv"],
     ["--tags", "data", "--tests-only", "--iteration-count", "2"],
 )
@@ -272,7 +273,9 @@ def main(words):
             ("bruno", [*shlex.split(args.bru), "run", "-r", *base]),
         ):
             for index, options in enumerate(RUNS):
-                copy = pathlib.Path(folder, f"{name}-{index}")
+                place = pathlib.Path(folder, f"{name}-{index}")
+                copy = place / "collection"
+                shutil.copytree(HERE / "workspace", place)
                 shutil.copytree(HERE / "collection", copy)
                 shutil.copy(HERE / "data.csv", copy)
                 done = subprocess.run(
