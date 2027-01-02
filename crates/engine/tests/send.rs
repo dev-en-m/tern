@@ -1,4 +1,7 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
+use std::thread;
 use std::time::Duration;
 
 use collection::HttpDetails;
@@ -366,4 +369,121 @@ fn a_query_name_without_a_value_keeps_its_form() {
         send(&http, Path::new("."), &options).unwrap();
     }
     mock.assert_calls(2);
+}
+
+#[test]
+fn header_values_can_have_any_text() {
+    let auth = "auth: {type: apikey, key: X-Key, value: é}\n";
+    let headers = "headers:\n  - {name: X-Name, value: José 😀}\n  - {name: X-Lines, value: \"a\\r\\nb\\n\"}\n  - {name: ' ', value: lost}\n";
+    let (_, request) = exchange(answer("200 OK", b""), &format!("{auth}{headers}"));
+    for line in [
+        "x-name: josé 😀\r\n",
+        "x-lines: ab\r\n",
+        "x-key: \u{fffd}\r\n",
+    ] {
+        assert!(request.contains(line), "{request}");
+    }
+    assert!(!request.contains("lost"), "{request}");
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.header("authorization", "Bearer token");
+        then.status(200);
+    });
+    let auth = "auth: {type: bearer, token: \"token\\n\"}\n";
+    send_yaml(&format!("url: {}/\n{auth}", server.base_url())).unwrap();
+    mock.assert();
+}
+
+#[test]
+fn odata_path_params() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.path("/Users('7')/Items(Id=7,Name='a',Other=:none)/a:id/f(:id");
+        then.status(200);
+    });
+    send_yaml(&format!(
+        "url: \"{}/Users(':id')/Items(Id=:id,Name=':name',Other=:none)/a:id/f(:id\"\nparams:\n  - {{name: id, value: \"7\", type: path}}\n  - {{name: name, value: a, type: path}}\n",
+        server.base_url()
+    ))
+    .unwrap();
+    mock.assert();
+}
+
+fn exchange(answer: Vec<u8>, more: &str) -> (Response, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 4096];
+        let size = stream.read(&mut request).unwrap();
+        stream.write_all(&answer).unwrap();
+        String::from_utf8_lossy(&request[..size]).to_lowercase()
+    });
+    let response = send_yaml(&format!("url: http://{address}/\n{more}")).unwrap();
+    (response, server.join().unwrap())
+}
+
+fn raw_answer(answer: Vec<u8>) -> Response {
+    let (response, request) = exchange(answer, "");
+    for name in ["gzip", "deflate", "br"] {
+        assert!(request.contains(name), "{request}");
+    }
+    response
+}
+
+fn answer(head: &str, body: &[u8]) -> Vec<u8> {
+    let size = body.len();
+    let head = format!("HTTP/1.1 {head}\r\ncontent-length: {size}\r\nconnection: close\r\n\r\n");
+    [head.as_bytes(), body].concat()
+}
+
+#[test]
+fn compressed_responses_are_readable() {
+    let bodies: [(&str, &[u8]); 3] = [
+        (
+            "gzip",
+            &[
+                31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 171, 86, 74, 84, 178, 50, 172, 5, 0, 175, 172,
+                27, 86, 7, 0, 0, 0,
+            ],
+        ),
+        (
+            "deflate",
+            &[120, 156, 171, 86, 74, 84, 178, 50, 172, 5, 0, 8, 42, 2, 9],
+        ),
+        ("br", &[11, 3, 128, 123, 34, 97, 34, 58, 49, 125, 3]),
+    ];
+    for (name, body) in bodies {
+        let response = raw_answer(answer(&format!("200 OK\r\ncontent-encoding: {name}"), body));
+        assert_eq!(response.text(), r#"{"a":1}"#, "{name}");
+    }
+}
+
+#[test]
+fn the_text_uses_the_charset() {
+    let text = |kind: &str, body: &[u8]| {
+        raw_answer(answer(&format!("200 OK\r\ncontent-type: {kind}"), body)).text()
+    };
+    assert_eq!(text("text/plain; charset=ISO-8859-1", b"caf\xe9"), "café");
+    assert_eq!(
+        text("text/plain;Charset=\"utf-16\"", b"\xfe\xff\x00a\x00\xe9"),
+        "aé"
+    );
+    assert_eq!(text("application/json", b"\xef\xbb\xbf{}"), "{}");
+    assert_eq!(text("text/plain; charset=none", "é".as_bytes()), "é");
+}
+
+#[test]
+fn the_status_text_of_the_server_is_shown() {
+    assert_eq!(raw_answer(answer("200 Fine", b"")).status_text, "Fine");
+    let text = raw_answer(answer("200 Très bien\r\nx-name: café", b""));
+    assert_eq!(text.status_text, "OK");
+    assert!(text.headers.contains(&("x-name".into(), "café".into())));
+    let head = b"HTTP/1.1 200 OK\r\nx-name: caf\xe9\r\ncontent-length: 0\r\n\r\n";
+    let latin = raw_answer(head.to_vec());
+    assert!(latin.headers.contains(&("x-name".into(), "café".into())));
+    assert_eq!(
+        raw_answer(answer("404 Not Found", b"")).status_text,
+        "Not Found"
+    );
 }

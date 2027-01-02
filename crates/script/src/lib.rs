@@ -136,6 +136,8 @@ pub struct ScriptError {
 pub const TIME_LIMIT: Duration = Duration::from_secs(5);
 const SLEEP_LIMIT: Duration = Duration::from_secs(60);
 
+const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+
 const SHOWN: usize = 200;
 
 const CHAI: &str = include_str!("../vendor/chai.js");
@@ -237,7 +239,14 @@ const __name = (n) => {
     throw new Error(`Variable name: "${n}" contains invalid characters! Names must only contain alpha-numeric characters, "-", "_", "."`);
   }
 };
-const __print = (level) => (...a) => { __s.console.push([level, a.map(__text).join(" ")]); };
+const __show = (v) => {
+  if (typeof v === "string") return v;
+  if (typeof v === "bigint") return `${v}n`;
+  if (typeof v === "number") return String(v);
+  if (v instanceof Error) return String(v);
+  try { return JSON.stringify(v, (_, x) => (typeof x === "bigint" ? `${x}n` : x)) ?? String(v); } catch (e) { return String(v); }
+};
+const __print = (level) => (...a) => { __s.console.push([level, a.map(__show).join(" ")]); };
 globalThis.console = { log: __print("log"), info: __print("log"), warn: __print("warn"), error: __print("error") };
 globalThis.bru = {};
 const __find = (n) => __s.req.headers.findIndex((h) => h[0].toLowerCase() === String(n).toLowerCase());
@@ -534,7 +543,9 @@ struct Machine {
 impl Machine {
     fn new(context: &Context, assertions: &str, limit: Duration) -> Self {
         let runtime = Runtime::new().expect("QuickJS starts");
-        runtime.set_memory_limit(64 * 1024 * 1024);
+        let body = context.response.as_ref().map_or(0, |r| r.body.len());
+        let bodies = body + context.request.body.as_ref().map_or(0, String::len);
+        runtime.set_memory_limit(MEMORY_LIMIT + 32 * bodies);
         runtime.set_max_stack_size(1024 * 1024);
         let deadline = Rc::new(Cell::new(Instant::now() + limit));
         let clock = deadline.clone();
@@ -620,11 +631,18 @@ impl Machine {
                 .catch(&ctx)
                 .map_err(|e| error_of(e, limit, late()))
         });
-        self.js.with(|ctx| drop(ctx.drain_jobs()));
+        loop {
+            self.js.with(|ctx| drop(ctx.drain_jobs()));
+            let more = self.js.with(|ctx| ctx.eval("__s.tick()"));
+            if late() || !more.unwrap_or(false) {
+                break;
+            }
+        }
         let timed_out = late();
         self.runtime.set_interrupt_handler(None);
         self.js.with(|ctx| {
-            let state: String = ctx.eval(STATE).expect("state is JSON");
+            let state: rquickjs::Result<String> = ctx.eval(STATE);
+            let state = state.catch(&ctx).map_err(|e| error_of(e, limit, false))?;
             apply(
                 &serde_json::from_str(&state).expect("state is JSON"),
                 context,

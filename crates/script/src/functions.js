@@ -12,6 +12,7 @@
   const info = __s.info;
 
   const scopes = __s.scopes;
+  scopes.global ??= {};
   const copy = (value) => {
     const text = JSON.stringify(value);
     return text === undefined ? undefined : JSON.parse(text);
@@ -84,7 +85,7 @@
     bru[`has${level}Var`] = has;
     bru[`set${level}Var`] = (n, value) => {
       __name(n);
-      if (!values) throw new Error(`No ${level === "Env" ? "" : "global "}environment is selected.`);
+      if (!values) throw new Error("No environment is selected.");
       const next = copy(value);
       if (has(n) && JSON.stringify(values[n]) === JSON.stringify(next)) return;
       values[n] = next;
@@ -95,6 +96,29 @@
     bru[`deleteAll${level}Vars`] = () => Object.keys(values ?? {}).forEach(remove);
     bru[`getAll${level}Vars`] = () => copy(values ?? {});
   }
+
+  const timers = [];
+  let lastTimer = 0;
+  globalThis.setTimeout = (run, ms, ...values) => {
+    timers.push({ id: ++lastTimer, at: Date.now() + Math.max(0, Number(ms) || 0), run: () => run(...values) });
+    return lastTimer;
+  };
+  globalThis.clearTimeout = (id) => {
+    const at = timers.findIndex((timer) => timer.id === id);
+    if (at >= 0) timers.splice(at, 1);
+  };
+  __s.tick = () => {
+    if (!timers.length) return false;
+    const next = timers.reduce((a, b) => (b.at < a.at ? b : a));
+    clearTimeout(next.id);
+    try {
+      if (!sleep(Math.min(Math.max(0, next.at - Date.now()), 1e9))) throw new Error("The script waits longer than 60 seconds.");
+      next.run();
+    } catch (e) {
+      console.error(e);
+    }
+    return true;
+  };
 
   const flow = __s.flow;
   bru.setNextRequest = (name) => {

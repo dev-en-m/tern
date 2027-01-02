@@ -442,3 +442,22 @@ fn a_multipart_body_with_a_form_type_is_a_form() {
     .unwrap();
     mock.assert();
 }
+
+#[test]
+fn multipart_names_can_have_any_text() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("é\"1.txt"), "AAA").unwrap();
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.body_includes("name=\"prénom\"\r\n")
+            .body_includes("name=\"a%22b%0D%0Ac\"; filename=\"é%221.txt\"");
+        then.status(200);
+    });
+    send_in(
+        dir.path(),
+        &server,
+        "  type: multipart-form\n  data:\n    - {name: prénom, type: text, value: x}\n    - {name: \"a\\\"b\\r\\nc\", type: file, value: 'é\"1.txt'}\n",
+    )
+    .unwrap();
+    mock.assert();
+}

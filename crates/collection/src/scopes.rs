@@ -60,8 +60,8 @@ impl Changes {
         change_values(&mut scopes.runtime, &self.runtime);
         change_values(&mut scopes.collection, &self.collection);
         change_values(&mut scopes.iteration, &self.iteration);
-        if let Some(global) = &mut scopes.global {
-            change_values(global, &self.global);
+        if !self.global.is_empty() {
+            change_values(scopes.global.get_or_insert_default(), &self.global);
         }
         if let Some(environment) = &mut scopes.environment {
             change_values(environment, &self.environment);

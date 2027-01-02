@@ -741,6 +741,13 @@ impl App {
         let (Some(tab), Some(collection)) = (self.tabs.get(i), &mut self.collection) else {
             return false;
         };
+        if changed_on_disk(&tab.path, collection.find(&tab.path)) {
+            let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
+            self.error = Some(format!(
+                "{name} changed on the disk. Tern did not save your changes. To read the new file, open the collection again. Your changes stay in the tab, and the next save writes them."
+            ));
+            return false;
+        }
         match collection::save_request(&tab.path, &tab.edit) {
             Ok(()) => {
                 if let Some(file) = collection.find_mut(&tab.path) {
@@ -2366,6 +2373,14 @@ fn environment_selector(
     });
 }
 
+fn changed_on_disk(path: &Path, known: Option<&RequestFile>) -> bool {
+    let Some(known) = known.filter(|_| path.is_file()) else {
+        return false;
+    };
+    let value = |file: &RequestFile| serde_json::to_value(file).ok();
+    collection::load_request(path).map_or(true, |file| value(&file) != value(known))
+}
+
 fn save_changes(
     root: &Path,
     environments: &mut [Environment],
@@ -3036,6 +3051,32 @@ mod tests {
         app.tabs[0].path = path.clone();
         assert!(app.save(0));
         assert_eq!(file_url(&path).as_deref(), Some("http://ping"));
+    }
+
+    #[test]
+    fn save_keeps_a_file_that_changed_on_the_disk() {
+        let (dir, mut app) = with_request("http://ping");
+        let path = dir.path().join("ping.yml");
+        let edit = |app: &mut App, url: &str| {
+            app.tabs[0].edit.http.as_mut().unwrap().url = Some(url.into());
+        };
+        edit(&mut app, "http://mine");
+        assert!(app.save(0));
+        edit(&mut app, "http://again");
+        for text in ["http:\n  url: http://theirs\n", "http: [broken"] {
+            fs::write(&path, text).unwrap();
+            assert!(!app.save(0));
+            let error = app.error.as_deref().unwrap();
+            assert!(error.contains("ping.yml changed on the disk"), "{error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        fs::write(&path, "http:\n  url: http://theirs\n").unwrap();
+        app.open(dir.path());
+        assert!(app.save(0));
+        assert_eq!(file_url(&path).as_deref(), Some("http://again"));
+        fs::remove_file(&path).unwrap();
+        assert!(app.save(0));
+        assert!(path.exists());
     }
 
     fn name_and_create(harness: &mut Harness<'static, (App, Clicked)>, button: &str, name: &str) {

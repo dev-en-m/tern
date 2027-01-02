@@ -48,7 +48,10 @@ impl Sent {
 }
 
 pub(crate) fn texts(headers: &HeaderMap) -> Vec<(String, String)> {
-    let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
+    let text = |value: &[u8]| match str::from_utf8(value) {
+        Ok(text) => text.to_string(),
+        Err(_) => value.iter().copied().map(char::from).collect(),
+    };
     let headers = headers.iter();
     headers
         .map(|(name, value)| (name.to_string(), text(value.as_bytes())))
