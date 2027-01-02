@@ -12,11 +12,12 @@ use collection::{
     Auth, AuthField, AuthSource, BodyField, Changes, Collection, Environment, HttpDetails,
     LoadError, MemoryStore, RequestFile, SaveError, Scopes, SecretStore, ValueChanges, Values,
     Workspace, add_to_workspace, change_values, change_variables, copy_environment,
-    create_environment, create_workspace, delete_environment, environment_chain, import_collection,
-    import_environment, json_text, load_collection, load_workspace, remove_from_workspace,
-    rename_environment, resolve_environment, save_environment, workspace_collections,
+    create_environment, create_workspace, delete_environment, environment_chain, export_collection,
+    import_collection, import_environment, json_text, load_collection, load_workspace,
+    remove_from_workspace, rename_environment, resolve_environment, save_environment, save_file,
+    slug, workspace_collections,
 };
-use convert::Import;
+use convert::{Import, Postman};
 use eframe::egui;
 use engine::{Cookies, EngineError, Live, Response, TokenState, Variables};
 use runner::{Exchange, Library, Outcome, Prepared, unsupported_kind};
@@ -215,6 +216,7 @@ pub struct App {
     session_file: Option<PathBuf>,
     session: Value,
     importing: Option<Receiver<ImportResults>>,
+    exporting: Option<(PathBuf, Receiver<Result<Postman, String>>)>,
     imports: Vec<Import>,
     import_notes: Vec<String>,
 }
@@ -257,6 +259,13 @@ pub struct Clicked {
     pub new_workspace: Option<String>,
     pub import: bool,
     pub import_folder: bool,
+    pub export: Option<ExportKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    OpenCollection,
+    Postman,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1000,9 +1009,82 @@ impl App {
         self.error = (!errors.is_empty()).then(|| errors.join("\n"));
     }
 
+    fn export_name(&self, kind: ExportKind) -> String {
+        let name = self.collection.as_ref().map(Collection::name);
+        let extension = match kind {
+            ExportKind::OpenCollection => "yml",
+            ExportKind::Postman => "json",
+        };
+        format!("{}.{extension}", slug(&name.unwrap_or_default()))
+    }
+
+    pub fn export(&mut self, path: &Path, kind: ExportKind, ctx: &egui::Context) {
+        let Some(collection) = &self.collection else {
+            return;
+        };
+        let document = match export_collection(collection) {
+            Ok(document) => document,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        let mut notes: Vec<String> = collection
+            .errors
+            .iter()
+            .map(|e| format!("Not in the file: {e}"))
+            .collect();
+        if (0..self.tabs.len()).any(|i| self.dirty(i)) {
+            notes.push("Not in the file: changes that are not saved.".into());
+        }
+        if kind == ExportKind::OpenCollection {
+            let mut folders = path.ancestors().skip(1);
+            if folders.any(|dir| dir.join("opencollection.yml").exists()) {
+                self.error = Some("Select a folder that is not in a collection.".into());
+                return;
+            }
+            match save_file(path, &document) {
+                Ok(()) => self.import_notes = notes,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = convert::to_postman(&document).map(|mut postman| {
+                postman.notes.splice(0..0, notes);
+                postman
+            });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.exporting = Some((path.to_path_buf(), receiver));
+    }
+
+    fn poll_export(&mut self) {
+        let Some((path, receiver)) = &self.exporting else {
+            return;
+        };
+        let Ok(result) = receiver.try_recv() else {
+            return;
+        };
+        let result = result.and_then(|postman| {
+            fs::write(path, postman.file)
+                .map(|()| postman.notes)
+                .map_err(|e| format!("Could not save {}: {e}", path.display()))
+        });
+        self.exporting = None;
+        match result {
+            Ok(notes) => self.import_notes = notes,
+            Err(message) => self.error = Some(message),
+        }
+    }
+
     fn import_window(&mut self, ctx: &egui::Context) -> bool {
         let needs_folder = self.poll_import();
-        let busy = self.importing.is_some();
+        self.poll_export();
+        let busy = self.importing.is_some() || self.exporting.is_some();
         if !busy && self.import_notes.is_empty() {
             return needs_folder;
         }
@@ -1011,11 +1093,15 @@ impl App {
                 if busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Importing the files");
+                        ui.label(match self.exporting {
+                            Some(_) => "Exporting the collection",
+                            None => "Importing the files",
+                        });
                     });
                     return ui.button("Cancel").clicked();
                 }
-                ui.label("The import is complete, with these notes:");
+                ui.set_width(440.0);
+                ui.label("Complete, with these notes:");
                 egui::ScrollArea::vertical()
                     .max_height(300.0)
                     .show(ui, |ui| {
@@ -1028,6 +1114,7 @@ impl App {
             .inner;
         if close {
             self.importing = None;
+            self.exporting = None;
             self.import_notes.clear();
         }
         needs_folder
@@ -1091,7 +1178,7 @@ impl App {
                 }
                 if naming.kind == NewKind::Collection {
                     let import = ui.button("Import files");
-                    let import = import.on_hover_text("Postman, Insomnia, OpenAPI and WSDL files");
+                    let import = import.on_hover_text("OpenCollection, Postman, Insomnia, OpenAPI and WSDL files");
                     if import.clicked() {
                         naming.kind = NewKind::Import;
                     }
@@ -1617,6 +1704,16 @@ impl App {
                         {
                             collection_settings = true;
                         }
+                        ui.menu_button("Export", |ui| {
+                            for (kind, label) in [
+                                (ExportKind::OpenCollection, "OpenCollection file"),
+                                (ExportKind::Postman, "Postman file"),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    clicked.export = Some(kind);
+                                }
+                            }
+                        });
                     });
                     ui.horizontal(|ui| {
                         let clear = !self.filter.is_empty() && ui.button("Clear").clicked();
@@ -2294,6 +2391,13 @@ impl eframe::App for App {
             let dialog = rfd::FileDialog::new().set_title("Folder for the new collection");
             self.write_imports(dialog.pick_folder().as_deref());
         }
+        if let Some(kind) = clicked.export
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name(self.export_name(kind))
+                .save_file()
+        {
+            self.export(&path, kind, ui.ctx());
+        }
         if clicked.save_response
             && let Some(path) = rfd::FileDialog::new()
                 .set_file_name(self.suggested_file_name())
@@ -2325,6 +2429,7 @@ mod tests {
         clicked.save_response |= now.save_response;
         clicked.import |= now.import;
         clicked.import_folder |= now.import_folder;
+        clicked.export = now.export.or(clicked.export);
         if now.new_collection.is_some() {
             clicked.new_collection = now.new_collection;
         }
@@ -5270,5 +5375,78 @@ mod tests {
         harness.get_by_label("Cancel").click();
         harness.step();
         assert!(harness.state().0.importing.is_none());
+    }
+
+    #[test]
+    fn a_collection_is_exported_in_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().canonicalize().unwrap();
+        let root = collection::create_collection(&place, "My Shop").unwrap();
+        let request = collection::create_request(&root, "Get").unwrap();
+        let mut harness = harness(opened(&root));
+        let export = |harness: &mut Harness<'static, (App, Clicked)>, path: &Path, kind| {
+            let ctx = harness.ctx.clone();
+            harness.state_mut().0.error = None;
+            harness.state_mut().0.export(path, kind, &ctx);
+            wait_until(harness, |app| app.exporting.is_none());
+            harness.run();
+            harness.state().0.error.clone().unwrap_or_default()
+        };
+        for (label, kind, name) in [
+            (
+                "OpenCollection file",
+                ExportKind::OpenCollection,
+                "my-shop.yml",
+            ),
+            ("Postman file", ExportKind::Postman, "my-shop.json"),
+        ] {
+            click(&mut harness, "Export");
+            click(&mut harness, label);
+            assert_eq!(harness.state().1.export, Some(kind));
+            assert_eq!(harness.state().0.export_name(kind), name);
+            assert_eq!(export(&mut harness, &place.join(name), kind), "");
+            assert!(harness.query_by_label("Close").is_none());
+            let text = fs::read_to_string(place.join(name)).unwrap();
+            assert!(text.contains("My Shop") && text.contains("Get"), "{text}");
+            let error = export(&mut harness, &place.join("none").join(name), kind);
+            assert!(error.contains("none"), "{error}");
+        }
+        let inside = root.join("users.yml");
+        let error = export(&mut harness, &inside, ExportKind::OpenCollection);
+        assert_eq!(error, "Select a folder that is not in a collection.");
+        assert!(!inside.exists());
+
+        fs::write(root.join("broken.yml"), "info: [").unwrap();
+        harness.state_mut().0.reload();
+        harness.state_mut().0.select(request);
+        harness.state_mut().0.tabs[0].edit.http = None;
+        for kind in [ExportKind::OpenCollection, ExportKind::Postman] {
+            export(&mut harness, &place.join("again"), kind);
+            harness.get_by_label("Complete, with these notes:");
+            harness.get_by_label_contains("Not in the file: cannot parse");
+            harness.get_by_label("Not in the file: changes that are not saved.");
+            click(&mut harness, "Close");
+        }
+
+        fs::write(root.join("bad.js"), [0xff]).unwrap();
+        let error = export(
+            &mut harness,
+            &place.join("more"),
+            ExportKind::OpenCollection,
+        );
+        assert!(error.contains("bad.js"), "{error}");
+
+        let (_sender, receiver) = mpsc::channel();
+        let path = place.join("cancelled");
+        harness.state_mut().0.exporting = Some((path.clone(), receiver));
+        harness.run_steps(3);
+        harness.get_by_label("Exporting the collection");
+        harness.get_by_label("Cancel").click();
+        harness.step();
+        assert!(harness.state().0.exporting.is_none() && !path.exists());
+
+        let ctx = harness.ctx.clone();
+        App::default().export(&path, ExportKind::Postman, &ctx);
+        assert!(!path.exists());
     }
 }

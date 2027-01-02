@@ -28,7 +28,7 @@ use report::{Entry, Skip, Totals};
 const PARALLEL_LIMIT: usize = 16;
 
 const USAGE: &str = "Usage: tern run <collection> [folder or request] [options]
-       tern import [postman, insomnia, openapi or wsdl] --source <file> --output <folder>
+       tern import [opencollection, postman, insomnia, openapi or wsdl] --source <file> --output <folder>
 
 Options of tern import:
   --source <file>          Import this Postman, Insomnia, OpenAPI or WSDL file.

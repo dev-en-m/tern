@@ -1,7 +1,7 @@
 use std::fs;
 use std::time::Duration;
 
-use convert::{Import, convert, convert_within};
+use convert::{Import, convert, convert_within, to_postman};
 use serde_json::{Value, json};
 
 fn postman(items: Value, more: Value) -> Import {
@@ -183,7 +183,7 @@ fn files_that_are_not_valid() {
     for text in ["", "{}", "[1]", "a: [", "text", "null"] {
         assert_eq!(
             convert(text).unwrap_err(),
-            "The file is not a Postman, Insomnia, OpenAPI or WSDL file."
+            "The file is not an OpenCollection, Postman, Insomnia, OpenAPI or WSDL file."
         );
     }
     let old = json!({"info": {"schema": "https://schema.getpostman.com/json/collection/v1.0.0/collection.json"}});
@@ -375,4 +375,151 @@ fn wsdl_files() {
         let error = convert(text).unwrap_err();
         assert!(error.contains(message), "{error}");
     }
+}
+
+#[test]
+fn opencollection_files() {
+    let file = "
+opencollection: 1.0.0
+info: {name: Shop}
+bundled: true
+config:
+  proxy: {inherit: true}
+  environments:
+    - {name: Stage, color: red, variables: [{name: a, value: b}, {name: k, secret: true}]}
+    - {}
+items:
+  - {info: {name: Get, type: http}, http: {url: http://x}, more: 2020-01-01, status: 0}
+";
+    let import = convert(file).unwrap();
+    let document = import.collection.unwrap();
+    assert_eq!(document["config"], json!({"proxy": {"inherit": true}}));
+    assert_eq!(document["items"][0]["more"], "2020-01-01");
+    assert_eq!(document["items"][0]["status"], 0);
+    assert_eq!(import.environments[0].variables.len(), 2);
+    assert_eq!(import.environments[0].other["color"], "red");
+    assert_eq!(import.environments[1].name, "Environment");
+    assert!(import.notes.is_empty());
+
+    let error = convert("opencollection: 1.0.0\nbundled: false").unwrap_err();
+    let message = "The file is a part of a collection. Use Open collection for its folder.";
+    assert_eq!(error, message);
+    let import =
+        convert("{opencollection: 1.0.0, bundled: true, config: {environments: []}}").unwrap();
+    assert!(import.collection.unwrap().get("config").is_none());
+}
+
+fn script(kind: &str, code: &str) -> Value {
+    json!({"type": kind, "code": code})
+}
+
+#[test]
+fn a_collection_for_postman() {
+    let http = |name: &str, http: Value, runtime: Value| json!({"info": {"name": name, "type": "http"}, "http": http, "runtime": runtime});
+    let get = |url: &str| json!({"method": "GET", "url": url});
+    let many = (0..12).map(|n| {
+        let assertion = json!([{"expression": "res.status", "operator": "eq", "value": "200"}]);
+        http(
+            &format!("N{n}"),
+            get("http://x"),
+            json!({"assertions": assertion}),
+        )
+    });
+    let document = json!({
+        "opencollection": "1.0.0",
+        "info": {"name": "Shop"},
+        "docs": "About",
+        "config": {"environments": [{"name": "Stage"}]},
+        "request": {
+            "headers": [{"name": "H", "value": "1"}],
+            "variables": [{"name": "host", "value": "http://x"}],
+            "auth": {"type": "bearer", "token": "{{token}}"},
+        },
+        "items": [
+            http("Broken", get("https://a.com/p?next=https://b.com"), json!({"scripts": [script("before-request", "this is (broken")]})),
+            http("Get", json!({
+                "method": "GET",
+                "url": "{{host}}/:id?a=1",
+                "params": [
+                    {"name": "a", "value": "1", "type": "query"},
+                    {"name": "b", "value": "2", "type": "query", "disabled": true},
+                    {"name": "id", "value": "7", "type": "path"},
+                ],
+            }), json!({"scripts": [
+                script("before-request", "bru.setVar('a', 1); bru.sleep(5); req.setTimeout(9);"),
+                script("tests", "test('ok', () => expect(res.getStatus()).to.equal(res.body.code));"),
+            ]})),
+            {"info": {"name": "Users", "type": "folder"}, "docs": "d", "request": {
+                "headers": [{"name": "H", "value": "1"}],
+                "variables": [{"name": "v", "value": "1"}],
+                "actions": [{"type": "set-variable"}],
+            }, "items": [
+                http("File", json!({"method": "POST", "url": "http://x", "auth": {"type": "wsse"}, "body": {"type": "file", "data": []}}), json!({"variables": [{"name": "r", "value": "1"}]})),
+                http("Two", json!({"method": "POST", "url": "http://x", "body": [
+                    {"title": "A", "body": {"type": "text", "data": "a"}},
+                    {"title": "B", "selected": true, "body": {"type": "json", "data": "{}"}},
+                ]}), json!({})),
+                http("First", json!({"method": "POST", "url": "http://x", "body": [{"title": "A", "body": {"type": "text", "data": "a"}}]}), json!({})),
+            ]},
+            {"info": {"name": "Empty", "type": "folder"}},
+            {"info": {"name": "Query", "type": "graphql"}, "graphql": {"method": "POST", "url": "http://g", "body": {"query": "{a}"}}},
+            {"info": {"name": "Rpc", "type": "grpc"}, "grpc": {"url": "x"}},
+            {"info": {"name": "lib.js", "type": "script"}, "script": "a();"},
+            {"info": {"type": "websocket"}, "websocket": {"url": "ws://x"}},
+        ],
+    });
+    let result = to_postman(&document).unwrap();
+    let file: Value = serde_json::from_str(&result.file).unwrap();
+    assert!(result.file.starts_with("{\n  \"info\""));
+    assert_eq!(file["info"]["name"], "Shop");
+    assert_eq!(file["info"]["description"], "About");
+    assert_eq!(file["auth"]["bearer"][0]["value"], "{{token}}");
+    assert_eq!(file["variable"][0]["value"], "http://x");
+    let items = file["item"].as_array().unwrap();
+    let names: Vec<_> = items.iter().map(|i| i["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Empty", "Users", "Broken", "Get", "Query"]);
+    assert_eq!(items[1]["item"][1]["request"]["body"]["raw"], "{}");
+    assert_eq!(items[1]["item"][2]["request"]["body"]["raw"], "a");
+    let url = &items[2]["request"]["url"];
+    assert_eq!(url["raw"], "https://a.com/p?next=https://b.com");
+    assert_eq!(url["host"], json!(["a", "com"]));
+    let get = &items[3];
+    assert_eq!(
+        get["request"]["url"]["query"],
+        json!([
+            {"key": "a", "value": "1"},
+            {"key": "b", "value": "2", "disabled": true},
+        ])
+    );
+    assert_eq!(get["request"]["url"]["path"], json!([":id"]));
+    assert_eq!(get["request"]["url"]["variable"][0]["value"], "7");
+    let code = get["event"].to_string();
+    assert!(code.contains("pm.variables.set('a', 1)"), "{code}");
+    assert!(code.contains("pm.test('ok'"), "{code}");
+    assert!(code.contains("pm.response.json().code"), "{code}");
+    assert_eq!(
+        result.notes,
+        [
+            "Not in the file: headers of the collection, Users.",
+            "Not in the file: variables of Users, File.",
+            "Not in the file: documentation of Users.",
+            "Not in the file: actions of Users.",
+            "Not in the file: body (file) of File.",
+            "Not in the file: WSSE authentication of File.",
+            "Not in the file: other bodies of Two.",
+            "Not in the file: gRPC request Rpc.",
+            "Not in the file: script file lib.js.",
+            "Not in the file: WebSocket request Untitled.",
+            "Not in the file: environment Stage.",
+            "Scripts with a syntax error, which are not translated: 1.",
+            "The scripts use functions that Postman does not have: bru.sleep, req.setTimeout.",
+        ]
+    );
+
+    let items: Vec<Value> = many.collect();
+    let notes = to_postman(&json!({"items": items})).unwrap().notes;
+    assert_eq!(
+        notes,
+        ["Not in the file: assertions of N0, N1, N2, N3, N4, N5, N6, N7, N8, N9 and 2 more."]
+    );
 }

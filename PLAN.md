@@ -1937,7 +1937,7 @@ Design of target 7, run reports:
 | 6 | `feature/preview` | Preview of images and HTML, and `bru.visualize`. | Done |
 | 7 | `feature/import-collections` | Import of Postman and Insomnia collections. | Done |
 | 8 | `feature/import-specifications` | Import of OpenAPI and WSDL. | Done |
-| 9 | `feature/export` | Export to one OpenCollection file and to Postman. | Open |
+| 9 | `feature/export` | Export to one OpenCollection file and to Postman. | Done |
 
 The design of each target is written before its code starts. The Bruno CLI 4.4.0 and the packages in it are the reference.
 
@@ -2082,3 +2082,23 @@ Design of target 8, import of OpenAPI and WSDL:
 | `openapi_files`, `swagger_files`, `wsdl_files` | The requests, the environments, the options, and the notes. |
 | `a_specification_can_have_more_files` | Files in the folder, files that point to files, circles, and the files that Tern does not read. |
 | `an_import_runs_in_the_terminal` | The options, and a run of the imported requests. |
+
+Design of target 9, export:
+
+- **Export** next to **Settings** of the collection has two entries: **OpenCollection file** and **Postman file**. The Bruno CLI has no export, so `tern` has none.
+- Tern exports the saved files. A note tells when an open tab has unsaved changes, and names each file that Tern cannot read.
+- `bundle.rs` makes one document of the folder, in the format of the Bruno export: `bundled: true`, the requests in `items`, the environments in `config.environments`, and each `.js` file as an item of type `script`. Unknown fields stay. Bruno drops them.
+- The values of secret variables are not in the file. The values of `.env` are not in the file. Files that a request sends, certificates and global environments are also not in the file.
+- **Import files** and `tern import` also read an OpenCollection file. So an export can go back into a folder. The name of a script file cannot point outside the folder.
+- An OpenCollection file cannot go into a folder of a collection, because Tern and Bruno would read it as a request.
+- The Postman export uses the converters of Bruno, in the same bundle: collection format 2.1, with the scripts translated to `pm`. It runs in the background, with **Cancel**.
+- Postman has no place for some parts, and Bruno drops them without a message. The notes name them: gRPC and WebSocket requests, script files, environments, headers and variables of folders, headers of the collection, variables, actions and assertions of requests, WSSE, files as a body, and script functions that Postman does not have.
+- The build corrects three errors of the converter. A disabled query parameter becomes active in Postman. A URL with `https://` in its query becomes empty. `res.body` becomes `pm.response.body`, which Postman does not have.
+- The names of the folders on the disk are not in the file, as in Bruno. So a path in `require()` can be wrong after an import.
+
+| Test | What it checks |
+|---|---|
+| `a_folder_becomes_a_document` | Order, folders, script files, unknown fields, no secret values, and the same files after an import. |
+| `opencollection_files` | The import of one file, and a file that is only a part of a collection. |
+| `a_collection_for_postman` | Requests, scripts, parameters, URLs, and the notes. |
+| `a_collection_is_exported_in_the_window` | The two entries, the notes, unsaved changes, **Cancel**, and the errors. |
