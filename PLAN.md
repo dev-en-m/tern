@@ -1492,12 +1492,14 @@ Design of target 7, PKCS 12 files and encrypted keys:
 | 1.7 | All four are complete. The comparison test sends 90 requests with each program and finds no new difference. |
 | 1.8 | All four are complete. The comparison test sends 139 requests with each program and finds no new difference. |
 | 1.9 | All four are complete. The comparison test sends 143 requests with each program and finds no new difference. |
+| 1.9.1 | Targets 1, 1b and 1c of 15.11: the conversion of `.bru` collections, and the corrections from the tests. The comparison test sends 144 requests with Tern and 143 with Bruno, and finds no new difference. |
 
 - [x] `release/1.5.0` is merged into `main` (by the owner) and `develop`. Tag `v1.5.0` is on `main`.
 - [x] `release/1.6.0` is merged into `main` (by the owner) and `develop`. Tag `v1.6.0` is on `main`.
 - [x] `release/1.7.0` is merged into `main` (by the owner) and `develop`. Tag `v1.7.0` is on `main`.
 - [x] `release/1.8.0` is merged into `main` (by the owner) and `develop`. Tag `v1.8.0` is on `main`.
 - [x] `release/1.9.0` is merged into `main` (by the owner) and `develop`. Tag `v1.9.0` is on `main`.
+- [ ] `release/1.9.1` is merged into `main` (by the owner) and `develop`. Tag `v1.9.1` is on `main`.
 
 ### 15.7 Version 1.6: edit all in the window
 
@@ -2113,6 +2115,7 @@ Design of target 9, export:
 |---|---|---|---|
 | 1 | `feature/convert-bru` | Convert a `.bru` collection to an OpenCollection folder. | Done |
 | 1b | `feature/real-bru` | Correct the faults that large public `.bru` collections show. | Done |
+| 1c | `feature/full-test` | Test the full application as a user does it, and correct the faults. | Done |
 | 2 | `feature/websocket` | WebSocket requests: connect, send messages, and show the messages. | Open |
 | 3 | `feature/grpc` | gRPC: unary calls, `.proto` files, server reflection, metadata and authentication. | Open |
 | 4 | `feature/grpc-streams` | gRPC: client, server and bidirectional streams, and the scripts of a call. | Open |
